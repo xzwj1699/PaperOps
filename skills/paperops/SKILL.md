@@ -64,13 +64,36 @@ LaTeX manuscripts without silently overwriting human-polished prose.
 
 ---
 
-## Standard Workflow
+## Standard Workflow (`Write` → `Threads` → `Changes` → `Checks`)
 
-### 1. Initialize & Register a Paper Repo
+PaperOps covers the full **Day-0 to Camera-Ready** lifecycle alongside a
+zero-flicker Split-Pane PDF:
+- **`Write (写作)`**: Built-in CodeMirror 6 LaTeX editor with resizable file
+  tree, `Cmd+S` / `Ctrl+S` atomic save + incremental compile, cursor-to-PDF
+  SyncTeX forward jump, and PDF-to-Editor inverse jump (**Edit Source**).
+- **`Threads (审阅线索)`**: Focused high-signal discussion threads (PDF notes,
+  `Summon AI Review`, imported advisor/OpenReview feedback) with inline
+  Proposals and Change Receipts.
+- **`Changes (改动总览)`**: Plan A/B PR Diff Workbench + chronological Applied
+  History with 1-click Undo.
+- **`Checks (投稿体检)`**: 0-token deterministic LaTeX/Style, BibTeX/DBLP, and
+  Double-Blind pre-submission CI checks.
+
+### 1. Day-0 New Paper Scaffold (`paperops new`) or Register Existing Repo
 
 ```bash
 paperops init
 
+# Day-0: Scaffold a brand-new paper from a built-in template (with git init + initial compile)
+# Templates: systems-two-col | ml-conference | db-two-col | blank-article
+paperops new "<paper-name>" \
+  --dir "/abs/path/to/new-paper" \
+  --template systems-two-col \
+  --venue "OSDI" \
+  --title "Paper Title" \
+  --json
+
+# Or register an existing local LaTeX paper repository
 paperops add-repo \
   --name "<paper-name>" \
   --path "/abs/path/to/paper-repo" \
@@ -80,6 +103,10 @@ paperops add-repo \
   --advisor "Advisor Name" \
   --json
 ```
+
+(In the Web UI, click **`+ Add Paper Repo`** → **`New from Template`** to
+scaffold with automatic `git init`, initial PDF compile, and jump straight
+into **`Write`**.)
 
 If the repo is already registered, pass `--repo <name-or-id>` (or the
 positional `<repo>` argument where supported) to subsequent commands.

@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FileCode2,
   FileText,
   GitPullRequest,
   Hammer,
@@ -57,6 +58,7 @@ interface PdfSplitPaneProps {
   onClose: () => void
   onCompile: () => void
   onCreateIssueFromPdf?: (payload: CreateIssuePayload) => Promise<void>
+  onEditSource?: (file: string, line: number) => void
 }
 
 interface PdfPageCanvasProps {
@@ -314,6 +316,7 @@ export function PdfSplitPane({
   onClose,
   onCompile,
   onCreateIssueFromPdf,
+  onEditSource,
 }: PdfSplitPaneProps) {
   const { t } = useI18n()
 
@@ -1217,6 +1220,22 @@ export function PdfSplitPane({
                         <BookOpen className="h-2.5 w-2.5 text-sky-400" />
                         {inverseResult.section_title}
                       </span>
+                    )}
+                    {inverseResult?.found && inverseResult.file && onEditSource && (
+                      <button
+                        type="button"
+                        data-synctex-edit-source="true"
+                        onClick={() => {
+                          const targetFile = inverseResult.file!
+                          const targetLine = inverseResult.line_start ?? 1
+                          closePopover()
+                          onEditSource(targetFile, targetLine)
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        <FileCode2 className="h-2.5 w-2.5 text-emerald-300" />
+                        {t('pdf.editSource')}
+                      </button>
                     )}
                   </div>
                   <button

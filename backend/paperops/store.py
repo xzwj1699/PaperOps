@@ -76,24 +76,53 @@ def detect_repo_defaults(repo_path: Path) -> tuple[str, str]:
     return main_tex, bib_file
 
 
-def list_repo_source_files(repo_path: Path) -> dict[str, list[str]]:
-    """Return sorted repo-relative .tex and .bib file paths, skipping hidden/build dirs."""
+_OTHER_SOURCE_EXTS = {".sty", ".cls", ".bst", ".md"}
+_FIGURE_ASSET_EXTS = {".png", ".jpg", ".jpeg", ".pdf", ".svg", ".eps"}
+
+
+def list_repo_source_files(
+    repo_path: Path, main_tex: str = "main.tex"
+) -> dict[str, list[str]]:
+    """Return sorted repo-relative .tex, .bib, other source, and figure files, skipping hidden/build dirs."""
     if not repo_path.exists():
-        return {"tex_files": [], "bib_files": []}
+        return {
+            "tex_files": [],
+            "bib_files": [],
+            "other_files": [],
+            "figure_files": [],
+        }
     tex_files: list[str] = []
     bib_files: list[str] = []
+    other_files: list[str] = []
+    figure_files: list[str] = []
+    main_pdf_name = f"{Path(main_tex).stem}.pdf"
+
     for path in sorted(repo_path.rglob("*")):
         if not path.is_file():
             continue
-        rel_parts = path.relative_to(repo_path).parts
+        rel = path.relative_to(repo_path)
+        rel_parts = rel.parts
         if any(part.startswith(".") or part in _IGNORED_DIRS for part in rel_parts):
             continue
+        rel_posix = rel.as_posix()
         suffix = path.suffix.lower()
         if suffix == ".tex":
-            tex_files.append(path.relative_to(repo_path).as_posix())
+            tex_files.append(rel_posix)
         elif suffix == ".bib":
-            bib_files.append(path.relative_to(repo_path).as_posix())
-    return {"tex_files": tex_files, "bib_files": bib_files}
+            bib_files.append(rel_posix)
+        elif suffix in _OTHER_SOURCE_EXTS or path.name in ("Makefile", "makefile"):
+            other_files.append(rel_posix)
+        elif suffix in _FIGURE_ASSET_EXTS:
+            # Exclude compiled root main.pdf from figure assets
+            if len(rel_parts) == 1 and path.name == main_pdf_name:
+                continue
+            figure_files.append(rel_posix)
+    return {
+        "tex_files": tex_files,
+        "bib_files": bib_files,
+        "other_files": other_files,
+        "figure_files": figure_files,
+    }
 
 
 def discover_tex_sections(repo_path: Path) -> list[tuple[str, str]]:

@@ -9,6 +9,9 @@ import type {
   CompileReport,
   CreateCommentPayload,
   CreateCommentResponse,
+  CreateFileResponse,
+  CreateFromTemplatePayload,
+  CreateFromTemplateResponse,
   CreateIssuePayload,
   CreateIssueResponse,
   CreateRepoPayload,
@@ -24,13 +27,16 @@ import type {
   IssueKind,
   IssueStatus,
   PaperRepo,
+  PaperTemplate,
   PRProposal,
   RejectPRResponse,
+  RepoFileContent,
   RepoFilesResponse,
   RepoOverview,
   ReviewComment,
   ReviewRequest,
   ReviewRequestStatus,
+  SaveFileResponse,
   SectionState,
   SectionStatus,
   StyleRule,
@@ -107,6 +113,48 @@ export const api = {
 
   listRepoFiles(repoId: string): Promise<RepoFilesResponse> {
     return request<RepoFilesResponse>(`/api/repos/${encodeURIComponent(repoId)}/files`)
+  },
+
+  getRepoFile(repoId: string, path: string): Promise<RepoFileContent> {
+    const params = new URLSearchParams({ path })
+    return request<RepoFileContent>(
+      `/api/repos/${encodeURIComponent(repoId)}/file?${params.toString()}`,
+    )
+  },
+
+  saveRepoFile(
+    repoId: string,
+    path: string,
+    content: string,
+    compileAfter = false,
+  ): Promise<SaveFileResponse> {
+    return request<SaveFileResponse>(`/api/repos/${encodeURIComponent(repoId)}/file`, {
+      method: 'PUT',
+      body: JSON.stringify({ path, content, compile_after: compileAfter }),
+    })
+  },
+
+  createRepoFile(repoId: string, path: string, content = ''): Promise<CreateFileResponse> {
+    return request<CreateFileResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/file/create`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ path, content }),
+      },
+    )
+  },
+
+  listTemplates(): Promise<PaperTemplate[]> {
+    return request<PaperTemplate[]>('/api/templates')
+  },
+
+  createRepoFromTemplate(
+    payload: CreateFromTemplatePayload,
+  ): Promise<CreateFromTemplateResponse> {
+    return request<CreateFromTemplateResponse>('/api/repos/create', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
 
   // AI Deep Review Requests Queue

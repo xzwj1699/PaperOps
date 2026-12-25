@@ -479,7 +479,7 @@ export function IssuesView({
                 className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
               >
                 <CheckCircle2 className="h-3 w-3" />
-                Resolve
+                {t('issues.resolve')}
               </button>
             ) : (
               <button
@@ -489,7 +489,7 @@ export function IssuesView({
                 className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3]"
               >
                 <RotateCcw className="h-3 w-3" />
-                Reopen
+                {t('issues.reopen')}
               </button>
             )}
 
@@ -501,7 +501,7 @@ export function IssuesView({
                 className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
               >
                 <XCircle className="h-3 w-3" />
-                Dismiss
+                {t('issues.dismiss')}
               </button>
             )}
           </div>

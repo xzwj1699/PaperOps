@@ -2,7 +2,7 @@
 
 # PaperOps
 
-**本地优先、PR 驱动的 LaTeX 学术论文 AI 审阅工作台 — Bring Your Own Agent (BYOA)**
+**本地优先、从 Day-0 写作到终稿投稿的 LaTeX 论文创作与 PR 驱动 AI 审阅工作台 — Bring Your Own Agent (BYOA)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
@@ -40,11 +40,18 @@ pipx install git+https://github.com/xzwj1699/PaperOps.git
 paperops demo
 ```
 
-接入你自己的 LaTeX 论文仓库：
+从零新建一篇论文（或导入已有 LaTeX 论文仓库）：
 
 ```bash
-paperops init
+# 方式 A — Day-0 从内置模板新建论文（自动 git init + 首次编译 PDF）
+# 支持模板：systems-two-col (OSDI/SOSP)、ml-conference (NeurIPS/ICML)、db-two-col (VLDB/SIGMOD)、blank-article
+paperops new my-paper \
+  --dir ~/papers/my-paper \
+  --template systems-two-col \
+  --title "My Systems Paper"
 
+# 方式 B — 导入本地已有 LaTeX 论文仓库
+paperops init
 paperops add-repo \
   --name my-paper \
   --path /path/to/your-latex-paper \
@@ -56,6 +63,8 @@ paperops add-repo \
 paperops audit --repo my-paper          # 0-Token 离线体检（加 --dblp 可联网核对 arXiv 正式发表版）
 paperops serve --host 127.0.0.1 --port 8789
 ```
+
+> **从 Day-0 到终稿的四阶段闭环**：**`写作 (Write)`**（内置 CodeMirror 6 LaTeX 编辑器 + `Cmd+S` 保存并增量编译 + 双向 SyncTeX）→ **`审阅线索 (Threads)`**（PDF 框选批注 + `✨ 召唤 AI 审稿` + Markdown 讨论）→ **`改动总览 (Changes)`**（Plan A/B Diff + 导师保护锁 + 改动回执与一键撤回）→ **`投稿体检 (Checks)`**（0-Token LaTeX/风格/BibTeX/双盲 CI 体检），全程与右侧零闪烁分屏 PDF 并排联动。
 
 ---
 
@@ -104,6 +113,7 @@ paperops serve --host 127.0.0.1 --port 8789
 
 | 能力 | Overleaf | ChatGPT / 网页大模型 | **PaperOps** |
 | --- | :---: | :---: | :---: |
+| **内置 LaTeX 编辑器 + Day-0 会议模板** | 云端编辑器 | 不支持 | **CodeMirror 6 `写作` 编辑器（`Cmd+S` 编译）+ `paperops new` 模板** |
 | **0-Token LaTeX / BibTeX / DBLP / 双盲体检** | 仅基础语法 | 消耗 Token 且容易漏文件 | **确定性 0-Token 审计 + DBLP 正式版升级** |
 | **审阅期严格只读 + Plan A/B 最小改动 Diff** | 纯手工修改 | 动辄整段重写破坏语感 | **双方案 Side-by-Side / Unified Diff + 一键撤回** |
 | **导师 `git blame` 保护锁** | 不支持 | 不支持 | **改写导师段落超 35% 自动拦截防误覆盖** |
@@ -154,7 +164,7 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 3. **`审阅线索 (Threads)` 与 `投稿体检 (Checks)` 彻底分离 + 一键 `✨ 召唤 AI 审稿`**：
    - **`审阅线索 (Threads)`**：仅展示高价值的深度讨论（`我的批注` / `AI 深度审稿` / `外部导入`），彻底告别几十条机械规则刷屏！点击顶部 **`✨ 召唤 AI 审稿`** 可自由选择审稿范围（整篇论文或单个 `.tex`）与视角（导师 / PC 审稿人 / 去 AI 味），通过 `event: "review_request"` 瞬间唤醒当前 `paperops watch` 会话。
    - **`投稿体检 (Checks)`**：统一的投稿前 CI 检查面板，汇聚全部 0-Token 确定性体检（按 `rule_id` 分组并支持 **一键静音规则** 的 **LaTeX & 风格**、**BibTeX 引用** + `--dblp` 查正式版、**双盲匿名** 及 PDF 排版状态）。
-4. **PDF.js 双向 SyncTeX（无需本地 TeX Live）**：纯 Python `.synctex(.gz)` 坐标解析引擎在 Retina PDF.js 画布上精准绘制双栏感知的高亮框，并支持 `点选批注` / `Alt+Click` 反向映射回 `.tex` 精确行号。
+4. **内置 `写作 (Write)` 编辑器与 PDF.js 双向 SyncTeX**：内置 **CodeMirror 6** LaTeX 编辑器（可拖拽折叠文件树、`Cmd+S` / `Ctrl+S` 原子保存并增量编译、光标到 PDF 正向高亮跳转，以及在 PDF 点选弹窗中点击 **编辑源码** 反向跳回对应行），底层采用纯 Python `.synctex(.gz)` 解析引擎，零外部 CDN 依赖。
 5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
 6. **评论区内联图表预览与全屏放大灯箱**：支持通过 `paperops comment add ... --attach /path/to/preview.png`（可多次传入）或 MCP `paperops_reply_comment(..., attachments=[...])` 附上 matplotlib/实验图表对比预览（亦自动渲染白名单目录内的本地预览图）；图片以纯白底色卡片内联展示，点击即可全屏灯箱放大，透明背景学术图清晰可读。
 7. **中英双语工作台**：顶部 **`中 / EN`** 一键切换界面语言与 Agent 回复语言（`review_language`，默认中文），同时始终保持论文原文摘录、LaTeX 宏与 Diff 为英文原貌。
@@ -165,8 +175,8 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  PaperOps 本地 Web 工作台 (React 19 + PDF.js + Tailwind v4, :8789)         │
-│  [总览] [审阅线索 Threads] [改动总览 Changes] [投稿体检 Checks] [品味规则库]│
+│  PaperOps 本地 Web 工作台 (React 19 + CodeMirror 6 + PDF.js, :8789)        │
+│  [总览] [写作 Write] → [审阅线索] → [改动总览] → [投稿体检] [品味规则库]   │
 │  + 可拖拽 PDF.js 分屏预览（SyncTeX 行级高亮 & 点选批注反查 TeX）            │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -203,8 +213,10 @@ paperops demo [--port 8789] [--dir PATH] [--no-browser] [--reset] [--setup-only]
 paperops mcp [--data-dir PATH]
 paperops connect [list|claude-code|cursor|codex|opencode|antigravity] [--install]
 
-# 初始化、注册仓库、0-Token 审计与编译检查
+# 初始化、Day-0 模板建稿、注册仓库、0-Token 审计与编译检查
 paperops init [--data-dir PATH]
+paperops new <NAME> --dir <PATH> [--template systems-two-col|ml-conference|db-two-col|blank-article] \
+  [--venue "..."] [--title "..."] [--no-git] [--no-compile] [--json]
 paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
   [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
 paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]

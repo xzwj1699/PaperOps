@@ -13,6 +13,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
+  PenLine,
   Plus,
   RefreshCw,
   ScanSearch,
@@ -35,6 +36,8 @@ import type {
   AgentStatus,
   ChangeReceipt,
   CommentCountSummary,
+  CompileReport,
+  CreateFromTemplatePayload,
   CreateIssuePayload,
   CreateRepoPayload,
   CreateReviewRequestResponse,
@@ -51,12 +54,14 @@ import type {
   SectionStatus,
   StyleRule,
   TexStatus,
+  WriteJumpTarget,
 } from './types'
 import { BibAnonView } from './views/BibAnonView'
 import { IssuesView } from './views/IssuesView'
 import { OverviewView } from './views/OverviewView'
 import { PRWorkbenchView } from './views/PRWorkbenchView'
 import { RulesStudioView } from './views/RulesStudioView'
+import { WriteView } from './views/WriteView'
 
 const STORAGE_REPO_KEY = 'paperops.activeRepoId'
 const STORAGE_SIDEBAR_W_KEY = 'paperops_sidebar_w'
@@ -94,6 +99,7 @@ const NAV_ITEMS: Array<{
   icon: typeof LayoutDashboard
 }> = [
   { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
+  { id: 'write', labelKey: 'nav.write', icon: PenLine },
   { id: 'issues', labelKey: 'nav.issues', icon: MessageSquare },
   { id: 'prs', labelKey: 'nav.prs', icon: GitPullRequest },
   { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: ShieldCheck },
@@ -125,6 +131,7 @@ export default function App() {
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
   const [focusPrId, setFocusPrId] = useState<string | null>(null)
   const [focusIssueId, setFocusIssueId] = useState<string | null>(null)
+  const [writeJumpTarget, setWriteJumpTarget] = useState<WriteJumpTarget | null>(null)
   const pendingMenuRef = useRef<HTMLDivElement | null>(null)
 
   const [loadingRepoData, setLoadingRepoData] = useState(false)
@@ -489,6 +496,44 @@ export default function App() {
     setActiveRepoId(created.id)
     pushToast('success', `已添加论文仓库: ${created.name}`, created.path)
   }
+
+  const handleCreateRepoFromTemplate = async (payload: CreateFromTemplatePayload) => {
+    const res = await api.createRepoFromTemplate(payload)
+    setRepos((prev) => [...prev, res.repo])
+    setActiveRepoId(res.repo.id)
+    setActiveTab('write')
+    setPdfNonce((n) => n + 1)
+    if (res.compile_report?.pdf_path) {
+      setPdfUserToggled(true)
+      setPdfPaneOpen(true)
+    }
+    pushToast(
+      'success',
+      lang === 'en' ? `Created paper "${res.repo.name}"` : `已从模板创建论文「${res.repo.name}」`,
+      lang === 'en'
+        ? `${res.files_created.length} files${res.git_initialized ? ' · git initialized' : ''}`
+        : `生成 ${res.files_created.length} 个文件${res.git_initialized ? ' · 已初始化 Git' : ''}`,
+    )
+  }
+
+  const handleWriteCompiled = useCallback(
+    (report: CompileReport | null) => {
+      if (report) {
+        setOverview((prev) => (prev ? { ...prev, last_compile: report } : prev))
+        if (report.pdf_path) {
+          setPdfNonce((n) => n + 1)
+        }
+      } else if (activeRepoId) {
+        void loadRepoWorkspace(activeRepoId)
+      }
+    },
+    [activeRepoId, loadRepoWorkspace],
+  )
+
+  const handleEditSourceFromPdf = useCallback((file: string, line: number) => {
+    setWriteJumpTarget({ file, line, nonce: Date.now() })
+    setActiveTab('write')
+  }, [])
 
   const handleDeleteRepo = async () => {
     if (!activeRepo) return
@@ -1429,6 +1474,16 @@ export default function App() {
                 }
                 onJumpToPdf={handleJumpToPdf}
               />
+            ) : activeTab === 'write' && activeRepoId ? (
+              <WriteView
+                repoId={activeRepoId}
+                mainTex={activeRepo?.main_tex}
+                jumpTarget={writeJumpTarget}
+                onClearJumpTarget={() => setWriteJumpTarget(null)}
+                onCompiled={handleWriteCompiled}
+                onJumpToPdf={handleJumpToPdf}
+                onToast={pushToast}
+              />
             ) : activeTab === 'issues' && activeRepoId ? (
               <IssuesView
                 repoId={activeRepoId}
@@ -1555,6 +1610,7 @@ export default function App() {
                   }}
                   onCompile={() => void handleCompile()}
                   onCreateIssueFromPdf={handleCreateIssueFromPdf}
+                  onEditSource={handleEditSourceFromPdf}
                 />
               </div>
             </>
@@ -1567,6 +1623,7 @@ export default function App() {
         open={addRepoOpen}
         onClose={() => setAddRepoOpen(false)}
         onSubmit={handleAddRepo}
+        onCreateFromTemplate={handleCreateRepoFromTemplate}
       />
 
       <SummonReviewModal

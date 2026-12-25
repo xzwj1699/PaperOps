@@ -21,7 +21,7 @@ export type RuleCategory =
   | 'figure'
   | 'custom'
 
-export type NavTab = 'overview' | 'issues' | 'prs' | 'bib-anon' | 'rules'
+export type NavTab = 'overview' | 'write' | 'issues' | 'prs' | 'bib-anon' | 'rules'
 
 export interface PaperRepo {
   id: string
@@ -353,6 +353,65 @@ export interface CommentCountSummary {
 export interface RepoFilesResponse {
   tex_files: string[]
   bib_files: string[]
+  other_files?: string[]
+  figure_files?: string[]
+}
+
+export interface RepoFileContent {
+  path: string
+  content: string
+  size: number
+  mtime: number
+  line_count: number
+  sha256: string
+}
+
+export interface SaveFileResponse {
+  saved: boolean
+  path: string
+  line_count: number
+  sha256: string
+  compile_report?: CompileReport | null
+}
+
+export interface CreateFileResponse {
+  created: boolean
+  path: string
+  line_count: number
+  sha256: string
+}
+
+export interface PaperTemplate {
+  id: string
+  name: string
+  name_zh: string
+  venue: string
+  description: string
+  description_zh: string
+  files: string[]
+}
+
+export interface CreateFromTemplatePayload {
+  name: string
+  directory: string
+  template: string
+  venue?: string
+  title?: string
+  init_git: boolean
+  compile_initial: boolean
+}
+
+export interface CreateFromTemplateResponse {
+  repo: PaperRepo
+  files_created: string[]
+  git_initialized: boolean
+  compile_report?: CompileReport | null
+}
+
+export interface WriteJumpTarget {
+  file: string
+  line: number
+  nonce: number
 }
 
 export type ReviewRequestStatus = 'pending' | 'completed' | 'cancelled'

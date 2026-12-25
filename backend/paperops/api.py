@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -52,6 +54,8 @@ from .models import (
     DispatchPendingRequest,
     DistillRejectionRequest,
     FileContextResponse,
+    FileCreateRequest,
+    FileSaveRequest,
     HighlightBox,
     InverseSyncTexBoxResponse,
     InverseSyncTexResponse,
@@ -68,6 +72,7 @@ from .models import (
     PaperRepo,
     RepoCreateRequest,
     RepoOverviewResponse,
+    RepoScaffoldRequest,
     ReviewComment,
     ReviewRequest,
     ReviewRequestCreate,
@@ -106,6 +111,13 @@ from .rules import (
     upsert_rule,
 )
 from .store import PaperOpsStore, list_repo_source_files
+from .templates import (
+    ScaffoldConflictError,
+    ScaffoldError,
+    UnknownTemplateError,
+    list_templates,
+    scaffold_paper_repo,
+)
 
 
 def _run_audits_safe(
@@ -381,6 +393,40 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         )
         return _store().create_repo(repo)
 
+    @app.get("/api/templates")
+    def get_templates() -> list[dict[str, Any]]:
+        return list_templates()
+
+    @app.post("/api/repos/create")
+    def scaffold_repo_endpoint(body: RepoScaffoldRequest) -> dict[str, Any]:
+        store = _store()
+        try:
+            res = scaffold_paper_repo(
+                store=store,
+                name=body.name,
+                directory=body.directory,
+                template=body.template,
+                venue=body.venue,
+                title=body.title,
+                init_git=body.init_git,
+                compile_initial=body.compile_initial,
+                data_dir=_current_data_dir(),
+            )
+        except ScaffoldConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (UnknownTemplateError, ScaffoldError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        compile_rep = res["compile_report"]
+        return {
+            "repo": res["repo"].model_dump(mode="json"),
+            "files_created": res["files_created"],
+            "git_initialized": res["git_initialized"],
+            "compile_report": (
+                compile_rep.model_dump(mode="json") if compile_rep is not None else None
+            ),
+        }
+
     @app.delete("/api/repos/{repo_id}")
     def remove_repo(repo_id: str) -> dict[str, Any]:
         deleted = _store().delete_repo(repo_id)
@@ -394,7 +440,170 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         repo = store.get_repo(repo_id)
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
-        return list_repo_source_files(Path(repo.path))
+        return list_repo_source_files(Path(repo.path), main_tex=repo.main_tex)
+
+    _MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024
+    _WRITABLE_SOURCE_EXTS = frozenset({".tex", ".bib", ".sty", ".cls", ".bst", ".txt", ".md"})
+
+    def _resolve_safe_source_path(repo: PaperRepo, rel_path: str) -> tuple[str, Path]:
+        cleaned = rel_path.strip()
+        if not cleaned or cleaned.startswith("/") or cleaned.startswith("\\"):
+            raise HTTPException(
+                status_code=400, detail=f"Invalid relative file path: {rel_path}"
+            )
+        repo_root = Path(repo.path).expanduser().resolve()
+        candidate = (repo_root / cleaned).resolve()
+        try:
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Path escapes repository root: {rel_path}",
+            ) from exc
+        if rel_posix in ("", "."):
+            raise HTTPException(status_code=400, detail="File path must name a file.")
+        return rel_posix, candidate
+
+    def _assert_writable_source_ext(rel_posix: str) -> None:
+        p = Path(rel_posix)
+        if p.name in ("Makefile", "makefile"):
+            return
+        if p.suffix.lower() not in _WRITABLE_SOURCE_EXTS:
+            raise HTTPException(
+                status_code=403,
+                detail=f"File type not editable via PaperOps Write API: {p.suffix or p.name}",
+            )
+
+    def _atomic_write_utf8(target: Path, content: str) -> tuple[int, str]:
+        encoded = content.encode("utf-8")
+        if len(encoded) > _MAX_SOURCE_FILE_BYTES:
+            raise HTTPException(
+                status_code=413, detail="File content exceeds 2 MB limit."
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=str(target.parent), prefix=".paperops_tmp_", delete=False
+            ) as fh:
+                tmp_path = fh.name
+                fh.write(encoded)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        line_count = len(content.splitlines())
+        sha256 = hashlib.sha256(encoded).hexdigest()
+        return line_count, sha256
+
+    @app.get("/api/repos/{repo_id}/file")
+    def read_repo_file(
+        repo_id: str,
+        path: str = Query(..., min_length=1),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        rel_posix, target = _resolve_safe_source_path(repo, path)
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"File not found: {rel_posix}")
+
+        st = target.stat()
+        if st.st_size > _MAX_SOURCE_FILE_BYTES:
+            raise HTTPException(
+                status_code=415, detail="File exceeds 2 MB editable text limit."
+            )
+
+        raw = target.read_bytes()
+        if b"\x00" in raw:
+            raise HTTPException(
+                status_code=415, detail="Binary files cannot be opened in the text editor."
+            )
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(
+                status_code=415, detail="File is not valid UTF-8 text."
+            ) from exc
+
+        return {
+            "path": rel_posix,
+            "content": content,
+            "size": len(raw),
+            "mtime": st.st_mtime,
+            "line_count": len(content.splitlines()),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+
+    @app.put("/api/repos/{repo_id}/file")
+    def save_repo_file(repo_id: str, body: FileSaveRequest) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        rel_posix, target = _resolve_safe_source_path(repo, body.path)
+        _assert_writable_source_ext(rel_posix)
+        line_count, sha256 = _atomic_write_utf8(target, body.content)
+
+        if rel_posix.endswith(".tex"):
+            store.sync_sections(repo)
+
+        compile_rep: CompileReport | None = None
+        if body.compile_after:
+            compile_rep = compile_repo(
+                repo,
+                check_only=False,
+                engine="auto",
+                data_dir=_current_data_dir(),
+            )
+            store.save_compile_report(compile_rep)
+            compile_rep = compile_rep.model_copy(
+                update={"tex_status": discover_tex_environment()}
+            )
+
+        return {
+            "saved": True,
+            "path": rel_posix,
+            "line_count": line_count,
+            "sha256": sha256,
+            "compile_report": (
+                compile_rep.model_dump(mode="json") if compile_rep is not None else None
+            ),
+        }
+
+    @app.post("/api/repos/{repo_id}/file/create")
+    def create_repo_file(repo_id: str, body: FileCreateRequest) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        rel_posix, target = _resolve_safe_source_path(repo, body.path)
+        _assert_writable_source_ext(rel_posix)
+        if target.exists():
+            raise HTTPException(
+                status_code=409, detail=f"File already exists: {rel_posix}"
+            )
+
+        line_count, sha256 = _atomic_write_utf8(target, body.content)
+        if rel_posix.endswith(".tex"):
+            store.sync_sections(repo)
+
+        return {
+            "created": True,
+            "path": rel_posix,
+            "line_count": line_count,
+            "sha256": sha256,
+        }
 
     @app.get("/api/repos/{repo_id}/overview", response_model=RepoOverviewResponse)
     def repo_overview(repo_id: str) -> RepoOverviewResponse:

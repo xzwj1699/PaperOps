@@ -156,6 +156,87 @@ def add_repo(
     )
 
 
+@main.command("new")
+@click.argument("name")
+@click.option(
+    "--dir",
+    "target_dir",
+    required=True,
+    type=click.Path(path_type=Path),
+    help="Target directory for the new paper repository (must not be non-empty).",
+)
+@click.option(
+    "--template",
+    type=click.Choice(["systems-two-col", "ml-conference", "db-two-col", "blank-article"]),
+    default="systems-two-col",
+    show_default=True,
+    help="Built-in LaTeX starter template.",
+)
+@click.option("--venue", default=None, help="Override target venue (defaults to template venue).")
+@click.option("--title", default=None, help="Paper title placed inside \\title{...}.")
+@click.option("--no-git", is_flag=True, help="Skip git initialization and initial commit.")
+@click.option("--no-compile", is_flag=True, help="Skip initial PDF compilation.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def new_paper_cmd(
+    name: str,
+    target_dir: Path,
+    template: str,
+    venue: str | None,
+    title: str | None,
+    no_git: bool,
+    no_compile: bool,
+    as_json: bool,
+) -> None:
+    """Scaffold a new local LaTeX paper repository from a built-in template and register it."""
+    from .templates import (
+        ScaffoldConflictError,
+        ScaffoldError,
+        UnknownTemplateError,
+        scaffold_paper_repo,
+    )
+
+    store = PaperOpsStore()
+    try:
+        res = scaffold_paper_repo(
+            store=store,
+            name=name,
+            directory=target_dir,
+            template=template,
+            venue=venue,
+            title=title,
+            init_git=not no_git,
+            compile_initial=not no_compile,
+        )
+    except (ScaffoldConflictError, UnknownTemplateError, ScaffoldError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    repo = res["repo"]
+    compile_rep = res["compile_report"]
+    payload = {
+        "repo": repo.model_dump(mode="json"),
+        "files_created": res["files_created"],
+        "git_initialized": res["git_initialized"],
+        "compile_report": (
+            compile_rep.model_dump(mode="json") if compile_rep is not None else None
+        ),
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    console.print(
+        f"[green]Created paper[/green] [bold]{repo.name}[/bold] ({repo.id}) "
+        f"from template [cyan]{template}[/cyan]"
+    )
+    console.print(
+        f"  Directory: {repo.path}\n"
+        f"  Files: {len(res['files_created'])} | Git initialized: {res['git_initialized']}"
+    )
+    if compile_rep is not None:
+        console.print(
+            f"  Initial compile: ok={compile_rep.ok} (engine={compile_rep.engine}, pages={compile_rep.pages})"
+        )
+
+
 @main.command()
 @click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
 @click.option("--dblp/--no-dblp", default=False, help="Query DBLP online to check arXiv entries for published versions.")

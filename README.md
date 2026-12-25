@@ -2,7 +2,7 @@
 
 # PaperOps
 
-**The Local-First, PR-Driven AI Review Workbench for LaTeX Papers — Bring Your Own Agent (BYOA)**
+**The Local-First, Day-0 to Camera-Ready LaTeX Writing & PR-Driven AI Review Workbench — Bring Your Own Agent (BYOA)**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
@@ -40,11 +40,18 @@ pipx install git+https://github.com/xzwj1699/PaperOps.git
 paperops demo
 ```
 
-To review your own LaTeX paper repository:
+To start a brand-new paper from Day 0 (or register an existing LaTeX repo):
 
 ```bash
-paperops init
+# Option A — Day-0: Scaffold a new paper from a built-in template (with git init + initial compile)
+# Templates: systems-two-col (OSDI/SOSP), ml-conference (NeurIPS/ICML), db-two-col (VLDB/SIGMOD), blank-article
+paperops new my-paper \
+  --dir ~/papers/my-paper \
+  --template systems-two-col \
+  --title "My Systems Paper"
 
+# Option B — Import an existing local LaTeX paper repository
+paperops init
 paperops add-repo \
   --name my-paper \
   --path /path/to/your-latex-paper \
@@ -56,6 +63,8 @@ paperops add-repo \
 paperops audit --repo my-paper          # 0-token offline audit (add --dblp for online arXiv check)
 paperops serve --host 127.0.0.1 --port 8789
 ```
+
+> **4-Stage Day-0 to Camera-Ready Loop**: **`Write`** (built-in CodeMirror 6 LaTeX editor + `Cmd+S` save & compile + bidirectional SyncTeX) → **`Threads`** (PDF box annotations + `Summon AI Review` + Markdown discussions) → **`Changes`** (Plan A/B diffs + Advisor lock + Change Receipts & Undo) → **`Checks`** (0-token LaTeX/Style/BibTeX/Double-Blind pre-submission CI)—all side-by-side with a zero-flicker Split-Pane PDF.
 
 ---
 
@@ -104,6 +113,7 @@ You do **not** need a multi-gigabyte MacTeX or full TeX Live installation to use
 
 | Capability | Overleaf | ChatGPT / Web LLM | **PaperOps** |
 | --- | :---: | :---: | :---: |
+| **Built-in LaTeX editor + Day-0 starter templates** | Cloud editor | No | **CodeMirror 6 `Write` editor (`Cmd+S` compile) + `paperops new` templates** |
 | **Zero-token LaTeX / BibTeX / DBLP / Double-Blind audit** | Basic syntax only | Burns tokens, misses files | **Deterministic 0-token auditors + DBLP upgrader** |
 | **Strict read-only review + Plan A/B minimal diffs** | Manual edits | Rewrites whole paragraphs | **Side-by-side / Unified Plan A & B + 1-click Undo** |
 | **Advisor `git blame` protection lock** | No | No | **Blocks >35% rewrite of advisor-authored lines** |
@@ -154,7 +164,7 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
 3. **Clean `Threads` vs `Checks` Separation + One-Click `Summon AI Review`**:
    - **`Threads` (`审阅线索`)**: Houses only high-signal human PDF notes (`user`), curated AI reviews (`advisor` / `pc` / `de_ai`), and imported external feedback (`external`)—zero mechanical rule noise! Click **`Summon AI Review`** (`✨ 召唤 AI 审稿`) to choose scope (full paper or specific `.tex`) and personas, waking your live `paperops watch` session immediately via `event: "review_request"`.
    - **`Checks` (`投稿体检`)**: Unified Pre-Submission CI view consolidating all 0-token deterministic audits (**LaTeX & Style** grouped by `rule_id` with **1-click Mute Rule**, **BibTeX** + `--dblp` formal-venue lookup, **Double-Blind Anonymity**, and PDF compile metrics).
-4. **PDF.js Bidirectional SyncTeX (Zero TeX Live Required)**: Pure-Python `.synctex(.gz)` coordinate engine renders column-aware amber highlight overlays on Retina PDF.js canvases and maps `Annotate` / `Alt+Click` clicks straight back to `.tex` `file:line`.
+4. **Built-in `Write` Editor & PDF.js Bidirectional SyncTeX**: Edit `.tex`/`.bib` directly in the bundled **CodeMirror 6** LaTeX editor (resizable file tree, `Cmd+S` / `Ctrl+S` atomic save + incremental compile, cursor-to-PDF SyncTeX jump, and **Edit Source** inverse jump from PDF clicks), backed by pure-Python `.synctex(.gz)` parsing with zero external CDN or TeX Live requirement for previewing.
 5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
 6. **Inline Figure Previews & Click-to-Zoom Lightbox**: Attach generated matplotlib/plot comparison images via `paperops comment add ... --attach /path/to/preview.png` (repeatable) or MCP `paperops_reply_comment(..., attachments=[...])` (or reference allowlisted local preview images). Images render inline on crisp white-backed cards inside the comment thread with a click-to-zoom fullscreen lightbox—making transparent academic figures immediately legible.
 7. **Bilingual `中文 / EN` Workbench**: Toggle the UI and agent `review_language` between Chinese and English (`GET/PATCH /api/settings`) while always preserving quoted paper excerpts and LaTeX diffs verbatim in English.
@@ -165,8 +175,8 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  PaperOps Local Web Workbench (React 19 + PDF.js + Tailwind v4, :8789)     │
-│  [Overview] [Threads] [Changes] [Checks (LaTeX/Bib/Anon)] [Taste & Rules]  │
+│  PaperOps Local Web Workbench (React 19 + CodeMirror 6 + PDF.js, :8789)    │
+│  [Overview] [Write] → [Threads] → [Changes] → [Checks] [Taste & Rules]     │
 │  + Resizable PDF.js Split-Pane (SyncTeX Highlights & Click-to-Annotate)    │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -203,8 +213,10 @@ paperops demo [--port 8789] [--dir PATH] [--no-browser] [--reset] [--setup-only]
 paperops mcp [--data-dir PATH]
 paperops connect [list|claude-code|cursor|codex|opencode|antigravity] [--install]
 
-# Workspace setup, deterministic audit & compile check
+# Workspace setup, Day-0 scaffolding, deterministic audit & compile check
 paperops init [--data-dir PATH]
+paperops new <NAME> --dir <PATH> [--template systems-two-col|ml-conference|db-two-col|blank-article] \
+  [--venue "..."] [--title "..."] [--no-git] [--no-compile] [--json]
 paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
   [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
 paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]

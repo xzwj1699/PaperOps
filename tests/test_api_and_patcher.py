@@ -1914,6 +1914,171 @@ async def test_threads_vs_checks_and_review_request_watcher_loop(
         assert comp_payload["request"]["issues_created"] == 3
 
 
+def test_file_rw_create_and_paper_scaffolder(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import subprocess
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+
+    data_dir = tmp_path / "stepB_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    # Add a Makefile & a figure file to verify categorized /files output
+    (paper_git_repo / "Makefile").write_text("all:\n\tpdflatex main.tex\n", encoding="utf-8")
+    fig_dir = paper_git_repo / "figures"
+    fig_dir.mkdir(exist_ok=True)
+    (fig_dir / "fig1.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00")
+
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+
+    # 1. GET /files returns tex_files, bib_files, other_files, figure_files
+    files_data = tc.get(f"/api/repos/{repo_id}/files").json()
+    assert "1-intro.tex" in files_data["tex_files"]
+    assert "references.bib" in files_data["bib_files"]
+    assert "Makefile" in files_data["other_files"]
+    assert "figures/fig1.png" in files_data["figure_files"]
+
+    # 2. GET /file read + security guards (400 traversal, 404 missing, 415 binary)
+    read_resp = tc.get(f"/api/repos/{repo_id}/file", params={"path": "1-intro.tex"})
+    assert read_resp.status_code == 200, read_resp.text
+    rinfo = read_resp.json()
+    assert "Introduction" in rinfo["content"]
+    assert rinfo["line_count"] >= 5 and len(rinfo["sha256"]) == 64
+
+    assert tc.get(f"/api/repos/{repo_id}/file", params={"path": "../etc/passwd"}).status_code == 400
+    assert tc.get(f"/api/repos/{repo_id}/file", params={"path": "nope.tex"}).status_code == 404
+    assert tc.get(f"/api/repos/{repo_id}/file", params={"path": "figures/fig1.png"}).status_code == 415
+
+    # 3. PUT /file atomic save + extension allowlist (403 on .py / .env) + traversal (400)
+    updated_text = rinfo["content"] + "\n% Added via Write editor test\n"
+    put_resp = tc.put(
+        f"/api/repos/{repo_id}/file",
+        json={"path": "1-intro.tex", "content": updated_text, "compile_after": False},
+    )
+    assert put_resp.status_code == 200, put_resp.text
+    assert put_resp.json()["saved"] is True
+    assert put_resp.json()["sha256"] != rinfo["sha256"]
+    assert (paper_git_repo / "1-intro.tex").read_text(encoding="utf-8") == updated_text
+
+    assert (
+        tc.put(
+            f"/api/repos/{repo_id}/file",
+            json={"path": "../escape.tex", "content": "nope"},
+        ).status_code
+        == 400
+    )
+    for bad_file in ("exploit.py", ".env"):
+        assert (
+            tc.put(
+                f"/api/repos/{repo_id}/file",
+                json={"path": bad_file, "content": "x=1"},
+            ).status_code
+            == 403
+        )
+
+    # 4. POST /file/create (new file, 409 duplicate, 403 disallowed ext)
+    create_f = tc.post(
+        f"/api/repos/{repo_id}/file/create",
+        json={"path": "sections/4-appendix.tex", "content": "\\section{Appendix}\n"},
+    )
+    assert create_f.status_code == 200, create_f.text
+    assert create_f.json()["created"] is True
+    assert (paper_git_repo / "sections" / "4-appendix.tex").is_file()
+
+    assert (
+        tc.post(
+            f"/api/repos/{repo_id}/file/create",
+            json={"path": "sections/4-appendix.tex", "content": "dup"},
+        ).status_code
+        == 409
+    )
+    assert (
+        tc.post(
+            f"/api/repos/{repo_id}/file/create",
+            json={"path": "bad.py", "content": "print(1)"},
+        ).status_code
+        == 403
+    )
+
+    # 5. GET /api/templates returns all 4 built-in academic templates
+    tpl_resp = tc.get("/api/templates")
+    assert tpl_resp.status_code == 200
+    tpl_ids = {t["id"] for t in tpl_resp.json()}
+    assert {"systems-two-col", "ml-conference", "db-two-col", "blank-article"}.issubset(tpl_ids)
+
+    # 6. POST /api/repos/create scaffolds repo + git init + commit, and rejects non-empty dir with 409
+    new_dir = tmp_path / "scaffold_sys"
+    create_repo = tc.post(
+        "/api/repos/create",
+        json={
+            "name": "NovaStore",
+            "directory": str(new_dir),
+            "template": "systems-two-col",
+            "venue": "OSDI",
+            "title": "NovaStore: Fast Key-Value Storage",
+            "init_git": True,
+            "compile_initial": False,
+        },
+    )
+    assert create_repo.status_code == 200, create_repo.text
+    cdata = create_repo.json()
+    assert cdata["repo"]["name"] == "NovaStore"
+    assert cdata["git_initialized"] is True
+    assert "main.tex" in cdata["files_created"]
+    assert (new_dir / "sections" / "1-intro.tex").is_file()
+    git_log = subprocess.run(
+        ["git", "-C", str(new_dir), "log", "-1", "--pretty=%s"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "initial paper scaffold" in git_log.stdout.lower()
+
+    # Non-empty directory must return HTTP 409 (never overwrite existing files!)
+    dup_dir = tc.post(
+        "/api/repos/create",
+        json={
+            "name": "ConflictPaper",
+            "directory": str(new_dir),
+            "template": "blank-article",
+            "compile_initial": False,
+        },
+    )
+    assert dup_dir.status_code == 409
+
+    # 7. CLI `paperops new --no-compile --json`
+    cli_dir = tmp_path / "cli_ml_paper"
+    runner = CliRunner()
+    new_res = runner.invoke(
+        cli_main,
+        [
+            "new",
+            "FreshML",
+            "--dir",
+            str(cli_dir),
+            "--template",
+            "ml-conference",
+            "--venue",
+            "NeurIPS",
+            "--title",
+            "FreshML: Scalable Training",
+            "--no-compile",
+            "--json",
+        ],
+    )
+    assert new_res.exit_code == 0, new_res.output
+    cli_data = json.loads(new_res.output)
+    assert cli_data["repo"]["name"] == "FreshML"
+    assert cli_data["git_initialized"] is True
+    assert (cli_dir / "sections" / "2-method.tex").is_file()
+
+
+
 
 
 

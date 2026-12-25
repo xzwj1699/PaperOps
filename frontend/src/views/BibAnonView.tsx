@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
   BookMarked,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   EyeOff,
@@ -14,7 +13,6 @@ import {
   RotateCcw,
   ScanSearch,
   ShieldCheck,
-  Sparkles,
   VolumeX,
   XCircle,
 } from 'lucide-react'
@@ -223,44 +221,25 @@ export function BibAnonView({
               )}
               {t('overview.locatePdf')}
             </button>
-            <button
-              type="button"
-              onClick={() => onGeneratePRPrompt([issue.id])}
-              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
-            >
-              <Sparkles className="h-3 w-3 text-sky-400" />
-              {t('issues.prPrompt')}
-            </button>
-            {issue.status !== 'resolved' ? (
+            {issue.status !== 'dismissed' ? (
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleStatus(issue.id, 'resolved')}
-                className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                onClick={() => void handleStatus(issue.id, 'dismissed')}
+                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
               >
-                <CheckCircle2 className="h-3 w-3" />
-                Resolve
+                <XCircle className="h-3 w-3" />
+                {t('checks.ignore')}
               </button>
             ) : (
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleStatus(issue.id, 'open')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3]"
+                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
-                Reopen
-              </button>
-            )}
-            {issue.status !== 'dismissed' && (
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handleStatus(issue.id, 'dismissed')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-red-300"
-              >
-                <XCircle className="h-3 w-3" />
-                Dismiss
+                {t('checks.restore')}
               </button>
             )}
           </div>
@@ -623,36 +602,25 @@ export function BibAnonView({
                                   )}
                                   {t('overview.locatePdf')}
                                 </button>
-                                {item.status !== 'resolved' ? (
+                                {item.status !== 'dismissed' ? (
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() => void handleStatus(item.id, 'resolved')}
-                                    className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                                    onClick={() => void handleStatus(item.id, 'dismissed')}
+                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
                                   >
-                                    <CheckCircle2 className="h-3 w-3" />
-                                    Resolve
+                                    <XCircle className="h-3 w-3" />
+                                    {t('checks.ignore')}
                                   </button>
                                 ) : (
                                   <button
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleStatus(item.id, 'open')}
-                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3]"
+                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3] disabled:opacity-50"
                                   >
                                     <RotateCcw className="h-3 w-3" />
-                                    Reopen
-                                  </button>
-                                )}
-                                {item.status !== 'dismissed' && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void handleStatus(item.id, 'dismissed')}
-                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-red-300"
-                                  >
-                                    <XCircle className="h-3 w-3" />
-                                    Dismiss
+                                    {t('checks.restore')}
                                   </button>
                                 )}
                               </div>

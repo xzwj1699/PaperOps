@@ -193,6 +193,27 @@ class RepoCreateRequest(BaseModel):
     base_ref: str | None = None
 
 
+class RepoScaffoldRequest(BaseModel):
+    name: str
+    directory: str
+    template: str = "systems-two-col"
+    venue: str | None = None
+    title: str | None = None
+    init_git: bool = True
+    compile_initial: bool = True
+
+
+class FileSaveRequest(BaseModel):
+    path: str
+    content: str
+    compile_after: bool = False
+
+
+class FileCreateRequest(BaseModel):
+    path: str
+    content: str = ""
+
+
 class IssueCreateRequest(BaseModel):
     file: str | None = None
     file_path: str | None = None
