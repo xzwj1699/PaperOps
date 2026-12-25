@@ -13,9 +13,7 @@ import {
   Plus,
   Scale,
   Search,
-  Shield,
   Sliders,
-  Sparkles,
   Trash2,
   UserCheck,
   Users,
@@ -94,39 +92,6 @@ function getPersonaIcon(persona: ReviewerPersona) {
   return UserCheck
 }
 
-function buildAdvisorPrompt(advisorName: string, rawNotes: string, lang: 'zh' | 'en'): string {
-  const lines = rawNotes
-    .split(/\r?\n/)
-    .map((l) => l.replace(/^\s*([-*•]|\d+[.)、])\s*/, '').trim())
-    .filter(Boolean)
-
-  if (lang === 'en') {
-    return [
-      `You are reviewing this manuscript from the perspective of **${advisorName}**.`,
-      '',
-      '## Key Review Standards & Recurring Feedback',
-      ...lines.map((item) => `- ${item}`),
-      '',
-      '## Instructions',
-      '- Check every section carefully against the standards above and flag concrete line-level gaps.',
-      '- Cite specific claims, paragraphs, tables, or figures rather than giving generic advice.',
-      '- File 3–6 crisp, actionable review threads prioritizing the highest-impact issues first.',
-    ].join('\n')
-  }
-
-  return [
-    `请站在 **${advisorName}** 的审稿视角深度审阅这篇论文。`,
-    '',
-    '## 核心审稿标准与高频关注点',
-    ...lines.map((item) => `- ${item}`),
-    '',
-    '## 审稿要求',
-    '- 逐节对照上述偏好与标准，精准指出具体行号处的论断漏洞、表述问题或实验缺口。',
-    '- 每条审阅线索必须锚定具体段落、图表或公式，避免泛泛而谈。',
-    '- 优先提炼 3–6 条最具影响力、可直接落地的审阅线索。',
-  ].join('\n')
-}
-
 export function RulesStudioView({
   repoId,
   rules,
@@ -176,14 +141,6 @@ export function RulesStudioView({
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
 
-  // Distill Advisor Persona Modal
-  const [advisorModalOpen, setAdvisorModalOpen] = useState(false)
-  const [advisorName, setAdvisorName] = useState('')
-  const [advisorNotes, setAdvisorNotes] = useState('')
-  const [advisorDraftPrompt, setAdvisorDraftPrompt] = useState('')
-  const [advisorSaving, setAdvisorSaving] = useState(false)
-  const [advisorError, setAdvisorError] = useState<string | null>(null)
-
   // --- Deterministic Rules State ---
   const [scopeFilter, setScopeFilter] = useState<'all' | RuleScope>('all')
   const [categoryFilter, setCategoryFilter] = useState<'all' | RuleCategory>('all')
@@ -203,7 +160,7 @@ export function RulesStudioView({
   const [formError, setFormError] = useState<string | null>(null)
 
   // Global Escape handler for any open modal inside this studio
-  const anyModalOpen = personaModalOpen || importModalOpen || advisorModalOpen || addRuleOpen
+  const anyModalOpen = personaModalOpen || importModalOpen || addRuleOpen
   useEffect(() => {
     if (!anyModalOpen) return
     const handleKey = (e: KeyboardEvent) => {
@@ -211,7 +168,6 @@ export function RulesStudioView({
         e.preventDefault()
         setPersonaModalOpen(false)
         setImportModalOpen(false)
-        setAdvisorModalOpen(false)
         setAddRuleOpen(false)
       }
     }
@@ -377,66 +333,6 @@ export function RulesStudioView({
     }
   }
 
-  const handleGenerateAdvisorDraft = () => {
-    const cleanName = advisorName.trim() || (lang === 'en' ? 'Advisor Style' : '导师审稿视角')
-    if (!advisorNotes.trim()) {
-      setAdvisorError(
-        lang === 'en'
-          ? 'Please paste at least 1–3 advisor comments first'
-          : '请先粘贴至少 1–3 条导师历史批注',
-      )
-      return
-    }
-    setAdvisorError(null)
-    setAdvisorDraftPrompt(buildAdvisorPrompt(cleanName, advisorNotes, lang))
-  }
-
-  const handleSaveAdvisorPersona = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const cleanName = advisorName.trim() || (lang === 'en' ? 'Advisor Style' : '导师审稿视角')
-    const finalPrompt =
-      advisorDraftPrompt.trim() ||
-      (advisorNotes.trim() ? buildAdvisorPrompt(cleanName, advisorNotes, lang) : '')
-    if (!finalPrompt) {
-      setAdvisorError(
-        lang === 'en' ? 'Please paste advisor comments first' : '请先粘贴导师批注内容',
-      )
-      return
-    }
-    setAdvisorSaving(true)
-    setAdvisorError(null)
-    try {
-      await onCreatePersona({
-        name: cleanName,
-        name_zh: cleanName,
-        description:
-          lang === 'en'
-            ? `Distilled from real advisor review feedback (${cleanName})`
-            : `从导师历史批注提炼的私有审稿视角（${cleanName}）`,
-        description_zh: `从导师历史批注提炼的私有审稿视角（${cleanName}）`,
-        source_tag: 'advisor',
-        color: 'amber',
-        scope: 'personal',
-        prompt: finalPrompt,
-        origin: 'advisor_distilled',
-      })
-      setAdvisorName('')
-      setAdvisorNotes('')
-      setAdvisorDraftPrompt('')
-      setAdvisorModalOpen(false)
-    } catch (err) {
-      setAdvisorError(
-        err instanceof Error
-          ? err.message
-          : lang === 'en'
-            ? 'Failed to save advisor persona'
-            : '保存导师角色失败',
-      )
-    } finally {
-      setAdvisorSaving(false)
-    }
-  }
-
   const handleTogglePersona = async (persona: ReviewerPersona) => {
     setPersonaBusyId(persona.id)
     try {
@@ -554,7 +450,6 @@ export function RulesStudioView({
     if (low.includes('import') || low.includes('skill') || low.endsWith('.md')) {
       return t('personas.originImported')
     }
-    if (low.includes('advisor')) return t('personas.originAdvisor')
     if (low === 'custom') return t('personas.originCustom')
     return null
   }
@@ -610,19 +505,6 @@ export function RulesStudioView({
 
           {subTab === 'personas' ? (
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-persona-advisor-btn="true"
-                onClick={() => {
-                  setAdvisorError(null)
-                  setAdvisorModalOpen(true)
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
-              >
-                <GraduationCap className="h-3.5 w-3.5" />
-                {t('personas.distillAdvisorBtn')}
-              </button>
-
               <button
                 type="button"
                 data-persona-import-btn="true"
@@ -1204,120 +1086,7 @@ export function RulesStudioView({
         </div>
       )}
 
-      {/* Modal 3: Distill Private Advisor Persona */}
-      {advisorModalOpen && (
-        <div
-          onClick={() => setAdvisorModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-2 border-b border-[#262c36] px-5 py-3.5">
-              <div>
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
-                  <GraduationCap className="h-4 w-4 text-amber-400" />
-                  {t('personas.advisorModalTitle')}
-                </h3>
-                <p className="mt-0.5 text-[11px] text-[#8b949e]">
-                  {t('personas.advisorModalDesc')}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAdvisorModalOpen(false)}
-                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAdvisorPersona} className="space-y-3.5 overflow-y-auto p-5">
-              {advisorError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                  {advisorError}
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block text-xs text-[#c9d1d9]">
-                  {t('personas.advisorNameLabel')}
-                </label>
-                <input
-                  type="text"
-                  value={advisorName}
-                  onChange={(e) => setAdvisorName(e.target.value)}
-                  placeholder={t('personas.advisorNamePlaceholder')}
-                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs text-[#c9d1d9]">
-                    {t('personas.advisorNotesLabel')}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleGenerateAdvisorDraft}
-                    className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    {t('personas.advisorGenerate')}
-                  </button>
-                </div>
-                <textarea
-                  rows={5}
-                  value={advisorNotes}
-                  onChange={(e) => setAdvisorNotes(e.target.value)}
-                  placeholder={t('personas.advisorNotesPlaceholder')}
-                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-              </div>
-
-              {advisorDraftPrompt && (
-                <div>
-                  <label className="mb-1 block text-xs text-[#c9d1d9]">
-                    {t('personas.fieldPrompt')}
-                  </label>
-                  <textarea
-                    rows={6}
-                    value={advisorDraftPrompt}
-                    onChange={(e) => setAdvisorDraftPrompt(e.target.value)}
-                    className="w-full rounded-md border border-amber-500/35 bg-[#0d1117] px-3 py-2 font-mono text-xs text-[#e6edf3] focus:border-amber-500 focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
-                <Shield className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                <span>{t('personas.advisorPrivacyNote')}</span>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-[#262c36] pt-3">
-                <button
-                  type="button"
-                  onClick={() => setAdvisorModalOpen(false)}
-                  className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs text-[#c9d1d9] hover:bg-[#2a313c]"
-                >
-                  {t('repoModal.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={advisorSaving || (!advisorNotes.trim() && !advisorDraftPrompt.trim())}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
-                >
-                  {advisorSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {t('personas.advisorSave')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal 4: Add Custom Deterministic Rule */}
+      {/* Modal 3: Add Custom Deterministic Rule */}
       {addRuleOpen && (
         <div
           onClick={() => setAddRuleOpen(false)}
