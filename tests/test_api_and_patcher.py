@@ -1927,11 +1927,12 @@ def test_file_rw_create_and_paper_scaffolder(
     app = create_app(data_dir=data_dir)
     tc = TestClient(app)
 
-    # Add a Makefile & a figure file to verify categorized /files output
+    # Add a Makefile & figure files (.png + .pdf) to verify categorized /files & /asset endpoints
     (paper_git_repo / "Makefile").write_text("all:\n\tpdflatex main.tex\n", encoding="utf-8")
     fig_dir = paper_git_repo / "figures"
     fig_dir.mkdir(exist_ok=True)
     (fig_dir / "fig1.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00")
+    (fig_dir / "fig1.pdf").write_bytes(_build_minimal_pdf_bytes(num_pages=1))
 
     repo = _register_repo(tc, paper_git_repo)
     repo_id = repo["id"]
@@ -1942,6 +1943,16 @@ def test_file_rw_create_and_paper_scaffolder(
     assert "references.bib" in files_data["bib_files"]
     assert "Makefile" in files_data["other_files"]
     assert "figures/fig1.png" in files_data["figure_files"]
+    assert "figures/fig1.pdf" in files_data["figure_files"]
+
+    # 1b. GET /asset serves .pdf & .png inline (200), rejects .tex (403), traversal (400), missing (404)
+    pdf_asset = tc.get(f"/api/repos/{repo_id}/asset", params={"path": "figures/fig1.pdf"})
+    assert pdf_asset.status_code == 200 and pdf_asset.headers["content-type"].startswith("application/pdf")
+    png_asset = tc.get(f"/api/repos/{repo_id}/asset", params={"path": "figures/fig1.png"})
+    assert png_asset.status_code == 200 and png_asset.headers["content-type"].startswith("image/png")
+    assert tc.get(f"/api/repos/{repo_id}/asset", params={"path": "1-intro.tex"}).status_code == 403
+    assert tc.get(f"/api/repos/{repo_id}/asset", params={"path": "../etc/passwd"}).status_code == 400
+    assert tc.get(f"/api/repos/{repo_id}/asset", params={"path": "figures/missing.pdf"}).status_code == 404
 
     # 2. GET /file read + security guards (400 traversal, 404 missing, 415 binary)
     read_resp = tc.get(f"/api/repos/{repo_id}/file", params={"path": "1-intro.tex"})

@@ -605,6 +605,41 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             "sha256": sha256,
         }
 
+    _ASSET_MEDIA_TYPES: dict[str, str] = {
+        **IMAGE_MEDIA_TYPES,
+        ".pdf": "application/pdf",
+    }
+
+    @app.get("/api/repos/{repo_id}/asset")
+    def get_repo_asset(
+        repo_id: str,
+        path: str = Query(..., min_length=1),
+    ) -> FileResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        rel_posix, target = _resolve_safe_source_path(repo, path)
+        raw_ext = Path(rel_posix).suffix.lower()
+        resolved_ext = target.suffix.lower()
+        if raw_ext not in _ASSET_MEDIA_TYPES or resolved_ext not in _ASSET_MEDIA_TYPES:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Disallowed asset extension: {raw_ext or 'none'}",
+            )
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Asset not found: {rel_posix}")
+
+        return FileResponse(
+            str(target),
+            media_type=_ASSET_MEDIA_TYPES[resolved_ext],
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "no-cache",
+            },
+        )
+
     @app.get("/api/repos/{repo_id}/overview", response_model=RepoOverviewResponse)
     def repo_overview(repo_id: str) -> RepoOverviewResponse:
         store = _store()

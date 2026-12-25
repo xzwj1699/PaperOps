@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as pdfjsLib from 'pdfjs-dist'
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Compartment, EditorState } from '@codemirror/state'
 import {
   drawSelection,
@@ -22,9 +24,11 @@ import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/sea
 import { oneDark } from '@codemirror/theme-one-dark'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import {
+  ArrowLeft,
   BookMarked,
   Check,
   Copy,
+  ExternalLink,
   FileCode2,
   FileImage,
   FilePlus,
@@ -38,7 +42,6 @@ import {
   RefreshCw,
   Save,
   WrapText,
-  X,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
@@ -127,6 +130,113 @@ const GITHUB_DARK_CM_THEME = EditorView.theme({
     borderRadius: '4px',
   },
 })
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
+
+function FigurePdfCanvas({
+  url,
+  loadingLabel,
+  errorLabel,
+}: {
+  url: string
+  loadingLabel: string
+  errorLabel: string
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let renderTask: pdfjsLib.RenderTask | null = null
+    setLoading(true)
+    setError(null)
+
+    const loadingTask = pdfjsLib.getDocument({ url })
+
+    const run = async () => {
+      try {
+        const doc = await loadingTask.promise
+        if (cancelled) return
+        const page = await doc.getPage(1)
+        if (cancelled) return
+
+        const baseVp = page.getViewport({ scale: 1 })
+        const maxDim = Math.max(baseVp.width, baseVp.height, 1)
+        const cssScale = Math.min(2.4, Math.max(1.2, 860 / maxDim))
+        const viewport = page.getViewport({ scale: cssScale })
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5)
+
+        const targetW = Math.max(1, Math.floor(viewport.width * dpr))
+        const targetH = Math.max(1, Math.floor(viewport.height * dpr))
+
+        const canvas = canvasRef.current
+        if (!canvas || cancelled) return
+        canvas.width = targetW
+        canvas.height = targetH
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return
+
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, targetW, targetH)
+
+        renderTask = page.render({
+          canvas,
+          canvasContext: ctx,
+          viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        })
+        await renderTask.promise
+        if (!cancelled) setLoading(false)
+      } catch (err: unknown) {
+        const name = (err as { name?: string })?.name
+        if (!cancelled && name !== 'RenderingCancelledException') {
+          setError(err instanceof Error ? err.message : errorLabel)
+          setLoading(false)
+        }
+      }
+    }
+
+    void run()
+
+    return () => {
+      cancelled = true
+      if (renderTask) {
+        try {
+          renderTask.cancel()
+        } catch {
+          // ignore
+        }
+      }
+      void loadingTask.destroy()
+    }
+  }, [url, errorLabel])
+
+  if (error) {
+    return (
+      <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-200">
+        {errorLabel}: {error}
+      </div>
+    )
+  }
+
+  return (
+    <div className="relative flex max-h-full max-w-full items-center justify-center">
+      {loading && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-[#0d1117]/75 px-4 py-3 text-xs text-[#c9d1d9] backdrop-blur-xs">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
+          {loadingLabel}
+        </div>
+      )}
+      <canvas
+        ref={canvasRef}
+        data-figure-pdf-canvas="true"
+        style={{ width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%' }}
+        className="max-h-full max-w-full rounded-lg bg-white object-contain p-3 shadow-xl ring-1 ring-[#30363d]"
+      />
+    </div>
+  )
+}
 
 interface WriteViewProps {
   repoId: string
@@ -421,7 +531,10 @@ export function WriteView({
   }, [jumpTarget, loadFile, loadingFile, onClearJumpTarget, scrollEditorToLine])
 
   const handleSelectFile = (path: string) => {
-    if (path === activeFile) return
+    if (path === activeFile) {
+      setPreviewFigure(null)
+      return
+    }
     if (dirty && !window.confirm(t('write.discardConfirm'))) return
     void loadFile(path, null)
   }
@@ -535,10 +648,20 @@ export function WriteView({
     setTimeout(() => setCopiedFigure((cur) => (cur === figPath ? null : cur)), 1800)
   }
 
+  const isPdfFigure = useMemo(() => {
+    if (!previewFigure) return false
+    return /\.pdf$/i.test(previewFigure)
+  }, [previewFigure])
+
   const isPreviewableImage = useMemo(() => {
     if (!previewFigure) return false
     return /\.(png|jpe?g|webp|gif|svg)$/i.test(previewFigure)
   }, [previewFigure])
+
+  const previewAssetUrl = useMemo(() => {
+    if (!previewFigure) return ''
+    return `/api/repos/${encodeURIComponent(repoId)}/asset?path=${encodeURIComponent(previewFigure)}`
+  }, [repoId, previewFigure])
 
   return (
     <div
@@ -741,9 +864,8 @@ export function WriteView({
                       >
                         <button
                           type="button"
-                          onClick={() =>
-                            setPreviewFigure((cur) => (cur === fig ? null : fig))
-                          }
+                          data-write-figure={fig}
+                          onClick={() => setPreviewFigure(fig)}
                           title={fig}
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono"
                         >
@@ -788,10 +910,105 @@ export function WriteView({
         </>
       )}
 
-      {/* Right CodeMirror 6 Editor Column */}
+      {/* Right Column: Full Center Figure Viewer OR CodeMirror 6 Editor */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Compact Editor Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] bg-[#161b22] px-3 py-2">
+        {/* Full Center Figure Viewer (Overleaf / VS-Code style; preserves mounted CodeMirror state!) */}
+        {previewFigure && (
+          <div
+            data-write-figure-viewer="true"
+            className="flex min-h-0 flex-1 flex-col bg-[#0d1117]"
+          >
+            {/* Figure Viewer Header Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] bg-[#161b22] px-3.5 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {treeCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setTreeCollapsed(false)}
+                    title={t('write.expandTree')}
+                    className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                  >
+                    <PanelLeftOpen className="h-4 w-4" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-write-back-to-source="true"
+                  onClick={() => setPreviewFigure(null)}
+                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#e6edf3] transition hover:border-sky-500/50 hover:text-sky-200"
+                >
+                  <ArrowLeft className="h-3 w-3" />
+                  {t('write.backToSource')}
+                </button>
+
+                <span className="truncate rounded border border-purple-500/35 bg-purple-500/10 px-2 py-0.5 font-mono text-xs font-medium text-purple-200">
+                  {previewFigure}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyIncludeGraphics(previewFigure)}
+                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-[#2a313c]"
+                >
+                  {copiedFigure === previewFigure ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  {copiedFigure === previewFigure
+                    ? t('write.copiedInclude')
+                    : t('write.copyInclude')}
+                </button>
+
+                <a
+                  href={previewAssetUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/40 hover:text-[#e6edf3]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  {t('write.openNewTab')}
+                </a>
+              </div>
+            </div>
+
+            {/* Centered Figure Canvas / Image Stage */}
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#0b0f15] p-6">
+              {isPdfFigure ? (
+                <FigurePdfCanvas
+                  url={previewAssetUrl}
+                  loadingLabel={t('write.renderingFigure')}
+                  errorLabel={t('write.figureLoadError')}
+                />
+              ) : isPreviewableImage ? (
+                <img
+                  src={previewAssetUrl}
+                  alt={previewFigure}
+                  data-figure-img="true"
+                  className="max-h-full max-w-full rounded-lg bg-white object-contain p-3 shadow-xl ring-1 ring-[#30363d]"
+                />
+              ) : (
+                <div className="flex flex-col items-center gap-2 rounded-xl border border-[#262c36] bg-[#161b22] px-6 py-8 text-center">
+                  <FileImage className="h-8 w-8 text-purple-400" />
+                  <p className="font-mono text-xs text-[#e6edf3]">{previewFigure}</p>
+                  <p className="text-[11px] text-[#8b949e]">{t('write.figureLoadError')}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Compact Editor Toolbar (hidden while viewing a figure) */}
+        <div
+          className={
+            previewFigure
+              ? 'hidden'
+              : 'flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] bg-[#161b22] px-3 py-2'
+          }
+        >
           <div className="flex min-w-0 items-center gap-2">
             {treeCollapsed && (
               <button
@@ -896,49 +1113,12 @@ export function WriteView({
           </div>
         </div>
 
-        {/* Optional Read-only Figure Preview Strip */}
-        {previewFigure && (
-          <div className="flex items-center justify-between gap-3 border-b border-[#262c36] bg-[#11161f] px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-3">
-              {isPreviewableImage ? (
-                <div className="h-14 w-24 shrink-0 overflow-hidden rounded border border-[#30363d] bg-white p-1">
-                  <img
-                    src={`/api/repos/${encodeURIComponent(repoId)}/asset?path=${encodeURIComponent(previewFigure)}`}
-                    alt={previewFigure}
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded border border-[#30363d] bg-[#161b22] text-purple-300">
-                  <FileImage className="h-5 w-5" />
-                </div>
-              )}
-              <div className="min-w-0">
-                <div className="truncate font-mono text-xs font-medium text-[#e6edf3]">
-                  {previewFigure}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyIncludeGraphics(previewFigure)}
-                  className="mt-1 inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-[#2a313c]"
-                >
-                  <Copy className="h-2.5 w-2.5" />
-                  {t('write.copyInclude')}
-                </button>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPreviewFigure(null)}
-              className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* CodeMirror 6 Mount Area */}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        {/* CodeMirror 6 Mount Area (kept mounted when previewFigure is active to preserve unsaved edits & cursor) */}
+        <div
+          className={
+            previewFigure ? 'hidden' : 'relative min-h-0 flex-1 overflow-hidden'
+          }
+        >
           {loadingFile && (
             <div className="absolute inset-0 z-10 flex items-center justify-center bg-[#0d1117]/80 text-xs text-[#8b949e] backdrop-blur-xs">
               <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
