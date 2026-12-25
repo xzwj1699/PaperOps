@@ -75,11 +75,11 @@ interface PRWorkbenchViewProps {
   ) => void
 }
 
-const PR_FILTERS: Array<{ id: 'all' | PRStatus; label: string }> = [
-  { id: 'open', label: 'Open' },
-  { id: 'applied', label: 'Applied' },
-  { id: 'rejected', label: 'Rejected' },
-  { id: 'all', label: '全部' },
+const PR_FILTERS: Array<{ id: 'all' | PRStatus; labelKey: string }> = [
+  { id: 'open', labelKey: 'pr.filterOpen' },
+  { id: 'applied', labelKey: 'pr.filterApplied' },
+  { id: 'rejected', labelKey: 'pr.filterRejected' },
+  { id: 'all', labelKey: 'pr.all' },
 ]
 
 const STORAGE_PR_LIST_W_KEY = 'paperops_pr_list_w'
@@ -109,7 +109,7 @@ export function PRWorkbenchView({
 }: PRWorkbenchViewProps) {
   const { lang, t } = useI18n()
   const [subTab, setSubTab] = useState<'proposals' | 'history'>('proposals')
-  const [statusFilter, setStatusFilter] = useState<'all' | PRStatus>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | PRStatus>('open')
   const [selectedPrId, setSelectedPrId] = useState<string | null>(null)
   const [activeOptionLabel, setActiveOptionLabel] = useState<string>('A')
   const [forceApply, setForceApply] = useState(false)
@@ -213,7 +213,9 @@ export function PRWorkbenchView({
     const target = prs.find((p) => p.id === focusPrId)
     if (target) {
       setSubTab('proposals')
-      setStatusFilter('all')
+      if (target.status !== 'open') {
+        setStatusFilter('all')
+      }
       setSelectedPrId(target.id)
       onClearFocusPr?.()
     }
@@ -489,14 +491,16 @@ export function PRWorkbenchView({
                   <button
                     key={f.id}
                     type="button"
+                    data-pr-filter={f.id}
+                    data-active={statusFilter === f.id ? 'true' : 'false'}
                     onClick={() => setStatusFilter(f.id)}
-                    className={`flex-1 rounded-md px-1.5 py-1 font-medium transition ${
+                    className={`flex-1 whitespace-nowrap rounded-md px-1.5 py-1 font-medium transition ${
                       statusFilter === f.id
                         ? 'bg-[#21262d] text-[#e6edf3]'
                         : 'text-[#8b949e] hover:text-[#e6edf3]'
                     }`}
                   >
-                    {f.id === 'all' ? t('pr.all') : f.label}
+                    {t(f.labelKey)}
                     <span className="ml-0.5 text-[10px] text-[#6e7681]">{counts[f.id]}</span>
                   </button>
                 ))}

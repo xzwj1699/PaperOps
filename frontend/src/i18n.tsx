@@ -253,6 +253,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     // PR Workbench
     'pr.queueTitle': '修改提案队列',
     'pr.count': '{n} 个',
+    'pr.filterOpen': '待批',
+    'pr.filterApplied': '已应用',
+    'pr.filterRejected': '已拒绝',
     'pr.all': '全部',
     'pr.loading': '加载修改提案中...',
     'pr.empty': '暂无修改提案',
@@ -716,6 +719,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     // PR Workbench
     'pr.queueTitle': 'PR Proposals',
     'pr.count': '{n}',
+    'pr.filterOpen': 'Open',
+    'pr.filterApplied': 'Applied',
+    'pr.filterRejected': 'Rejected',
     'pr.all': 'All',
     'pr.loading': 'Loading PR proposals...',
     'pr.empty': 'No PR proposals yet',
