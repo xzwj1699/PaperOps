@@ -31,6 +31,7 @@ import { ToastContainer, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
 import type {
   AgentStatus,
+  ChangeReceipt,
   CommentCountSummary,
   CreateIssuePayload,
   CreateRepoPayload,
@@ -111,6 +112,7 @@ export default function App() {
   const [overview, setOverview] = useState<RepoOverview | null>(null)
   const [issues, setIssues] = useState<Issue[]>([])
   const [prs, setPrs] = useState<PRProposal[]>([])
+  const [changes, setChanges] = useState<ChangeReceipt[]>([])
   const [rules, setRules] = useState<StyleRule[]>([])
   const [repoComments, setRepoComments] = useState<ReviewComment[]>([])
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
@@ -237,16 +239,18 @@ export default function App() {
     async (repoId: string) => {
       setLoadingRepoData(true)
       try {
-        const [ov, iss, prList, cmts] = await Promise.all([
+        const [ov, iss, prList, cmts, chgList] = await Promise.all([
           api.getOverview(repoId),
           api.listIssues(repoId),
           api.listPRs(repoId),
           api.listComments(repoId).catch(() => [] as ReviewComment[]),
+          api.listChanges(repoId).catch(() => [] as ChangeReceipt[]),
         ])
         setOverview(ov)
         setIssues(iss)
         setPrs(prList)
         setRepoComments(cmts)
+        setChanges(chgList)
       } catch (err) {
         pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
       } finally {
@@ -313,6 +317,7 @@ export default function App() {
       setOverview(null)
       setIssues([])
       setPrs([])
+      setChanges([])
       setRepoComments([])
     }
   }, [activeRepoId, loadRepoWorkspace])
@@ -640,6 +645,28 @@ export default function App() {
       pushToast('success', `已回滚 PR #${prId}`, '源文件已恢复到应用前状态')
     } catch (err) {
       pushToast('error', '回滚 PR 失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleRevertChange = async (changeId: string) => {
+    if (!activeRepoId) return
+    try {
+      await api.revertChange(activeRepoId, changeId)
+      await loadRepoWorkspace(activeRepoId)
+      setPdfNonce((n) => n + 1)
+      pushToast(
+        'success',
+        lang === 'en' ? `Reverted change ${changeId}` : `已回滚变更 ${changeId}`,
+        lang === 'en'
+          ? 'Files restored to pre-change state.'
+          : '文件已恢复到修改前状态。',
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to revert change' : '回滚变更失败',
+        err instanceof Error ? err.message : undefined,
+      )
     }
   }
 
@@ -1296,6 +1323,7 @@ export default function App() {
                 repoId={activeRepoId}
                 issues={issues}
                 prs={prs}
+                changes={changes}
                 loading={loadingRepoData}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
@@ -1305,6 +1333,11 @@ export default function App() {
                 onMuteRule={handleMuteRule}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
                 onOpenPR={handleOpenPR}
+                onApplyPR={handleApplyPR}
+                onRejectPR={handleRejectPR}
+                onRevertPR={handleRevertPR}
+                onRevertChange={handleRevertChange}
+                onSaveDistilledRule={handleCreateRule}
                 onCommentsMutated={handleCommentsMutated}
                 onAgentAnswered={handleAgentAnswered}
                 onToast={pushToast}
@@ -1314,6 +1347,7 @@ export default function App() {
               <PRWorkbenchView
                 repoId={activeRepoId}
                 prs={prs}
+                changes={changes}
                 loading={loadingRepoData}
                 pdfPaneOpen={showRightPdfPane}
                 agentStatus={agentStatus}
@@ -1327,6 +1361,7 @@ export default function App() {
                 onApplyPR={handleApplyPR}
                 onRejectPR={handleRejectPR}
                 onRevertPR={handleRevertPR}
+                onRevertChange={handleRevertChange}
                 onSaveDistilledRule={handleCreateRule}
                 onGeneratePRPrompt={() => openPromptModal('pr')}
                 onJumpToPdf={handleJumpToPdf}

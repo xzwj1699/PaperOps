@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
+import shutil
+import subprocess
+from typing import Any
 
-from .models import PROption, PROptionLabel, PRProposal, PaperRepo
+from .models import ChangeAuthor, ChangeReceipt, PROption, PROptionLabel, PRProposal, PaperRepo
+from .rules import save_attachment
 from .store import PaperOpsStore
 
 
@@ -216,6 +220,226 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
     updated = store.update_pr(pr.id, status="reverted")
     if pr.issue_id:
         store.update_issue(pr.issue_id, status="open")
+    store.mark_changes_reverted_for_pr(pr.id)
 
     assert updated is not None
     return updated
+
+
+# --- Change Receipts: Recording, Auto-Diff, Attachment Copy & Safe Revert ---
+
+
+_MAX_DIFF_BYTES = 12 * 1024
+
+
+def _normalize_repo_rel_paths(repo: PaperRepo, raw_paths: list[str]) -> list[str]:
+    """Validate and normalize file paths to stay strictly within repo.path."""
+    repo_root = Path(repo.path).expanduser().resolve()
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_paths:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        p = Path(cleaned)
+        candidate = (p if p.is_absolute() else (repo_root / p)).resolve()
+        try:
+            rel = candidate.relative_to(repo_root).as_posix()
+        except ValueError as exc:
+            raise PatchConflictError(
+                f"Refusing to reference file outside repository root: {cleaned}"
+            ) from exc
+        if rel not in seen:
+            seen.add(rel)
+            normalized.append(rel)
+    return normalized
+
+
+def _normalize_receipt_images(
+    store: PaperOpsStore, repo: PaperRepo, images: list[str] | None
+) -> list[str]:
+    """Copy local image paths into PaperOps attachments storage; keep existing API URLs untouched."""
+    if not images:
+        return []
+    repo_root = Path(repo.path).expanduser().resolve()
+    urls: list[str] = []
+    for raw in images:
+        item = raw.strip()
+        if not item:
+            continue
+        if item.startswith("/api/attachments/") or item.startswith("/api/local-image"):
+            urls.append(item)
+            continue
+        if item.startswith("file://"):
+            item = item[7:]
+        p = Path(item).expanduser()
+        if not p.is_absolute():
+            p = repo_root / p
+        url = save_attachment(store.data_dir, str(p))
+        urls.append(url)
+    return urls
+
+
+def _git_available_in_repo(repo_dir: Path) -> bool:
+    if not shutil.which("git"):
+        return False
+    proc = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def _git_tracked_in_head(repo_dir: Path, rel_paths: list[str]) -> list[str]:
+    if not rel_paths or not _git_available_in_repo(repo_dir):
+        return []
+    tracked: list[str] = []
+    for rel in rel_paths:
+        proc = subprocess.run(
+            ["git", "cat-file", "-e", f"HEAD:{rel}"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            tracked.append(rel)
+    return tracked
+
+
+def _capture_git_diff_head(repo_dir: Path, rel_paths: list[str]) -> str | None:
+    if not rel_paths or not _git_available_in_repo(repo_dir):
+        return None
+    proc = subprocess.run(
+        ["git", "diff", "HEAD", "--", *rel_paths],
+        cwd=str(repo_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    raw = proc.stdout
+    encoded = raw.encode("utf-8", errors="ignore")
+    if len(encoded) > _MAX_DIFF_BYTES:
+        clipped = encoded[:_MAX_DIFF_BYTES].decode("utf-8", errors="ignore")
+        return clipped.rstrip() + "\n... [diff truncated at 12 KB]\n"
+    return raw
+
+
+def record_change_receipt(
+    store: PaperOpsStore,
+    repo: PaperRepo,
+    summary: str,
+    files_changed: list[str],
+    issue_id: str | None = None,
+    pr_id: str | None = None,
+    author: ChangeAuthor = "agent",
+    before_images: list[str] | None = None,
+    after_images: list[str] | None = None,
+    diff_text: str | None = None,
+    resolve_issue: bool = True,
+) -> ChangeReceipt:
+    """Record a verifiable ChangeReceipt with copied preview images, optional git diff, and revert metadata."""
+    clean_summary = summary.strip()
+    if not clean_summary:
+        raise PatchConflictError("Change receipt summary must not be empty.")
+
+    safe_files = _normalize_repo_rel_paths(repo, files_changed)
+    before_urls = _normalize_receipt_images(store, repo, before_images)
+    after_urls = _normalize_receipt_images(store, repo, after_images)
+
+    repo_dir = Path(repo.path).expanduser().resolve()
+    effective_diff = diff_text
+    if effective_diff is None and safe_files:
+        effective_diff = _capture_git_diff_head(repo_dir, safe_files)
+
+    backup_meta: dict[str, Any] = {}
+    if pr_id:
+        backup_meta = {"kind": "pr", "pr_id": pr_id}
+    else:
+        tracked = _git_tracked_in_head(repo_dir, safe_files)
+        if tracked:
+            backup_meta = {
+                "kind": "git",
+                "git_ref": "HEAD",
+                "git_tracked_files": tracked,
+            }
+
+    receipt = store.create_change_receipt(
+        ChangeReceipt(
+            repo_id=repo.id,
+            issue_id=issue_id,
+            pr_id=pr_id,
+            author=author,
+            summary=clean_summary,
+            files_changed=safe_files,
+            before_images=before_urls,
+            after_images=after_urls,
+            diff_text=effective_diff,
+            status="applied",
+        ),
+        backup_meta=backup_meta,
+    )
+
+    if resolve_issue and issue_id:
+        store.update_issue(issue_id, status="resolved")
+
+    return receipt
+
+
+def revert_change_receipt(
+    store: PaperOpsStore, repo: PaperRepo, change_id: str
+) -> ChangeReceipt:
+    """Safely revert a recorded ChangeReceipt via PR snapshot or git checkout HEAD."""
+    receipt = store.get_change_receipt(change_id)
+    if receipt is None or receipt.repo_id != repo.id:
+        raise PatchNotFoundError(f"Change receipt not found: {change_id}")
+    if receipt.status != "applied":
+        raise PatchConflictError(
+            f"Change receipt {change_id} is already '{receipt.status}'."
+        )
+
+    backup_meta = store.get_change_backup_meta(change_id)
+    linked_pr_id = receipt.pr_id or backup_meta.get("pr_id")
+
+    if linked_pr_id:
+        pr = store.get_pr(str(linked_pr_id))
+        if pr is not None and pr.status == "applied":
+            revert_pr(store, repo, pr.id)
+            store.update_pr(pr.id, status="open")
+        updated = store.update_change_receipt_status(change_id, "reverted")
+        if receipt.issue_id:
+            store.update_issue(receipt.issue_id, status="open")
+        assert updated is not None
+        return updated
+
+    tracked_raw = backup_meta.get("git_tracked_files") or []
+    if tracked_raw:
+        safe_paths = _normalize_repo_rel_paths(repo, [str(p) for p in tracked_raw])
+        repo_dir = Path(repo.path).expanduser().resolve()
+        if not _git_available_in_repo(repo_dir):
+            raise PatchConflictError("Git is unavailable to revert tracked files.")
+        proc = subprocess.run(
+            ["git", "checkout", "HEAD", "--", *safe_paths],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise PatchConflictError(
+                f"git checkout HEAD failed: {proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        updated = store.update_change_receipt_status(change_id, "reverted")
+        if receipt.issue_id:
+            store.update_issue(receipt.issue_id, status="open")
+        assert updated is not None
+        return updated
+
+    raise PatchConflictError(
+        f"Change receipt {change_id} has no PR snapshot or git HEAD backup to revert."
+    )

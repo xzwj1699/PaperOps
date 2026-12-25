@@ -49,6 +49,25 @@ export interface Issue {
   rationale: string
   snippet: string
   status: IssueStatus
+  change_count?: number
+  created_at: string
+}
+
+export type ChangeReceiptStatus = 'applied' | 'reverted'
+
+export interface ChangeReceipt {
+  id: string
+  repo_id: string
+  issue_id?: string | null
+  pr_id?: string | null
+  author: 'agent' | 'user' | string
+  summary: string
+  files_changed: string[]
+  before_images: string[]
+  after_images: string[]
+  diff_text?: string | null
+  status: ChangeReceiptStatus
+  can_revert?: boolean
   created_at: string
 }
 

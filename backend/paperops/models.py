@@ -33,6 +33,8 @@ CommentTargetType = Literal["issue", "pr"]
 CommentAuthor = Literal["user", "agent", "advisor"]
 CommentKind = Literal["comment", "reply", "request_pr", "request_changes", "decision"]
 CommentStatus = Literal["open", "pending", "answered"]
+ChangeAuthor = Literal["agent", "user"]
+ChangeStatus = Literal["applied", "reverted"]
 AgentMode = Literal["watcher", "antigravity", "llm", "manual"]
 WatcherState = Literal["listening", "working", "offline"]
 LanguageCode = Literal["zh", "en"]
@@ -65,6 +67,7 @@ class Issue(BaseModel):
     status: IssueStatus = "open"
     comment_count: int = 0
     pending_comment_count: int = 0
+    change_count: int = 0
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -352,6 +355,34 @@ class ReviewComment(BaseModel):
     linked_pr_id: str | None = None
     conversation_id: str | None = None
     created_at: str = Field(default_factory=utc_now_iso)
+
+
+class ChangeReceipt(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("chg"))
+    repo_id: str
+    issue_id: str | None = None
+    pr_id: str | None = None
+    author: ChangeAuthor = "agent"
+    summary: str
+    files_changed: list[str] = Field(default_factory=list)
+    before_images: list[str] = Field(default_factory=list)
+    after_images: list[str] = Field(default_factory=list)
+    diff_text: str | None = None
+    status: ChangeStatus = "applied"
+    can_revert: bool = False
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class ChangeCreateRequest(BaseModel):
+    issue_id: str | None = None
+    pr_id: str | None = None
+    author: ChangeAuthor = "agent"
+    summary: str
+    files_changed: list[str] = Field(default_factory=list)
+    before_images: list[str] = Field(default_factory=list)
+    after_images: list[str] = Field(default_factory=list)
+    diff_text: str | None = None
+    resolve_issue: bool = True
 
 
 class CommentCreateRequest(BaseModel):

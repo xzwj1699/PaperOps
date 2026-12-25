@@ -91,6 +91,6 @@ jobs:
           lines = [json.loads(line) for line in out.strip().splitlines() if line.strip()]
           tools_resp = next(m for m in lines if m.get("id") == 2)
           tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
-          assert len(tool_names) == 8 and "paperops_get_inbox" in tool_names, f"Unexpected MCP tools: {tool_names}"
+          assert len(tool_names) == 9 and "paperops_get_inbox" in tool_names and "paperops_record_change" in tool_names, f"Unexpected MCP tools: {tool_names}"
           print(f"MCP smoke check OK: {len(tool_names)} tools -> {tool_names}")
           PY

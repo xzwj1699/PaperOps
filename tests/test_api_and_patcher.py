@@ -1162,8 +1162,10 @@ def test_mcp_stdio_server_demo_and_connect(
         "paperops_reply_comment",
         "paperops_create_pr",
         "paperops_check_blame_lock",
+        "paperops_record_change",
     }
-    assert expected_tools.issubset(tool_names)
+    assert len(tool_names) == 9
+    assert tool_names == expected_tools
 
     def _call_tool(req_id: int, name: str, arguments: dict) -> dict:
         resp = handle_jsonrpc_message(
@@ -1563,6 +1565,187 @@ def test_comment_attachments_and_local_image_allowlist_security(
     ):
         denied = tc.get("/api/local-image", params={"path": forbidden_path})
         assert denied.status_code == 403, (forbidden_path, denied.status_code, denied.text)
+
+
+def test_change_receipts_pr_auto_record_cli_mcp_and_revert(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import json
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+    from paperops.mcp_server import handle_jsonrpc_message
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    data_dir = tmp_path / "changes_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+    intro_file = paper_git_repo / "1-intro.tex"
+    original_intro = intro_file.read_text(encoding="utf-8")
+
+    # 1. PR Apply auto-creates a ChangeReceipt, and PR Revert marks it reverted
+    issue1 = tc.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "source": "de_ai",
+            "severity": "major",
+            "title": "Tighten intro claim",
+        },
+    ).json()
+    orig_line = "Crucially, our novel framework gracefully degrades under heavy load."
+    new_line = "Our prototype bounds tail latency under heavy load."
+    pr = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "issue_id": issue1["id"],
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Minimal polish",
+                    "original_text": orig_line,
+                    "proposed_text": new_line,
+                }
+            ],
+        },
+    ).json()
+
+    applied = tc.post(
+        f"/api/repos/{repo_id}/prs/{pr['id']}/apply",
+        json={"option": "A", "force": False},
+    )
+    assert applied.status_code == 200, applied.text
+    applied_payload = applied.json()
+    assert applied_payload["change"]["id"].startswith("chg_")
+    assert applied_payload["change"]["status"] == "applied"
+    assert applied_payload["change"]["can_revert"] is True
+    assert applied_payload["change"]["pr_id"] == pr["id"]
+
+    # Issue change_count increments cleanly
+    issues_now = tc.get(f"/api/repos/{repo_id}/issues").json()
+    matched_i1 = next(i for i in issues_now if i["id"] == issue1["id"])
+    assert matched_i1["change_count"] == 1
+
+    # Revert via PR endpoint marks linked ChangeReceipt as reverted
+    rev_pr = tc.post(f"/api/repos/{repo_id}/prs/{pr['id']}/revert")
+    assert rev_pr.status_code == 200, rev_pr.text
+    assert intro_file.read_text(encoding="utf-8") == original_intro
+    changes_after_pr_rev = tc.get(
+        f"/api/repos/{repo_id}/changes", params={"issue_id": issue1["id"]}
+    ).json()
+    assert changes_after_pr_rev[0]["status"] == "reverted"
+
+    # 2. CLI `paperops change record` (with --files, --after-img, --issue-id) + safe git revert
+    issue2 = tc.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 3,
+            "line_end": 3,
+            "source": "user",
+            "severity": "major",
+            "title": "Fix figure script & repeated word",
+        },
+    ).json()
+
+    after_png = tmp_path / "after_plot.png"
+    after_png.write_bytes(png_bytes)
+
+    # Simulate an approved agent edit on git-tracked 1-intro.tex
+    intro_file.write_text(
+        original_intro.replace("the the baseline", "the baseline"),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+    rec_res = runner.invoke(
+        cli_main,
+        [
+            "change",
+            "record",
+            repo_id,
+            "--issue-id",
+            issue2["id"],
+            "--summary",
+            "Fixed repeated word and updated Figure 1 palette to Option C",
+            "--files",
+            "1-intro.tex",
+            "--after-img",
+            str(after_png),
+            "--json",
+        ],
+    )
+    assert rec_res.exit_code == 0, rec_res.output
+    rec = json.loads(rec_res.output)
+    assert rec["id"].startswith("chg_")
+    assert rec["status"] == "applied"
+    assert rec["can_revert"] is True
+    assert len(rec["after_images"]) == 1
+    assert rec["after_images"][0].startswith("/api/attachments/")
+    assert tc.get(rec["after_images"][0]).status_code == 200
+    assert "the baseline" in (rec["diff_text"] or "")
+
+    # Issue2 should now be auto-resolved
+    i2_after = next(
+        i for i in tc.get(f"/api/repos/{repo_id}/issues").json() if i["id"] == issue2["id"]
+    )
+    assert i2_after["status"] == "resolved"
+    assert i2_after["change_count"] == 1
+
+    # Revert the ChangeReceipt via API -> restores git-tracked file to HEAD & reopens issue2
+    rev_chg = tc.post(f"/api/repos/{repo_id}/changes/{rec['id']}/revert")
+    assert rev_chg.status_code == 200, rev_chg.text
+    assert rev_chg.json()["reverted"] is True
+    assert rev_chg.json()["change"]["status"] == "reverted"
+    assert intro_file.read_text(encoding="utf-8") == original_intro
+    i2_reopened = next(
+        i for i in tc.get(f"/api/repos/{repo_id}/issues").json() if i["id"] == issue2["id"]
+    )
+    assert i2_reopened["status"] == "open"
+
+    # 3. 9th MCP tool `paperops_record_change` + CLI `paperops change list`
+    mcp_res = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 108,
+            "method": "tools/call",
+            "params": {
+                "name": "paperops_record_change",
+                "arguments": {
+                    "repo": repo_id,
+                    "issue_id": issue2["id"],
+                    "summary": "Regenerated clean Figure 1 via MCP",
+                    "files_changed": ["1-intro.tex"],
+                    "after_images": [str(after_png)],
+                    "resolve_issue": True,
+                },
+            },
+        },
+        data_dir=data_dir,
+    )
+    assert mcp_res is not None and mcp_res["result"]["isError"] is False
+    mcp_payload = json.loads(mcp_res["result"]["content"][0]["text"])
+    chg_obj = mcp_payload.get("change", mcp_payload)
+    assert chg_obj["id"].startswith("chg_")
+    assert chg_obj["status"] == "applied"
+
+    list_res = runner.invoke(cli_main, ["change", "list", repo_id, "--json"])
+    assert list_res.exit_code == 0, list_res.output
+    listed_changes = json.loads(list_res.output)
+    assert any(c["id"] == chg_obj["id"] for c in listed_changes)
+
 
 
 

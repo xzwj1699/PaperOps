@@ -13,23 +13,30 @@ args = ["mcp"]
 
 (Run `paperops connect codex` anytime to print this configuration.)
 
-## Core Guardrails
+## Core Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Read-only `.tex` during review**: Never mutate `.tex` or `.bib` files
-   directly while reviewing. File findings with `paperops issue add` and submit
-   Plan A / Plan B minimal-diff patches with `paperops pr create` (or MCP
-   `paperops_create_pr`).
-2. **Respect Advisor `git blame` locks**: PaperOps automatically checks
+1. **Before user approval — strictly read-only on manuscript & figure files**:
+   Never mutate `.tex`, `.bib`, or plot scripts directly while reviewing. File
+   findings with `paperops issue add`, attach plot previews via
+   `paperops comment add --attach`, and submit Plan A / Plan B minimal-diff
+   patches with `paperops pr create` (or MCP `paperops_create_pr`).
+2. **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply
+   option C"` for a chart, script, or build update): You MAY execute the
+   approved edit and MUST immediately record a verifiable Change Receipt via
+   `paperops change record <Name> --issue-id <ID> --summary "..." --files ...`
+   (or MCP `paperops_record_change`) so the thread shows a Change Receipt +
+   Before/After + 1-click Undo card.
+3. **Respect Advisor `git blame` locks**: PaperOps automatically checks
    `git blame` / `git diff <base_ref>` and flags `guard_blocked: true` when
    advisor-authored lines exceed a 35% rewrite ratio. Never pass `--force`
    unless explicitly instructed by the user; tighten Plan A into a surgical
    minimal diff instead.
-3. **Honor `review_language`**: Read `review_language` (`"zh"` or `"en"`,
+4. **Honor `review_language`**: Read `review_language` (`"zh"` or `"en"`,
    default `"zh"`) from `paperops inbox --json` or `paperops watch --json`.
-   Write Issue titles/rationales, PR descriptions, and comment replies in that
-   language while preserving quoted manuscript excerpts and LaTeX diffs
-   verbatim in English.
-4. **Two-layer privacy**: Keep personal/advisor taste profiles and
+   Write Issue titles/rationales, PR descriptions, change receipts, and comment
+   replies in that language while preserving quoted manuscript excerpts and
+   LaTeX diffs verbatim in English.
+5. **Two-layer privacy**: Keep personal/advisor taste profiles and
    `paperops.db` strictly in `~/.paperops/` (never inside the paper repo).
 
 ## CLI Review & Comment Loop
@@ -65,5 +72,16 @@ paperops comment add "<Name>" \
   --author agent --kind reply \
   --resolve-comment-id "<COMMENT_ID>" \
   --linked-pr-id "<PR_ID>" \
+  [--attach /tmp/preview.png] \
   --body "..." --json
+
+# 6. After executing a user-approved edit (e.g., plot script / figure rebuild),
+#    record a verifiable Change Receipt with Before/After previews & Undo metadata
+paperops change record "<Name>" \
+  --issue-id "<ISSUE_ID>" \
+  --summary "Applied approved Option C legend layout and regenerated fig1.pdf" \
+  --files "figures/plot_fig1.py,figures/fig1.pdf" \
+  --before-img /tmp/fig1_before.png \
+  --after-img /tmp/fig1_after.png \
+  --json
 ```

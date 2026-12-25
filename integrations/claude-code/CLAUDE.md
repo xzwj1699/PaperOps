@@ -9,25 +9,34 @@ claude mcp add paperops -- paperops mcp
 
 (Verify installation with `claude mcp list` or run `paperops connect claude-code`.)
 
-## Core Guardrails
+## Core Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Never edit `.tex` or `.bib` files directly during review**: Always read
-   manuscript files read-only and submit proposed revisions via
-   `paperops_create_pr` so the author inspects Side-by-Side / Unified diffs in
-   the local Web Workbench and applies them with 1-click Undo.
-2. **Respect Advisor `git blame` protection locks**: Before proposing edits to
+1. **Before user approval — strictly read-only on manuscript & figure files**:
+   Never edit `.tex`, `.bib`, or plot scripts without explicit approval. Submit
+   `.tex` edits as Plan A / Plan B diffs via `paperops_create_pr` (or attach
+   matplotlib/figure previews via `paperops_reply_comment(..., attachments=[...])`)
+   so the author reviews inline in the Issue thread before anything lands on disk.
+2. **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply
+   option C"` for a chart, plot script, or build update): You MAY execute the
+   approved edit, and you MUST immediately record a verifiable Change Receipt
+   via `paperops_record_change` (`repo`, `summary`, `files_changed`,
+   `issue_id?`, `before_images?`, `after_images?`, `diff_text?`,
+   `resolve_issue=true`) — or CLI `paperops change record` — so the thread
+   displays a Change Receipt card with Before/After previews, diff, and 1-click
+   Undo.
+3. **Respect Advisor `git blame` protection locks**: Before proposing edits to
    any paragraph, call `paperops_check_blame_lock`. If `guard_blocked` is
    `true` (advisor-authored lines with >35% word-level rewrite), narrow Plan A
    into a surgical minimal diff rather than rewriting the advisor's prose.
-3. **Provide Plan A & Plan B**:
+4. **Provide Plan A & Plan B**:
    - `plan_a_*`: Conservative minimal-diff fix preserving original voice.
    - `plan_b_*`: Optional tighter or restructured alternative.
-4. **Honor `review_language`**: Check the `review_language` field (`"zh"` or
+5. **Honor `review_language`**: Check the `review_language` field (`"zh"` or
    `"en"`, default `"zh"`) returned by `paperops_list_repos` /
-   `paperops_get_inbox`. Write Issue rationales, PR summaries, and comment
-   replies in that language while keeping quoted manuscript excerpts, LaTeX
-   macros, BibTeX keys, and LaTeX diffs verbatim in English.
-5. **Privacy isolation**: Never write personal/advisor taste profiles or
+   `paperops_get_inbox`. Write Issue rationales, PR summaries, change receipts,
+   and comment replies in that language while keeping quoted manuscript
+   excerpts, LaTeX macros, BibTeX keys, and LaTeX diffs verbatim in English.
+6. **Privacy isolation**: Never write personal/advisor taste profiles or
    `paperops.db` inside a paper repository; PaperOps stores all private state
    in `~/.paperops/`.
 
@@ -52,3 +61,8 @@ claude mcp add paperops -- paperops mcp
    preview cards (with click-to-zoom fullscreen lightbox), and clickable PR
    link appear immediately in the browser. (CLI equivalent:
    `paperops comment add ... --attach /path/to/preview.png`.)
+7. **Record user-approved direct edits**: After executing an edit explicitly
+   approved by the user in a thread (e.g. updating a figure script or build
+   artifact), call `paperops_record_change` (`repo`, `summary`,
+   `files_changed`, `issue_id`, optional `before_images`, `after_images`,
+   `diff_text`) to attach a verifiable Change Receipt + Undo card to the thread.

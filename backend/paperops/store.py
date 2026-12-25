@@ -10,6 +10,8 @@ import sqlite3
 from typing import Any, Iterator
 
 from .models import (
+    ChangeReceipt,
+    ChangeStatus,
     CompileReport,
     Issue,
     PROption,
@@ -235,6 +237,30 @@ class PaperOpsStore:
                     ON comments(repo_id, target_type, target_id);
                 CREATE INDEX IF NOT EXISTS idx_comments_status
                     ON comments(repo_id, status);
+
+                CREATE TABLE IF NOT EXISTS change_receipts (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    issue_id TEXT,
+                    pr_id TEXT,
+                    author TEXT NOT NULL DEFAULT 'agent',
+                    summary TEXT NOT NULL,
+                    files_changed TEXT NOT NULL DEFAULT '[]',
+                    before_images TEXT NOT NULL DEFAULT '[]',
+                    after_images TEXT NOT NULL DEFAULT '[]',
+                    diff_text TEXT,
+                    backup_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'applied',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_changes_repo
+                    ON change_receipts(repo_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_changes_issue
+                    ON change_receipts(repo_id, issue_id);
+                CREATE INDEX IF NOT EXISTS idx_changes_pr
+                    ON change_receipts(repo_id, pr_id);
                 """
             )
             # Idempotent migration for compile_reports extra columns
@@ -461,11 +487,13 @@ class PaperOpsStore:
         with self._conn() as conn:
             rows = conn.execute(query, params).fetchall()
             counts = self._comment_counts_with_conn(conn, repo_id)
+            chg_counts = self._change_counts_with_conn(conn, repo_id)
             return [
                 self._row_to_issue(r).model_copy(
                     update={
                         "comment_count": counts.get(r["id"], {}).get("total", 0),
                         "pending_comment_count": counts.get(r["id"], {}).get("pending", 0),
+                        "change_count": chg_counts.get(r["id"], 0),
                     }
                 )
                 for r in rows
@@ -1017,3 +1045,153 @@ class PaperOpsStore:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
             return cur.rowcount > 0
+
+    # --- Change Receipts ---
+
+    @staticmethod
+    def _change_counts_with_conn(
+        conn: sqlite3.Connection, repo_id: str
+    ) -> dict[str, int]:
+        rows = conn.execute(
+            """
+            SELECT issue_id, COUNT(*) AS cnt
+            FROM change_receipts
+            WHERE repo_id = ? AND issue_id IS NOT NULL AND status = 'applied'
+            GROUP BY issue_id
+            """,
+            (repo_id,),
+        ).fetchall()
+        return {str(r["issue_id"]): int(r["cnt"] or 0) for r in rows}
+
+    @staticmethod
+    def _row_to_change_receipt(row: sqlite3.Row) -> ChangeReceipt:
+        try:
+            backup = json.loads(row["backup_json"] or "{}")
+        except Exception:
+            backup = {}
+        can_revert = row["status"] == "applied" and (
+            bool(row["pr_id"])
+            or bool(backup.get("pr_id"))
+            or bool(backup.get("git_tracked_files"))
+        )
+        return ChangeReceipt(
+            id=row["id"],
+            repo_id=row["repo_id"],
+            issue_id=row["issue_id"],
+            pr_id=row["pr_id"],
+            author=row["author"],
+            summary=row["summary"],
+            files_changed=json.loads(row["files_changed"] or "[]"),
+            before_images=json.loads(row["before_images"] or "[]"),
+            after_images=json.loads(row["after_images"] or "[]"),
+            diff_text=row["diff_text"],
+            status=row["status"],
+            can_revert=can_revert,
+            created_at=row["created_at"],
+        )
+
+    def create_change_receipt(
+        self,
+        receipt: ChangeReceipt,
+        backup_meta: dict[str, Any] | None = None,
+    ) -> ChangeReceipt:
+        meta = backup_meta or {}
+        can_revert = receipt.status == "applied" and (
+            bool(receipt.pr_id)
+            or bool(meta.get("pr_id"))
+            or bool(meta.get("git_tracked_files"))
+        )
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO change_receipts (
+                    id, repo_id, issue_id, pr_id, author, summary,
+                    files_changed, before_images, after_images,
+                    diff_text, backup_json, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    receipt.id,
+                    receipt.repo_id,
+                    receipt.issue_id,
+                    receipt.pr_id,
+                    receipt.author,
+                    receipt.summary,
+                    json.dumps(receipt.files_changed, ensure_ascii=False),
+                    json.dumps(receipt.before_images, ensure_ascii=False),
+                    json.dumps(receipt.after_images, ensure_ascii=False),
+                    receipt.diff_text,
+                    json.dumps(meta, ensure_ascii=False),
+                    receipt.status,
+                    receipt.created_at,
+                ),
+            )
+        return receipt.model_copy(update={"can_revert": can_revert})
+
+    def list_change_receipts(
+        self,
+        repo_id: str,
+        issue_id: str | None = None,
+        status: str | None = None,
+    ) -> list[ChangeReceipt]:
+        clauses = ["repo_id = ?"]
+        params: list[Any] = [repo_id]
+        if issue_id:
+            clauses.append("issue_id = ?")
+            params.append(issue_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+
+        sql = f"""
+            SELECT * FROM change_receipts
+            WHERE {' AND '.join(clauses)}
+            ORDER BY created_at DESC, rowid DESC
+        """
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_change_receipt(r) for r in rows]
+
+    def get_change_receipt(self, change_id: str) -> ChangeReceipt | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM change_receipts WHERE id = ?", (change_id,)
+            ).fetchone()
+            return self._row_to_change_receipt(row) if row else None
+
+    def get_change_backup_meta(self, change_id: str) -> dict[str, Any]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT backup_json FROM change_receipts WHERE id = ?", (change_id,)
+            ).fetchone()
+            if not row:
+                return {}
+            try:
+                data = json.loads(row["backup_json"] or "{}")
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+
+    def update_change_receipt_status(
+        self, change_id: str, status: ChangeStatus
+    ) -> ChangeReceipt | None:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE change_receipts SET status = ? WHERE id = ?",
+                (status, change_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM change_receipts WHERE id = ?", (change_id,)
+            ).fetchone()
+            return self._row_to_change_receipt(row) if row else None
+
+    def mark_changes_reverted_for_pr(self, pr_id: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE change_receipts SET status = 'reverted' WHERE pr_id = ? AND status = 'applied'",
+                (pr_id,),
+            )
+            return int(cur.rowcount)

@@ -18,7 +18,11 @@ from .latex_compiler import (
     tex_to_pdf_boxes,
 )
 from .models import PROption, PRProposal, PaperRepo, ReviewComment
-from .patcher import compute_unified_diff, evaluate_pr_protection
+from .patcher import (
+    compute_unified_diff,
+    evaluate_pr_protection,
+    record_change_receipt,
+)
 from .rules import load_all_rules, load_settings, save_attachment
 from .store import PaperOpsStore
 
@@ -158,6 +162,28 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "proposed_text": {"type": "string"},
             },
             "required": ["repo", "file", "line_start"],
+        },
+    },
+    {
+        "name": "paperops_record_change",
+        "description": "Record a verifiable Change Receipt after executing a user-approved edit (e.g. figure/plot script or manuscript change), attaching optional Before/After images and git diff for 1-click Undo.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "Repository ID or name."},
+                "summary": {"type": "string", "description": "Concise summary of the applied change."},
+                "files_changed": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Repo-relative paths of files modified.",
+                },
+                "issue_id": {"type": "string"},
+                "before_images": {"type": "array", "items": {"type": "string"}},
+                "after_images": {"type": "array", "items": {"type": "string"}},
+                "diff_text": {"type": "string"},
+                "resolve_issue": {"type": "boolean", "default": True},
+            },
+            "required": ["repo", "summary", "files_changed"],
         },
     },
 ]
@@ -496,6 +522,22 @@ def dispatch_tool_call(
             "guard_blocked": blocked,
             "is_protected": hit > 0,
         }
+
+    if name == "paperops_record_change":
+        repo = _resolve_repo_or_raise(store, str(args["repo"]))
+        receipt = record_change_receipt(
+            store=store,
+            repo=repo,
+            summary=str(args["summary"]),
+            files_changed=[str(f) for f in (args.get("files_changed") or [])],
+            issue_id=args.get("issue_id"),
+            author="agent",
+            before_images=[str(p) for p in (args.get("before_images") or [])],
+            after_images=[str(p) for p in (args.get("after_images") or [])],
+            diff_text=args.get("diff_text"),
+            resolve_issue=bool(args.get("resolve_issue", True)),
+        )
+        return {"change": receipt.model_dump(mode="json")}
 
     raise ValueError(f"Unknown MCP tool: {name}")
 

@@ -26,11 +26,20 @@ LaTeX manuscripts without silently overwriting human-polished prose.
    - Check the `review_language` field (`"zh"` or `"en"`, default `"zh"`, configured via the Web UI **`中 / EN`** toggle / `~/.paperops/settings.json`) returned in `paperops watch --json`, `paperops inbox --json`, or `GET /api/agent/status`.
    - Write all **Issue titles & rationales**, **PR Plan A/B titles & summaries**, **comment replies**, and **review explanations** in concise, natural **Chinese** when `review_language == "zh"` (or when unset), and in crisp, concise **English** when `review_language == "en"` (or when the user explicitly asks for English).
    - Always keep **quoted manuscript excerpts (`--snippet`)**, **LaTeX commands / macros**, **BibTeX keys**, and **PR LaTeX diffs (`--original`, `--plan-a`, `--plan-b`)** verbatim in the manuscript's original English.
-2. **Read-only during review and PR drafting**: Do NOT directly edit `.tex` or
-   `.bib` files when reviewing a paper unless the user explicitly asks for
-   direct in-place edits. Instead, file findings with `paperops issue add` and
-   propose patches with `paperops pr create` so the author can inspect diffs in
-   the workbench and apply with 1-click Undo.
+2. **Thread-First Two-Boundary Contract (严格双边界约定)**:
+   - **Before user approval — strictly read-only on manuscript & figure files**:
+     Do NOT edit `.tex`, `.bib`, or plot scripts without explicit approval.
+     File findings with `paperops issue add`, propose `.tex` edits via
+     `paperops pr create` (Plan A / Plan B), and attach matplotlib/figure
+     comparison previews via `paperops comment add ... --attach` so the author
+     reviews inline in the Issue thread before anything touches disk.
+   - **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply
+     option C"` for a chart, plot script, or build update): You MAY execute the
+     approved edit, and you **MUST** immediately record a verifiable **Change
+     Receipt** via `paperops change record` (or MCP `paperops_record_change`)
+     with `--issue-id`, `--summary`, `--files`, and optional `--before-img` /
+     `--after-img` so the thread displays a Change Receipt card with
+     Before/After previews, diff, and 1-click Undo!
 3. **Respect Advisor `git blame` protection locks**: PaperOps automatically
    checks `git blame` (against `--advisor` authors) and `git diff <base_ref>`
    on every PR. If a PR touches advisor-authored lines and exceeds a 35%
@@ -244,8 +253,13 @@ multiple papers:
      surrounding `.tex` lines (**read-only**), and `~/.paperops/profiles/` rules.
    - If `kind` is `request_pr` or `request_changes` (or the user requests a
      patch revision), draft a Plan A / Plan B minimal-diff PR via
-     `paperops pr create` (**NEVER edit `.tex` files directly!**) and capture
-     its `<PR_ID>`.
+     `paperops pr create` (**NEVER edit `.tex` files before approval!**) and
+     capture its `<PR_ID>`.
+   - If the user explicitly approves a direct edit in the thread (e.g. `"用 C 吧"`
+     / `"apply option C"` for a figure script, chart rebuild, or build tweak),
+     execute the approved edit and immediately record a Change Receipt via
+     `paperops change record` (attaching `--before-img` / `--after-img` when
+     applicable) so the thread shows a verifiable Change Receipt + Undo card.
    - Post a concise, natural reply in the active `review_language` (`zh` by
      default, or `en` when `review_language == "en"`) back to the workbench and
      atomically mark the pending comment as `answered` (pass repeatable
@@ -302,10 +316,29 @@ Comment flags reference (`paperops comment add`):
   white-backed card with **click-to-zoom fullscreen lightbox** in the Web
   Workbench (MCP equivalent: `paperops_reply_comment(..., attachments=[...])`)
 
-### 7. Apply, Revert, or Reject (+ Taste Distillation)
+### 7. Record Change Receipts, Apply, Revert, or Reject (+ Taste Distillation)
 
-Only apply PRs after explicit user approval (or let the user click **Approve &
-Apply** in the Web Workbench):
+After executing an edit explicitly approved by the user in a thread (e.g., a
+plot script or figure rebuild), record a verifiable Change Receipt (PR applies
+record receipts automatically):
+
+```bash
+# Record an approved direct edit (copies Before/After previews, captures git diff,
+# auto-resolves the linked Issue unless --no-resolve is passed)
+paperops change record "<Name>" \
+  --issue-id "<ISSUE_ID>" \
+  --summary "已按方案 C 调整图例布局并重新生成 Figure 1" \
+  --files "figures/plot_fig1.py,figures/fig1.pdf" \
+  --before-img /tmp/fig1_before.png \
+  --after-img /tmp/fig1_after.png \
+  --json
+
+# Inspect recorded Change Receipts (status: applied | reverted)
+paperops change list "<Name>" [--issue-id "<ISSUE_ID>"] [--status applied|reverted] --json
+```
+
+Only apply `.tex` PRs after explicit user approval (or let the user click
+**Approve & Apply** inline inside the Issue thread or **Changes** view):
 
 ```bash
 # Safe apply (conflict-checked + automatic SQLite backup snapshot)
@@ -342,10 +375,10 @@ paperops serve --host 127.0.0.1 --port 8789
 # Launch 30-second interactive demo with bundled synthetic VectorPulse paper
 paperops demo [--port 8789] [--no-browser] [--reset]
 
-# Start built-in JSON-RPC 2.0 stdio MCP server (8 tools: paperops_list_repos,
+# Start built-in JSON-RPC 2.0 stdio MCP server (9 tools: paperops_list_repos,
 # paperops_audit_repo, paperops_get_inbox, paperops_get_context,
 # paperops_list_issues, paperops_reply_comment, paperops_create_pr,
-# paperops_check_blame_lock)
+# paperops_check_blame_lock, paperops_record_change)
 paperops mcp
 
 # Print ready-to-paste BYOA setup snippets (Claude Code, Cursor, Codex, OpenCode, Antigravity)

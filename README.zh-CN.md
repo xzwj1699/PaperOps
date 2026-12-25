@@ -126,9 +126,9 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 | **OpenAI Codex CLI** | 标准 stdio MCP / CLI | `paperops connect codex` | [`integrations/codex/AGENTS.md`](integrations/codex/AGENTS.md) |
 | **OpenCode** | 标准 stdio MCP / CLI | `paperops connect opencode` | [`integrations/opencode/AGENTS.md`](integrations/opencode/AGENTS.md) |
 
-### 内置 8 个标准 MCP 工具（`paperops mcp`）
+### 内置 9 个标准 MCP 工具（`paperops mcp`）
 
-遵循 `protocolVersion: "2024-11-05"`，零外部依赖，涵盖完整论文审阅闭环：
+遵循 `protocolVersion: "2024-11-05"`，零外部依赖，涵盖完整论文审阅与改动回执闭环：
 
 | MCP 工具名 | 功能说明 |
 | --- | --- |
@@ -140,12 +140,15 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 | `paperops_check_blame_lock` | 起草 PR 前检测目标行范围是否命中导师 `git blame` 保护锁 |
 | `paperops_create_pr` | 提交 Plan A / Plan B 最小改动 PR 至 SQLite（绝不直接修改磁盘 `.tex`） |
 | `paperops_reply_comment` | 在 Issue/PR 评论线程发表 Markdown 回复（支持 `resolve_comment_id`、`linked_pr_id` 与 `attachments` 内联图表预览） |
+| `paperops_record_change` | 执行用户批准的改动后记录可验证的 Change Receipt（改动文件、Before/After 对比图、Diff 与一键撤回元数据） |
 
 ---
 
 ## 核心保障
 
-1. **审阅期对 `.tex` 严格只读**：Agent 通过 `paperops issue add` 提交问题、通过 `paperops pr create` / `paperops_create_pr` 提交 Plan A/B 补丁；只有当你亲自点击 **Approve & Apply** 时才执行冲突校验落盘，并在 SQLite 中留存完整快照支持 **一键撤回（Revert）**。
+1. **Thread-First 严格双边界契约（批复前只读 + 批复后可验证回执）**：
+   - **批复前**：对论文正文与画图脚本严格只读——Agent 通过 `paperops issue add` 提交问题、通过 `paperops pr create` / `paperops_create_pr` 提交 Plan A/B 补丁，或用 `--attach` 附上图表方案预览，所有提案直接在 **Issue 线程内联审阅**，无需反复切页。
+   - **显式批复后**：人工点击 **Approve & Apply**（带冲突检测与 SQLite 快照）或在线程中明确批复（如“用 C 吧”）由 Agent 执行后立即调用 `paperops change record`（`paperops_record_change`），会在线程与 **改动总览（Changes）** 中生成可验证的 **Change Receipt 卡片**（含修改文件、Before/After 图表对比、Diff 与 **一键撤回 / Undo**）。
 2. **导师 `git blame` 保护锁**：自动解析 `git blame --line-porcelain`（针对 `--advisor` 作者）与 `git diff <base_ref>`；一旦 PR 触碰受保护行且词级改写比例 **>35%**，即标记 `guard_blocked: true` 并阻止应用（除非显式 `--force`）。
 3. **0-Token 确定性审计与聚焦分组**：自动解析 `.log` 中的 `Overfull \hbox`、未引用 `\label{fig:|tab:|eq:}`、重复词、括号密度过高（>3.0/百词）、破折号泛滥、术语不统一、BibTeX 重复/缺字段/arXiv 预印本（支持 `--dblp` 查正式发表版）以及双盲 PDF/正文泄露。默认 **聚焦审阅** 视图置顶高价值问题，并将重复的 `Minor`/`Style` 体检项按 `rule_id` 折叠，支持 **一键静音规则**。
 4. **PDF.js 双向 SyncTeX（无需本地 TeX Live）**：纯 Python `.synctex(.gz)` 坐标解析引擎在 Retina PDF.js 画布上精准绘制双栏感知的高亮框，并支持 `点选批注` / `Alt+Click` 反向映射回 `.tex` 精确行号。
@@ -230,6 +233,11 @@ paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
 paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
 paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
   --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] [--attach /path/to/preview.png]... --body "..." [--json]
+
+# 可验证改动回执（执行用户批准的改动后记录，或 PR 合入时自动生成）
+paperops change record [REPO] [--repo ID_OR_NAME] --summary "..." [--issue-id ID] \
+  [--files a.py,b.pdf] [--before-img PATH]... [--after-img PATH]... [--diff-text "..."] [--no-resolve] [--json]
+paperops change list [REPO] [--repo ID_OR_NAME] [--issue-id ID] [--status applied|reverted] [--json]
 
 # 私有品味蒸馏
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

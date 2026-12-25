@@ -17,7 +17,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'sidebar.protectedAuthors': '受保护作者',
     'nav.overview': '总览 & 章节进度',
     'nav.issues': 'Issues 队列',
-    'nav.prs': 'PR Diff 审阅台',
+    'nav.prs': '改动总览',
     'nav.bibAnon': 'BibTeX & 双盲体检',
     'nav.rules': '品味与规则库',
 
@@ -244,6 +244,20 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'img.openTab': '新标签打开',
     'img.close': '关闭预览',
     'img.unavailable': '图片预览不可用',
+
+    // v0.2 Unified Thread & Changes
+    'changes.tabProposals': '待批复提案',
+    'changes.tabHistory': '已落盘历史',
+    'changes.appliedBadge': '已落盘变更',
+    'changes.revertedBadge': '已回滚',
+    'changes.appliedPill': '已变更 ({n})',
+    'changes.undoBtn': 'Undo / 回滚',
+    'changes.before': '修改前 (Before)',
+    'changes.after': '修改后 (After)',
+    'changes.viewDiff': '查看变更 Diff',
+    'changes.hideDiff': '收起变更 Diff',
+    'changes.emptyHistory': '暂无已落盘的变更记录。应用 PR 或由 Agent 记录已审批修改后，将显示在这里。',
+    'changes.fullReview': '全屏审阅 ↗',
   },
 
   en: {
@@ -257,7 +271,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'sidebar.protectedAuthors': 'Protected authors',
     'nav.overview': 'Overview & Sections',
     'nav.issues': 'Issues Queue',
-    'nav.prs': 'PR Diff Workbench',
+    'nav.prs': 'Changes',
     'nav.bibAnon': 'BibTeX & Anonymity',
     'nav.rules': 'Taste & Rules Studio',
 
@@ -482,6 +496,21 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'img.openTab': 'Open',
     'img.close': 'Close Preview',
     'img.unavailable': 'Image preview unavailable',
+
+    // v0.2 Unified Thread & Changes
+    'changes.tabProposals': 'Proposals',
+    'changes.tabHistory': 'Applied History',
+    'changes.appliedBadge': 'Applied Change',
+    'changes.revertedBadge': 'Reverted',
+    'changes.appliedPill': 'Applied ({n})',
+    'changes.undoBtn': 'Undo / Revert',
+    'changes.before': 'Before',
+    'changes.after': 'After',
+    'changes.viewDiff': 'View Diff',
+    'changes.hideDiff': 'Hide Diff',
+    'changes.emptyHistory':
+      'No applied changes recorded yet. Applied PRs and approved Agent edits will appear here.',
+    'changes.fullReview': 'Full View ↗',
   },
 }
 

@@ -38,6 +38,8 @@ from .llm_runner import (
 from .models import (
     AgentPromptRequest,
     AgentStatusResponse,
+    ChangeCreateRequest,
+    ChangeReceipt,
     CommentCreateRequest,
     CommentCreateResponse,
     CommentPatchRequest,
@@ -84,6 +86,8 @@ from .patcher import (
     apply_pr,
     compute_unified_diff,
     evaluate_pr_protection,
+    record_change_receipt,
+    revert_change_receipt,
     revert_pr,
 )
 from .rules import (
@@ -878,11 +882,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         )
         return store.create_pr(pr)
 
-    @app.post("/api/prs/{pr_id}/apply")
-    def apply_pr_endpoint(pr_id: str, body: PRApplyRequest) -> dict[str, Any]:
+    def _do_apply_pr(pr_id: str, body: PRApplyRequest, expected_repo_id: str | None = None) -> dict[str, Any]:
         store = _store()
         pr = store.get_pr(pr_id)
-        if pr is None:
+        if pr is None or (expected_repo_id and pr.repo_id != expected_repo_id):
             raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
         repo = store.get_repo(pr.repo_id)
         if repo is None:
@@ -903,7 +906,33 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         except PatchNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        return {"pr": updated}
+        chosen_opt = next(
+            (o for o in updated.options if o.label == updated.selected_option),
+            updated.options[0] if updated.options else None,
+        )
+        pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+        receipt = record_change_receipt(
+            store=store,
+            repo=repo,
+            summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+            files_changed=[updated.file],
+            issue_id=updated.issue_id,
+            pr_id=updated.id,
+            author="user",
+            diff_text=chosen_opt.unified_diff if chosen_opt else None,
+            resolve_issue=True,
+        )
+        return {"pr": updated, "change": receipt}
+
+    @app.post("/api/prs/{pr_id}/apply")
+    def apply_pr_endpoint(pr_id: str, body: PRApplyRequest) -> dict[str, Any]:
+        return _do_apply_pr(pr_id, body)
+
+    @app.post("/api/repos/{repo_id}/prs/{pr_id}/apply")
+    def apply_repo_pr_endpoint(
+        repo_id: str, pr_id: str, body: PRApplyRequest
+    ) -> dict[str, Any]:
+        return _do_apply_pr(pr_id, body, expected_repo_id=repo_id)
 
     @app.post("/api/prs/{pr_id}/reject")
     def reject_pr_endpoint(pr_id: str, body: PRRejectRequest) -> dict[str, Any]:
@@ -931,11 +960,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
         return {"pr": updated, "proposed_rule": proposed_rule}
 
-    @app.post("/api/prs/{pr_id}/revert")
-    def revert_pr_endpoint(pr_id: str) -> dict[str, Any]:
+    def _do_revert_pr(pr_id: str, expected_repo_id: str | None = None) -> dict[str, Any]:
         store = _store()
         pr = store.get_pr(pr_id)
-        if pr is None:
+        if pr is None or (expected_repo_id and pr.repo_id != expected_repo_id):
             raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
         repo = store.get_repo(pr.repo_id)
         if repo is None:
@@ -949,6 +977,68 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         return {"pr": updated}
+
+    @app.post("/api/prs/{pr_id}/revert")
+    def revert_pr_endpoint(pr_id: str) -> dict[str, Any]:
+        return _do_revert_pr(pr_id)
+
+    @app.post("/api/repos/{repo_id}/prs/{pr_id}/revert")
+    def revert_repo_pr_endpoint(repo_id: str, pr_id: str) -> dict[str, Any]:
+        return _do_revert_pr(pr_id, expected_repo_id=repo_id)
+
+    # --- Change Receipts ---
+
+    @app.get("/api/repos/{repo_id}/changes", response_model=list[ChangeReceipt])
+    def list_changes(
+        repo_id: str,
+        issue_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[ChangeReceipt]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.list_change_receipts(
+            repo_id=repo_id,
+            issue_id=issue_id or None,
+            status=status or None,
+        )
+
+    @app.post("/api/repos/{repo_id}/changes", response_model=ChangeReceipt)
+    def create_change(repo_id: str, body: ChangeCreateRequest) -> ChangeReceipt:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            return record_change_receipt(
+                store=store,
+                repo=repo,
+                summary=body.summary,
+                files_changed=body.files_changed,
+                issue_id=body.issue_id,
+                pr_id=body.pr_id,
+                author=body.author,
+                before_images=body.before_images,
+                after_images=body.after_images,
+                diff_text=body.diff_text,
+                resolve_issue=body.resolve_issue,
+            )
+        except (PatchConflictError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/repos/{repo_id}/changes/{change_id}/revert")
+    def revert_change(repo_id: str, change_id: str) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            reverted = revert_change_receipt(store=store, repo=repo, change_id=change_id)
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"reverted": True, "change": reverted}
 
     # --- Sections ---
 

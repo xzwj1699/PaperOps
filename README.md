@@ -128,7 +128,7 @@ PaperOps ships a zero-dependency **JSON-RPC 2.0 stdio MCP server (`paperops mcp`
 
 ### Built-in MCP Tools (`paperops mcp`)
 
-Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 8 safe review tools:
+Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 9 safe review tools:
 
 | MCP Tool | Purpose |
 | --- | --- |
@@ -140,12 +140,15 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 8 safe revie
 | `paperops_check_blame_lock` | Check Advisor `git blame` protection on a file/line span before drafting edits |
 | `paperops_create_pr` | Submit Plan A / Plan B minimal-diff PRs into SQLite (never mutates `.tex` on disk) |
 | `paperops_reply_comment` | Post a Markdown reply into an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`, optional `attachments` for inline figure previews) |
+| `paperops_record_change` | Record a verifiable Change Receipt (`summary`, `files_changed`, optional `before_images`, `after_images`, `diff_text`) after a user-approved edit |
 
 ---
 
 ## Core Guarantees
 
-1. **Strict Read-Only `.tex` During Review**: Agents file findings (`paperops issue add`) and propose Plan A / Plan B diffs (`paperops pr create` / `paperops_create_pr`). Your manuscript on disk is only modified when **you** click **Approve & Apply** (with verbatim conflict checking and SQLite backup snapshots for 1-click **Revert**).
+1. **Thread-First Two-Boundary Contract (Read-Only Before Approval + Verifiable Change Receipts After)**:
+   - **Before approval**: Strictly read-only on manuscript and figure files—agents file findings (`paperops issue add`), propose Plan A / Plan B `.tex` diffs (`paperops pr create` / `paperops_create_pr`), or attach matplotlib/plot previews (`--attach`), all reviewable **inline inside the Issue thread** without tab-switching.
+   - **After explicit user approval**: Applying a `.tex` PR (conflict-checked with SQLite snapshot) or executing a user-approved chart/script edit recorded via `paperops change record` (`paperops_record_change`) attaches a verifiable **Change Receipt card** (modified files, optional Before/After previews, diff, and 1-click **Undo / Revert**) directly in the thread and the **Changes** history feed.
 2. **Advisor `git blame` Protection Lock**: Automatically inspects `git blame --line-porcelain` (for `--advisor` authors) and `git diff <base_ref>`. Any PR touching protected lines with a **>35% word-level rewrite ratio** sets `guard_blocked: true` and refuses apply unless you explicitly pass `--force`.
 3. **0-Token Deterministic Auditors & Focused Grouping**: Scans `.log` for `Overfull \hbox`, unreferenced `\label{fig:|tab:|eq:}`, repeated words, parenthetical density (>3.0/100 words), em-dash overuse, terminology drift, BibTeX duplicates/missing fields/arXiv preprints (`--dblp` formal-venue lookup), and double-blind PDF/uncommented-`.tex` anonymity leaks. High-signal issues stay on top while repetitive `Minor`/`Style` findings collapse by `rule_id` with **1-click Mute Rule**.
 4. **PDF.js Bidirectional SyncTeX (Zero TeX Live Required)**: Pure-Python `.synctex(.gz)` coordinate engine renders column-aware amber highlight overlays on Retina PDF.js canvases and maps `Annotate` / `Alt+Click` clicks straight back to `.tex` `file:line`.
@@ -230,6 +233,11 @@ paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
 paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
 paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
   --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] [--attach /path/to/preview.png]... --body "..." [--json]
+
+# Verifiable Change Receipts (after user-approved edits, or auto-recorded on PR apply)
+paperops change record [REPO] [--repo ID_OR_NAME] --summary "..." [--issue-id ID] \
+  [--files a.py,b.pdf] [--before-img PATH]... [--after-img PATH]... [--diff-text "..."] [--no-resolve] [--json]
+paperops change list [REPO] [--repo ID_OR_NAME] [--issue-id ID] [--status applied|reverted] [--json]
 
 # Private taste distillation
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

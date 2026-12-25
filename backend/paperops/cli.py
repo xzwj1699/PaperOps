@@ -29,6 +29,7 @@ from .patcher import (
     apply_pr,
     compute_unified_diff,
     evaluate_pr_protection,
+    record_change_receipt,
     revert_pr,
 )
 from .rules import (
@@ -690,6 +691,147 @@ def pr_revert(pr_id: str, as_json: bool) -> None:
         _emit_json(updated)
         return
     console.print(f"[cyan]Reverted PR[/cyan] {updated.id} ({updated.file} restored)")
+
+
+# --- Change Receipt subcommands ---
+
+
+@main.group("change")
+def change_group() -> None:
+    """Record and inspect verifiable Change Receipts for applied edits."""
+
+
+@change_group.command("record")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option("--summary", required=True, help="Concise summary of the applied change.")
+@click.option("--issue-id", default=None, help="Optional linked Issue ID.")
+@click.option("--pr-id", default=None, help="Optional linked PR ID.")
+@click.option(
+    "--author",
+    type=click.Choice(["agent", "user"]),
+    default="agent",
+    show_default=True,
+)
+@click.option(
+    "--files",
+    "files_raw",
+    multiple=True,
+    help="Modified repo-relative file(s), comma-separated or repeatable.",
+)
+@click.option(
+    "--before-img",
+    "before_imgs",
+    multiple=True,
+    help="Before preview image path (repeatable).",
+)
+@click.option(
+    "--after-img",
+    "after_imgs",
+    multiple=True,
+    help="After preview image path (repeatable).",
+)
+@click.option("--diff-text", default=None, help="Optional unified diff text.")
+@click.option(
+    "--no-resolve",
+    is_flag=True,
+    help="Do not automatically mark the linked Issue as resolved.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def change_record(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    summary: str,
+    issue_id: str | None,
+    pr_id: str | None,
+    author: str,
+    files_raw: tuple[str, ...],
+    before_imgs: tuple[str, ...],
+    after_imgs: tuple[str, ...],
+    diff_text: str | None,
+    no_resolve: bool,
+    as_json: bool,
+) -> None:
+    """Record a Change Receipt (files, optional Before/After images, diff, and Undo backup)."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+    files_list: list[str] = []
+    for entry in files_raw:
+        for part in entry.split(","):
+            cleaned = part.strip()
+            if cleaned:
+                files_list.append(cleaned)
+
+    try:
+        receipt = record_change_receipt(
+            store=store,
+            repo=repo,
+            summary=summary,
+            files_changed=files_list,
+            issue_id=issue_id,
+            pr_id=pr_id,
+            author=author,  # type: ignore[arg-type]
+            before_images=list(before_imgs),
+            after_images=list(after_imgs),
+            diff_text=diff_text,
+            resolve_issue=not no_resolve,
+        )
+    except (PatchConflictError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        _emit_json(receipt)
+        return
+    console.print(
+        f"[green]Recorded change receipt[/green] {receipt.id}: {receipt.summary} "
+        f"(files={len(receipt.files_changed)}, can_revert={receipt.can_revert})"
+    )
+
+
+@change_group.command("list")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option("--issue-id", default=None, help="Filter by linked Issue ID.")
+@click.option(
+    "--status",
+    type=click.Choice(["applied", "reverted"]),
+    default=None,
+    help="Filter by receipt status.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def change_list(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    issue_id: str | None,
+    status: str | None,
+    as_json: bool,
+) -> None:
+    """List recorded Change Receipts for a repository."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+    receipts = store.list_change_receipts(
+        repo_id=repo.id, issue_id=issue_id, status=status
+    )
+    if as_json:
+        _emit_json(receipts)
+        return
+    table = Table(title=f"Change Receipts — {repo.name} ({len(receipts)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Status")
+    table.add_column("Author")
+    table.add_column("Issue")
+    table.add_column("Files")
+    table.add_column("Summary")
+    for c in receipts:
+        table.add_row(
+            c.id,
+            c.status,
+            c.author,
+            c.issue_id or "-",
+            ", ".join(c.files_changed) or "-",
+            c.summary[:80],
+        )
+    console.print(table)
 
 
 # --- Comment & Inbox subcommands ---

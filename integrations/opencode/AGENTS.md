@@ -19,22 +19,28 @@ PaperOps integrates with OpenCode via its built-in stdio MCP server
 
 (Run `paperops connect opencode` anytime to print this snippet.)
 
-## Core Guardrails
+## Core Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Never overwrite `.tex` / `.bib` directly during review**: Inspect files
-   read-only and submit revisions via `paperops_create_pr` (or
-   `paperops pr create`) with **Plan A (Minimal Diff)** and optional **Plan B
-   (Alternative)** so the author reviews diffs in `http://127.0.0.1:8789` with
-   1-click Undo.
-2. **Respect Advisor `git blame` protection locks**: Check
+1. **Before user approval — strictly read-only on manuscript & figure files**:
+   Inspect files read-only and submit `.tex` revisions via `paperops_create_pr`
+   (or `paperops pr create`) with **Plan A (Minimal Diff)** and optional
+   **Plan B (Alternative)**, or attach plot previews via `--attach` /
+   `attachments`, so the author reviews inline in `http://127.0.0.1:8789`.
+2. **After explicit user approval in a thread** (e.g. `"用 C 吧"` / `"apply
+   option C"` for a chart, script, or build update): You MAY execute the
+   approved edit and MUST immediately record a verifiable Change Receipt via
+   `paperops_record_change` (or `paperops change record`) with `files_changed`
+   and optional `before_images` / `after_images` so the thread shows a Change
+   Receipt + Undo card.
+3. **Respect Advisor `git blame` protection locks**: Check
    `paperops_check_blame_lock` before proposing edits to advisor-authored
    paragraphs. Never bypass `guard_blocked: true` unless the user explicitly
    asks to override.
-3. **Honor `review_language`**: Read `review_language` (`"zh"` or `"en"`,
+4. **Honor `review_language`**: Read `review_language` (`"zh"` or `"en"`,
    default `"zh"`) from `paperops_get_inbox` / `paperops inbox --json`. Write
-   comment replies and PR explanations in that language while keeping quoted
-   manuscript text and LaTeX diffs verbatim in English.
-4. **Private state stays in `~/.paperops/`**: Never write local databases or
+   comment replies, change receipts, and PR explanations in that language while
+   keeping quoted manuscript text and LaTeX diffs verbatim in English.
+5. **Private state stays in `~/.paperops/`**: Never write local databases or
    taste YAML files into the paper repository.
 
 ## Recommended Workflow
@@ -42,7 +48,8 @@ PaperOps integrates with OpenCode via its built-in stdio MCP server
 - **MCP mode**: `paperops_list_repos` -> `paperops_audit_repo` ->
   `paperops_get_inbox` -> `paperops_list_issues` -> `paperops_get_context` ->
   `paperops_check_blame_lock` -> `paperops_create_pr` ->
-  `paperops_reply_comment`.
+  `paperops_reply_comment` -> `paperops_record_change` (after user approval).
 - **CLI mode**: `paperops audit --repo "<Name>" --json`,
   `paperops inbox "<Name>" --json`, `paperops pr create ... --json`,
-  `paperops comment add "<Name>" --author agent --kind reply --resolve-comment-id <CID> --body "..." --json`.
+  `paperops comment add "<Name>" --author agent --kind reply --resolve-comment-id <CID> [--attach /path/to/preview.png] --body "..." --json`,
+  `paperops change record "<Name>" --issue-id <ID> --summary "..." --files ... --json`.

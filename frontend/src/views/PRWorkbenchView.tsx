@@ -10,6 +10,7 @@ import {
   FileSearch,
   GitMerge,
   GitPullRequest,
+  History,
   Layers,
   Loader2,
   MessageSquare,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { PRStatusBadge, SourceBadge } from '../components/Badge'
+import { ChangeReceiptCard } from '../components/ChangeReceiptCard'
 import { CommentThread } from '../components/CommentThread'
 import { ContextSnippetBox } from '../components/ContextSnippetBox'
 import { DiffViewer } from '../components/DiffViewer'
@@ -30,6 +32,7 @@ import { MarkdownBody } from '../components/MarkdownBody'
 import { useI18n } from '../i18n'
 import type {
   AgentStatus,
+  ChangeReceipt,
   CommentCountSummary,
   CreateRulePayload,
   FileContextResponse,
@@ -45,6 +48,7 @@ import type {
 interface PRWorkbenchViewProps {
   repoId: string
   prs: PRProposal[]
+  changes: ChangeReceipt[]
   loading: boolean
   pdfPaneOpen?: boolean
   agentStatus: AgentStatus | null
@@ -62,6 +66,7 @@ interface PRWorkbenchViewProps {
     distillRule: boolean,
   ) => Promise<StyleRule | null | undefined>
   onRevertPR: (prId: string) => Promise<void>
+  onRevertChange: (changeId: string) => Promise<void>
   onSaveDistilledRule: (payload: CreateRulePayload) => Promise<void>
   onGeneratePRPrompt: () => void
   onJumpToPdf: (
@@ -84,6 +89,7 @@ const DEFAULT_PR_LIST_W = 256
 export function PRWorkbenchView({
   repoId,
   prs,
+  changes,
   loading,
   pdfPaneOpen = false,
   agentStatus,
@@ -97,11 +103,13 @@ export function PRWorkbenchView({
   onApplyPR,
   onRejectPR,
   onRevertPR,
+  onRevertChange,
   onSaveDistilledRule,
   onGeneratePRPrompt,
   onJumpToPdf,
 }: PRWorkbenchViewProps) {
   const { lang, t } = useI18n()
+  const [subTab, setSubTab] = useState<'proposals' | 'history'>('proposals')
   const [statusFilter, setStatusFilter] = useState<'all' | PRStatus>('all')
   const [selectedPrId, setSelectedPrId] = useState<string | null>(null)
   const [activeOptionLabel, setActiveOptionLabel] = useState<string>('A')
@@ -192,6 +200,7 @@ export function PRWorkbenchView({
     if (!focusPrId) return
     const target = prs.find((p) => p.id === focusPrId)
     if (target) {
+      setSubTab('proposals')
       setStatusFilter('all')
       setSelectedPrId(target.id)
       onClearFocusPr?.()
@@ -344,11 +353,89 @@ export function PRWorkbenchView({
   const showGuardBanner =
     selectedPr && (selectedPr.guard_blocked || selectedPr.protected_lines_hit > 0)
 
+  const handleLocateChangeFile = async (file: string) => {
+    try {
+      const ctx = await api.getFileContext(repoId, file, 1, 1, 2)
+      const boxes = ctx.highlight_boxes ?? []
+      onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? 1, {
+        openPane: true,
+        label: file,
+        highlightBoxes: boxes,
+      })
+    } catch {
+      onJumpToPdf(null, { openPane: true, label: file })
+    }
+  }
+
   return (
-    <div
-      ref={containerRef}
-      className={`flex h-full min-h-0 ${isDraggingPrList ? 'cursor-col-resize select-none' : ''}`}
-    >
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Sleek 2-Pill Sub-Tab Bar: Proposals vs Applied History */}
+      <div className="flex items-center justify-between gap-3 border-b border-[#262c36] bg-[#141922] px-4 py-2">
+        <div className="flex items-center rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-xs">
+          <button
+            type="button"
+            data-changes-subtab="proposals"
+            onClick={() => setSubTab('proposals')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+              subTab === 'proposals'
+                ? 'bg-sky-600/25 text-sky-200 ring-1 ring-sky-500/45'
+                : 'text-[#8b949e] hover:text-[#e6edf3]'
+            }`}
+          >
+            <GitPullRequest className="h-3.5 w-3.5" />
+            {t('changes.tabProposals')}
+            <span className="rounded-full bg-[#21262d] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+              {counts.open}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-changes-subtab="history"
+            onClick={() => setSubTab('history')}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+              subTab === 'history'
+                ? 'bg-teal-600/25 text-teal-200 ring-1 ring-teal-500/45'
+                : 'text-[#8b949e] hover:text-[#e6edf3]'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            {t('changes.tabHistory')}
+            <span className="rounded-full bg-[#21262d] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+              {changes.length}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'history' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+          {changes.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 py-14 text-center text-xs text-[#8b949e]">
+              {t('changes.emptyHistory')}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {changes.map((chg) => (
+                <ChangeReceiptCard
+                  key={chg.id}
+                  change={chg}
+                  repoId={repoId}
+                  onRevert={onRevertChange}
+                  onOpenPR={(prId) => {
+                    setSubTab('proposals')
+                    onOpenPR(prId)
+                  }}
+                  onLocateFile={(file) => void handleLocateChangeFile(file)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+      <div
+        ref={containerRef}
+        className={`flex min-h-0 flex-1 ${isDraggingPrList ? 'cursor-col-resize select-none' : ''}`}
+      >
       {/* Left PR Queue Column (Resizable 180-380px or Collapsible) */}
       {!prListCollapsed && (
         <>
@@ -1001,6 +1088,8 @@ export function PRWorkbenchView({
           </div>
         )}
       </div>
+      </div>
+      )}
 
       {/* Reject + Distill Rule Modal */}
       {rejectModalOpen && selectedPr && (

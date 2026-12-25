@@ -4,6 +4,7 @@ import type {
   AgentStatus,
   AppSettings,
   AuditResult,
+  ChangeReceipt,
   CommentTargetType,
   CompileReport,
   CreateCommentPayload,
@@ -194,6 +195,32 @@ export const api = {
     return request<{ pr: PRProposal }>(`/api/prs/${encodeURIComponent(prId)}/revert`, {
       method: 'POST',
     })
+  },
+
+  // Change Receipts (Unified Applied History)
+  listChanges(
+    repoId: string,
+    filters?: { issue_id?: string; status?: string },
+  ): Promise<ChangeReceipt[]> {
+    const params = new URLSearchParams()
+    if (filters?.issue_id) params.set('issue_id', filters.issue_id)
+    if (filters?.status) params.set('status', filters.status)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    return request<ChangeReceipt[]>(
+      `/api/repos/${encodeURIComponent(repoId)}/changes${qs}`,
+    )
+  },
+
+  revertChange(
+    repoId: string,
+    changeId: string,
+  ): Promise<{ reverted: boolean; change: ChangeReceipt }> {
+    return request<{ reverted: boolean; change: ChangeReceipt }>(
+      `/api/repos/${encodeURIComponent(repoId)}/changes/${encodeURIComponent(changeId)}/revert`,
+      {
+        method: 'POST',
+      },
+    )
   },
 
   // Sections
