@@ -43,6 +43,7 @@ import { getIssueKind } from '../utils/issueKind'
 
 type ThreadSourceFilter = 'all' | 'user' | 'ai' | 'external'
 type AiPersonaSubFilter = 'all' | 'advisor' | 'pc' | 'de_ai'
+type ThreadStatusFilter = 'active' | 'pr_ready' | 'resolved' | 'dismissed' | 'all'
 
 interface IssuesViewProps {
   repoId: string
@@ -115,7 +116,7 @@ export function IssuesView({
   const [sourceFilter, setSourceFilter] = useState<ThreadSourceFilter>('all')
   const [aiSubFilter, setAiSubFilter] = useState<AiPersonaSubFilter>('all')
   const [severityFilter, setSeverityFilter] = useState<'all' | IssueSeverity>('all')
-  const [statusFilter, setStatusFilter] = useState<'all' | IssueStatus>('open')
+  const [statusFilter, setStatusFilter] = useState<ThreadStatusFilter>('active')
   const [query, setQuery] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
@@ -185,7 +186,11 @@ export function IssuesView({
         if (aiSubFilter !== 'all' && item.source !== aiSubFilter) return false
       }
       if (severityFilter !== 'all' && item.severity !== severityFilter) return false
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false
+      if (statusFilter === 'active') {
+        if (item.status !== 'open' && item.status !== 'pr_ready') return false
+      } else if (statusFilter !== 'all' && item.status !== statusFilter) {
+        return false
+      }
       if (q) {
         const hay =
           `${item.title} ${item.rationale} ${item.file} ${item.rule_id} ${item.snippet}`.toLowerCase()
@@ -261,7 +266,7 @@ export function IssuesView({
     if (!focusIssueId) return
     const target = threadIssues.find((i) => i.id === focusIssueId)
     if (!target) return
-    setStatusFilter('open')
+    setStatusFilter('active')
     setSourceFilter('all')
     setAiSubFilter('all')
     setSeverityFilter('all')
@@ -371,12 +376,12 @@ export function IssuesView({
     { id: 'minor', label: 'Minor' },
   ]
 
-  const STATUSES: Array<{ id: 'all' | IssueStatus; label: string }> = [
-    { id: 'open', label: 'Open' },
-    { id: 'pr_ready', label: 'PR Ready' },
-    { id: 'resolved', label: 'Resolved' },
-    { id: 'dismissed', label: 'Dismissed' },
-    { id: 'all', label: t('issues.allStatuses') },
+  const STATUSES: Array<{ id: ThreadStatusFilter; label: string }> = [
+    { id: 'active', label: t('threads.statusActive') },
+    { id: 'pr_ready', label: t('threads.statusPrReady') },
+    { id: 'resolved', label: t('threads.statusResolved') },
+    { id: 'dismissed', label: t('threads.statusDismissed') },
+    { id: 'all', label: t('threads.statusAll') },
   ]
 
   const renderIssueRow = (issue: Issue) => {

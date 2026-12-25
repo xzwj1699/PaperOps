@@ -1172,16 +1172,9 @@ export default function App() {
                 <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm">
                   <FileCode2 className="h-4 w-4" />
                 </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-bold tracking-tight text-[#e6edf3]">
-                      PaperOps
-                    </span>
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
-                      PR
-                    </span>
-                  </div>
-                </div>
+                <span className="truncate text-sm font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
+                  PaperOps
+                </span>
               </div>
 
               <button
