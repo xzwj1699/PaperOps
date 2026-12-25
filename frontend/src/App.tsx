@@ -25,6 +25,7 @@ import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
+import { TexSetupModal } from './components/TexSetupModal'
 import { ToastContainer, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
 import type {
@@ -43,6 +44,7 @@ import type {
   ReviewComment,
   SectionStatus,
   StyleRule,
+  TexStatus,
 } from './types'
 import { BibAnonView } from './views/BibAnonView'
 import { IssuesView } from './views/IssuesView'
@@ -109,6 +111,8 @@ export default function App() {
 
   // Modals
   const [addRepoOpen, setAddRepoOpen] = useState(false)
+  const [texStatus, setTexStatus] = useState<TexStatus | null>(null)
+  const [texSetupOpen, setTexSetupOpen] = useState(false)
   const [promptModalState, setPromptModalState] = useState<{
     open: boolean
     mode: 'review' | 'pr'
@@ -199,11 +203,22 @@ export default function App() {
     [pushToast],
   )
 
+  const loadTexStatus = useCallback(async () => {
+    try {
+      const status = await api.getTexStatus()
+      setTexStatus(status)
+      return status
+    } catch {
+      return null
+    }
+  }, [])
+
   // Initial load
   useEffect(() => {
     void loadRepos()
     void loadRules()
-  }, [loadRepos, loadRules])
+    void loadTexStatus()
+  }, [loadRepos, loadRules, loadTexStatus])
 
   // Poll live watcher / agent status lightly every 5s (plus on mount & repo switch)
   useEffect(() => {
@@ -364,15 +379,39 @@ export default function App() {
     setCompiling(true)
     try {
       const rep = await api.compileRepo(activeRepoId)
+      if (rep.tex_status) {
+        setTexStatus(rep.tex_status)
+      }
       await loadRepoWorkspace(activeRepoId)
       setPdfNonce((n) => n + 1)
-      pushToast(
-        rep.ok ? 'success' : 'error',
-        rep.ok ? 'PDF 编译与排版检查完成' : '编译检测到错误',
-        `${rep.pages != null ? `${rep.pages} 页` : '页数未知'} · ${rep.overfull_count} Overfull · ${rep.warnings_count} Warnings`,
-      )
+      if (rep.missing_compiler || rep.error_code === 'NO_TEX_COMPILER') {
+        setTexSetupOpen(true)
+        pushToast(
+          'info',
+          lang === 'en' ? 'No local LaTeX compiler found' : '未检测到本地 LaTeX 编译器',
+          lang === 'en'
+            ? 'See 30 MB Tectonic, TinyTeX, or zero-install external PDF options.'
+            : '已打开轻量配置引导（30 MB Tectonic / TinyTeX / 零安装外置 PDF）。',
+        )
+      } else {
+        pushToast(
+          rep.ok ? 'success' : 'error',
+          rep.ok
+            ? lang === 'en'
+              ? 'PDF compile & layout check completed'
+              : 'PDF 编译与排版检查完成'
+            : lang === 'en'
+              ? 'Compilation reported errors'
+              : '编译检测到错误',
+          `${rep.pages != null ? `${rep.pages}p` : '?p'} · ${rep.overfull_count} Overfull · ${rep.warnings_count} Warnings`,
+        )
+      }
     } catch (err) {
-      pushToast('error', '编译检查失败', err instanceof Error ? err.message : undefined)
+      pushToast(
+        'error',
+        lang === 'en' ? 'Compile check failed' : '编译检查失败',
+        err instanceof Error ? err.message : undefined,
+      )
     } finally {
       setCompiling(false)
     }
@@ -977,6 +1016,17 @@ export default function App() {
                   <ExternalLink className="h-3 w-3" />
                 </button>
               )}
+
+              {texStatus && !texStatus.available && (
+                <button
+                  type="button"
+                  onClick={() => setTexSetupOpen(true)}
+                  title={t('tex.setupTooltip')}
+                  className="inline-flex items-center gap-1 border-l border-[#30363d] bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  {t('tex.setupBtn')}
+                </button>
+              )}
             </div>
 
             {/* Split-Pane Inline PDF Toggle */}
@@ -1164,6 +1214,29 @@ export default function App() {
         onCopied={() =>
           pushToast('success', '已复制 Agent 指令到剪贴板', '可直接粘贴到当前 AI Agent 会话运行')
         }
+      />
+
+      <TexSetupModal
+        open={texSetupOpen}
+        texStatus={texStatus}
+        onClose={() => setTexSetupOpen(false)}
+        onRecheck={async () => {
+          const next = await loadTexStatus()
+          if (next?.available) {
+            pushToast(
+              'success',
+              lang === 'en'
+                ? `Detected LaTeX engine: ${next.preferred_engine}`
+                : `已检测到本地编译器：${next.preferred_engine}`,
+            )
+          } else {
+            pushToast(
+              'info',
+              lang === 'en' ? 'Still no local LaTeX compiler found' : '暂未检测到本地编译器',
+            )
+          }
+          return next
+        }}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

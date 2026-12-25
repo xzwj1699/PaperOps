@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .latex_compiler import (
     compile_repo,
+    discover_tex_environment,
     estimate_pdf_page,
     extract_section_title_for_line,
     find_existing_pdf,
@@ -40,6 +41,7 @@ from .models import (
     CommentPatchRequest,
     CommentSummaryEntry,
     CompileReport,
+    CompileRequest,
     ContextLine,
     DismissByRuleRequest,
     DismissByRuleResponse,
@@ -411,21 +413,32 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             "scanned_findings": len(raw_issues),
         }
 
+    @app.get("/api/tex/status")
+    def get_tex_status() -> dict[str, Any]:
+        return discover_tex_environment()
+
     @app.post("/api/repos/{repo_id}/compile", response_model=CompileReport)
     def run_compile(
         repo_id: str,
         check_only: bool = Query(default=False),
+        body: CompileRequest | None = None,
     ) -> CompileReport:
         store = _store()
         repo = store.get_repo(repo_id)
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
 
+        effective_check_only = check_only or bool(body.check_only if body else False)
+        engine = body.engine if body else "auto"
         report = compile_repo(
-            repo, check_only=check_only, data_dir=_current_data_dir()
+            repo,
+            check_only=effective_check_only,
+            engine=engine,
+            data_dir=_current_data_dir(),
         )
         store.save_compile_report(report)
-        return report
+        tex_status = discover_tex_environment()
+        return report.model_copy(update={"tex_status": tex_status})
 
     @app.post("/api/repos/{repo_id}/open-pdf")
     def open_repo_pdf(repo_id: str) -> dict[str, Any]:

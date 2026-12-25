@@ -26,6 +26,7 @@ import type {
   SectionState,
   SectionStatus,
   StyleRule,
+  TexStatus,
 } from '../types'
 
 class ApiError extends Error {
@@ -104,10 +105,15 @@ export const api = {
     })
   },
 
-  compileRepo(repoId: string): Promise<CompileReport> {
+  compileRepo(repoId: string, engine?: string): Promise<CompileReport> {
     return request<CompileReport>(`/api/repos/${encodeURIComponent(repoId)}/compile`, {
       method: 'POST',
+      body: engine ? JSON.stringify({ engine }) : undefined,
     })
+  },
+
+  getTexStatus(): Promise<TexStatus> {
+    return request<TexStatus>('/api/tex/status')
   },
 
   openPdf(repoId: string): Promise<{ opened: boolean; pdf_path?: string | null }> {

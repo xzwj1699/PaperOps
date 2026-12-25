@@ -9,18 +9,21 @@ import re
 import shutil
 import subprocess
 import sys
+from typing import Any
 import zlib
 
 from .models import CompileReport, PaperRepo, utc_now_iso
 from .rules import get_data_dir
 
 
-_EXTRA_BIN_DIRS = [
+_SYSTEM_TEX_DIRS = [
     "/Library/TeX/texbin",
     "/opt/homebrew/bin",
     "/usr/local/bin",
     "/usr/texbin",
 ]
+_EXTRA_BIN_DIRS = _SYSTEM_TEX_DIRS
+_TEX_ENGINE_NAMES = ("latexmk", "tectonic", "pdflatex", "xelatex", "bibtex", "docker")
 _OVERFULL_RE = re.compile(r"Overfull \\hbox .*")
 _WARNING_RE = re.compile(r"(?:LaTeX|Package [^\s]+|Class [^\s]+) Warning:")
 _PDFINFO_PAGES_RE = re.compile(r"^Pages:\s*(\d+)", re.MULTILINE)
@@ -51,16 +54,171 @@ _SYNCTEX_NODE_RE = re.compile(
 _SYNCTEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
 
-def find_binary(name: str) -> str | None:
-    """Locate a TeX/PDF binary across PATH and standard macOS/Homebrew TeX paths."""
-    found = shutil.which(name)
-    if found:
-        return found
-    for directory in _EXTRA_BIN_DIRS:
-        candidate = Path(directory) / name
+def _home_tinytex_dirs() -> list[Path]:
+    home = Path.home()
+    return [
+        home / ".tinytex" / "TinyTeX" / "bin" / "universal-darwin",
+        home / ".tinytex" / "TinyTeX" / "bin" / "x86_64-linux",
+        home / ".tinytex" / "TinyTeX" / "bin" / "aarch64-linux",
+        home / "Library" / "TinyTeX" / "bin" / "universal-darwin",
+    ]
+
+
+def _contract_home_path(path_value: str | Path | None) -> str | None:
+    """Replace the local user home prefix with '~' so API responses never expose usernames."""
+    if path_value is None:
+        return None
+    raw = str(path_value)
+    home_str = str(Path.home())
+    if raw == home_str:
+        return "~"
+    if raw.startswith(home_str + os.sep) or raw.startswith(home_str + "/"):
+        return "~" + raw[len(home_str) :]
+    return raw
+
+
+def _search_dirs(extra_search_dirs: list[str | Path] | None = None) -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        s = str(p)
+        if s and s not in seen:
+            seen.add(s)
+            dirs.append(p)
+
+    for raw in os.environ.get("PATH", "").split(os.pathsep):
+        if raw.strip():
+            _add(Path(raw).expanduser())
+
+    if extra_search_dirs is not None:
+        for raw in extra_search_dirs:
+            _add(Path(raw).expanduser())
+    else:
+        for p in _home_tinytex_dirs():
+            _add(p)
+        for raw in _SYSTEM_TEX_DIRS:
+            _add(Path(raw))
+
+    return dirs
+
+
+def find_binary(
+    name: str, extra_search_dirs: list[str | Path] | None = None
+) -> str | None:
+    """Locate a TeX/PDF binary across PATH, ~/.tinytex, and standard macOS/Homebrew TeX paths."""
+    for directory in _search_dirs(extra_search_dirs):
+        candidate = directory / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def _discover_tex_raw(
+    extra_search_dirs: list[str | Path] | None = None,
+) -> dict[str, Any]:
+    engines_raw: dict[str, str | None] = {}
+    found_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+
+    for eng in _TEX_ENGINE_NAMES:
+        found = find_binary(eng, extra_search_dirs=extra_search_dirs)
+        engines_raw[eng] = found
+        if found and eng != "docker":
+            parent = str(Path(found).parent)
+            if parent not in seen_dirs:
+                seen_dirs.add(parent)
+                found_dirs.append(parent)
+
+    tinytex_detected = any(
+        (p is not None and "tinytex" in p.lower()) for p in engines_raw.values()
+    )
+    if not tinytex_detected and extra_search_dirs is None:
+        for tdir in _home_tinytex_dirs():
+            if tdir.is_dir() and any(
+                (tdir / b).is_file() for b in ("pdflatex", "xelatex", "tlmgr")
+            ):
+                tinytex_detected = True
+                if str(tdir) not in seen_dirs:
+                    seen_dirs.add(str(tdir))
+                    found_dirs.append(str(tdir))
+                break
+
+    if engines_raw["latexmk"]:
+        preferred = "latexmk"
+    elif engines_raw["tectonic"]:
+        preferred = "tectonic"
+    elif engines_raw["pdflatex"]:
+        preferred = "pdflatex"
+    elif engines_raw["xelatex"]:
+        preferred = "xelatex"
+    else:
+        preferred = "none"
+
+    return {
+        "available": preferred != "none",
+        "preferred_engine": preferred,
+        "tinytex_detected": tinytex_detected,
+        "docker_available": bool(engines_raw["docker"]),
+        "engines_raw": engines_raw,
+        "extra_bin_dirs_raw": found_dirs,
+    }
+
+
+def get_tex_install_command(engine: str) -> str:
+    """Return the official installation command for lightweight TeX engines (tectonic | tinytex)."""
+    if engine == "tectonic":
+        if sys.platform == "darwin" and find_binary("brew"):
+            return "brew install tectonic"
+        return "curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh"
+    if engine == "tinytex":
+        return 'curl -sL "https://yihui.org/tinytex/install-bin-unix.sh" | sh'
+    raise ValueError(f"Unsupported engine for install: {engine}")
+
+
+def discover_tex_environment(
+    extra_search_dirs: list[str | Path] | None = None,
+) -> dict[str, Any]:
+    """Discover local TeX compilers with ~-contracted paths and actionable install hints."""
+    raw = _discover_tex_raw(extra_search_dirs=extra_search_dirs)
+    engines_safe = {
+        k: _contract_home_path(v) for k, v in raw["engines_raw"].items()
+    }
+    extra_dirs_safe = [
+        _contract_home_path(d) or d for d in raw["extra_bin_dirs_raw"]
+    ]
+    install_hints = [
+        {
+            "engine": "tectonic",
+            "size": "~30 MB",
+            "command": "paperops tex install --engine tectonic",
+            "direct_command": get_tex_install_command("tectonic"),
+            "note": "Fastest single-binary Rust TeX engine; auto-downloads missing .sty packages on demand.",
+        },
+        {
+            "engine": "tinytex",
+            "size": "~150 MB",
+            "command": "paperops tex install --engine tinytex",
+            "direct_command": get_tex_install_command("tinytex"),
+            "note": "Minimal TeX Live distribution; 100% compatible with OSDI/ACM/IEEE/NeurIPS .cls templates.",
+        },
+        {
+            "engine": "zero-install",
+            "size": "0 MB",
+            "command": "Drop externally compiled .pdf (+ optional .synctex.gz) into your paper repo",
+            "direct_command": "",
+            "note": "Full PDF.js Split-Pane Preview, SyncTeX highlights, Plan A/B PR diffs, and 0-token audits work without local LaTeX.",
+        },
+    ]
+    return {
+        "available": raw["available"],
+        "preferred_engine": raw["preferred_engine"],
+        "tinytex_detected": raw["tinytex_detected"],
+        "docker_available": raw["docker_available"],
+        "engines": engines_safe,
+        "extra_bin_dirs": extra_dirs_safe,
+        "install_hints": install_hints,
+    }
 
 
 def parse_latex_log(log_text: str) -> tuple[int, list[str], int, str]:
@@ -205,106 +363,42 @@ def find_existing_artifacts(
     return best_pdf, best_log
 
 
-def compile_repo(
-    repo: PaperRepo,
-    check_only: bool = False,
-    timeout_seconds: int = 120,
-    data_dir: Path | str | None = None,
+def _makefile_looks_like_latex(repo_dir: Path) -> bool:
+    makefile = repo_dir / "Makefile"
+    if not makefile.is_file():
+        return False
+    try:
+        text = makefile.read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError:
+        return False
+    return any(
+        tok in text
+        for tok in ("pdflatex", "latexmk", "xelatex", "tectonic", "lualatex", ".tex")
+    )
+
+
+def _augmented_tex_env(extra_bin_dirs_raw: list[str]) -> dict[str, str]:
+    env = dict(os.environ)
+    existing = env.get("PATH", "")
+    parts: list[str] = []
+    seen: set[str] = set()
+    for d in [*extra_bin_dirs_raw, *existing.split(os.pathsep)]:
+        if d and d not in seen:
+            seen.add(d)
+            parts.append(d)
+    env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def _inspect_existing_artifacts_report(
+    repo_dir: Path,
+    main_tex: str,
+    repo_id: str,
+    missing_compiler: bool = False,
+    error_code: str | None = None,
+    guidance: str | None = None,
 ) -> CompileReport:
-    """Compile a LaTeX repository into an isolated build dir, or inspect existing PDF/log artifacts."""
-    repo_dir = Path(repo.path).expanduser().resolve()
-    main_tex_path = repo_dir / repo.main_tex
-    latexmk = None if check_only else find_binary("latexmk")
-    pdflatex = None if check_only else find_binary("pdflatex")
-
-    if not check_only and main_tex_path.is_file() and (latexmk or pdflatex):
-        build_dir = get_data_dir(data_dir) / "builds" / repo.id
-        build_dir.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
-        extra_path = os.pathsep.join(_EXTRA_BIN_DIRS)
-        env["PATH"] = f"{env.get('PATH', '')}{os.pathsep}{extra_path}"
-
-        if latexmk:
-            engine = "latexmk"
-            cmd = [
-                latexmk,
-                "-pdf",
-                "-interaction=nonstopmode",
-                f"-outdir={build_dir}",
-                repo.main_tex,
-            ]
-        else:
-            assert pdflatex is not None
-            engine = "pdflatex"
-            cmd = [
-                pdflatex,
-                "-interaction=nonstopmode",
-                f"-output-directory={build_dir}",
-                repo.main_tex,
-            ]
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(repo_dir),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-            stem = Path(repo.main_tex).stem
-            built_pdf = build_dir / f"{stem}.pdf"
-            built_log = build_dir / f"{stem}.log"
-            log_text = (
-                built_log.read_text(encoding="utf-8", errors="ignore")
-                if built_log.is_file()
-                else (proc.stdout + "\n" + proc.stderr)
-            )
-            overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
-                log_text
-            )
-            pdf_path = str(built_pdf) if built_pdf.is_file() else None
-            pages = count_pdf_pages(built_pdf) if built_pdf.is_file() else None
-
-            # Fallback to existing repo PDF if isolated compile couldn't find custom build outputs
-            if pdf_path is None:
-                existing_pdf, _ = find_existing_artifacts(repo_dir, repo.main_tex)
-                if existing_pdf is not None:
-                    pdf_path = str(existing_pdf)
-                    pages = count_pdf_pages(existing_pdf)
-
-            if pages is None:
-                pages = parse_pages_from_log(log_text)
-
-            return CompileReport(
-                repo_id=repo.id,
-                ok=(proc.returncode == 0 and built_pdf.is_file()),
-                engine=engine,
-                pdf_path=pdf_path,
-                pages=pages,
-                overfull_count=overfull_count,
-                overfull_lines=overfull_lines,
-                warnings_count=warnings_count,
-                log_tail=log_tail,
-                compiled_at=utc_now_iso(),
-            )
-        except subprocess.TimeoutExpired:
-            return CompileReport(
-                repo_id=repo.id,
-                ok=False,
-                engine=engine,
-                pdf_path=None,
-                pages=None,
-                overfull_count=0,
-                overfull_lines=[],
-                warnings_count=0,
-                log_tail=f"Compilation timed out after {timeout_seconds}s.",
-                compiled_at=utc_now_iso(),
-            )
-
-    # Read-only / TeX-not-installed fallback: inspect existing PDF & .log artifacts
-    existing_pdf, existing_log = find_existing_artifacts(repo_dir, repo.main_tex)
+    existing_pdf, existing_log = find_existing_artifacts(repo_dir, main_tex)
     overfull_count = 0
     overfull_lines: list[str] = []
     warnings_count = 0
@@ -315,26 +409,415 @@ def compile_repo(
         overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
             log_text
         )
-    else:
+
+    if guidance:
+        log_tail = guidance
+    elif not log_tail:
         log_tail = (
-            "No local LaTeX compiler (latexmk/pdflatex) found and no existing .log file "
-            "was detected in repo root, output/pdf/, output/, or build/."
+            "No local LaTeX compiler found and no existing .log file was detected in "
+            "repo root, output/pdf/, output/, or build/."
         )
 
     pages = count_pdf_pages(existing_pdf) if existing_pdf is not None else None
     if pages is None and log_text:
         pages = parse_pages_from_log(log_text)
+
+    if missing_compiler:
+        return CompileReport(
+            repo_id=repo_id,
+            ok=False,
+            engine="none",
+            engine_used=None,
+            pdf_path=str(existing_pdf) if existing_pdf is not None else None,
+            pages=pages,
+            overfull_count=overfull_count,
+            overfull_lines=overfull_lines,
+            warnings_count=warnings_count,
+            log_tail=log_tail,
+            missing_compiler=True,
+            error_code=error_code or "NO_TEX_COMPILER",
+            compiled_at=utc_now_iso(),
+        )
+
+    has_artifacts = existing_pdf is not None or existing_log is not None
     return CompileReport(
-        repo_id=repo.id,
-        ok=(existing_pdf is not None or existing_log is not None),
-        engine="existing-artifacts" if (existing_pdf or existing_log) else "none",
+        repo_id=repo_id,
+        ok=has_artifacts,
+        engine="existing-artifacts" if has_artifacts else "none",
+        engine_used="existing-artifacts" if has_artifacts else None,
         pdf_path=str(existing_pdf) if existing_pdf is not None else None,
         pages=pages,
         overfull_count=overfull_count,
         overfull_lines=overfull_lines,
         warnings_count=warnings_count,
         log_tail=log_tail,
+        missing_compiler=False,
+        error_code=None,
         compiled_at=utc_now_iso(),
+    )
+
+
+def compile_latex(
+    repo_path: Path | str,
+    main_tex: str = "main.tex",
+    engine: str = "auto",
+    repo_id: str = "",
+    check_only: bool = False,
+    timeout_seconds: int = 120,
+    data_dir: Path | str | None = None,
+    extra_search_dirs: list[str | Path] | None = None,
+) -> CompileReport:
+    """Compile a LaTeX repository using smart toolchain discovery (Makefile / latexmk / tectonic / pdflatex / xelatex / opt-in docker)."""
+    repo_dir = Path(repo_path).expanduser().resolve()
+
+    if check_only:
+        return _inspect_existing_artifacts_report(
+            repo_dir=repo_dir,
+            main_tex=main_tex,
+            repo_id=repo_id,
+            missing_compiler=False,
+        )
+
+    raw_env = _discover_tex_raw(extra_search_dirs=extra_search_dirs)
+    engines_raw: dict[str, str | None] = raw_env["engines_raw"]
+    env = _augmented_tex_env(raw_env["extra_bin_dirs_raw"])
+    main_tex_path = repo_dir / main_tex
+    stem = Path(main_tex).stem
+    build_dir = get_data_dir(data_dir) / "builds" / (repo_id or repo_dir.name)
+
+    # Explicit opt-in Docker compilation
+    if engine == "docker":
+        docker_bin = engines_raw.get("docker")
+        if not docker_bin:
+            return _inspect_existing_artifacts_report(
+                repo_dir=repo_dir,
+                main_tex=main_tex,
+                repo_id=repo_id,
+                missing_compiler=True,
+                error_code="NO_TEX_COMPILER",
+                guidance="Docker binary not found in PATH. Install Docker or use 'paperops tex install --engine tectonic|tinytex'.",
+            )
+        cmd = [
+            docker_bin,
+            "run",
+            "--rm",
+            "-v",
+            f"{repo_dir}:/work",
+            "-w",
+            "/work",
+            "texlive/texlive:latest",
+            "latexmk",
+            "-pdf",
+            "-synctex=1",
+            "-interaction=nonstopmode",
+            main_tex,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            pdf_found, log_found = find_existing_artifacts(repo_dir, main_tex)
+            log_text = (
+                log_found.read_text(encoding="utf-8", errors="ignore")
+                if log_found is not None
+                else (proc.stdout + "\n" + proc.stderr)
+            )
+            ov_cnt, ov_lines, warn_cnt, tail = parse_latex_log(log_text)
+            pages = count_pdf_pages(pdf_found) if pdf_found is not None else None
+            if pages is None:
+                pages = parse_pages_from_log(log_text)
+            return CompileReport(
+                repo_id=repo_id,
+                ok=(proc.returncode == 0 and pdf_found is not None),
+                engine="docker",
+                engine_used="docker",
+                pdf_path=str(pdf_found) if pdf_found is not None else None,
+                pages=pages,
+                overfull_count=ov_cnt,
+                overfull_lines=ov_lines,
+                warnings_count=warn_cnt,
+                log_tail=tail,
+                missing_compiler=False,
+                error_code=None if proc.returncode == 0 else "COMPILE_FAILED",
+                compiled_at=utc_now_iso(),
+            )
+        except subprocess.TimeoutExpired:
+            return CompileReport(
+                repo_id=repo_id,
+                ok=False,
+                engine="docker",
+                engine_used="docker",
+                log_tail=f"Docker compilation timed out after {timeout_seconds}s.",
+                error_code="COMPILE_TIMEOUT",
+                compiled_at=utc_now_iso(),
+            )
+
+    # Resolve target local engine
+    make_bin = find_binary("make", extra_search_dirs=extra_search_dirs)
+    chosen: str | None = None
+    if engine == "auto":
+        if _makefile_looks_like_latex(repo_dir) and make_bin and raw_env["available"]:
+            chosen = "makefile"
+        elif engines_raw["latexmk"]:
+            chosen = "latexmk"
+        elif engines_raw["tectonic"]:
+            chosen = "tectonic"
+        elif engines_raw["pdflatex"]:
+            chosen = "pdflatex"
+        elif engines_raw["xelatex"]:
+            chosen = "xelatex"
+    elif engine == "makefile":
+        if _makefile_looks_like_latex(repo_dir) and make_bin:
+            chosen = "makefile"
+    elif engines_raw.get(engine):
+        chosen = engine
+
+    if chosen is None:
+        return _inspect_existing_artifacts_report(
+            repo_dir=repo_dir,
+            main_tex=main_tex,
+            repo_id=repo_id,
+            missing_compiler=True,
+            error_code="NO_TEX_COMPILER",
+            guidance=(
+                "No local LaTeX compiler detected. Install Tectonic (~30 MB) via "
+                "'paperops tex install --engine tectonic', TinyTeX (~150 MB) via "
+                "'paperops tex install --engine tinytex', or drop an externally compiled PDF in the repo."
+            ),
+        )
+
+    if chosen != "makefile" and not main_tex_path.is_file():
+        return _inspect_existing_artifacts_report(
+            repo_dir=repo_dir,
+            main_tex=main_tex,
+            repo_id=repo_id,
+            missing_compiler=False,
+            guidance=f"Main TeX file not found: {main_tex}",
+        )
+
+    try:
+        if chosen == "makefile":
+            assert make_bin is not None
+            proc = subprocess.run(
+                [make_bin],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            pdf_found, log_found = find_existing_artifacts(repo_dir, main_tex)
+            log_text = (
+                log_found.read_text(encoding="utf-8", errors="ignore")
+                if log_found is not None
+                else (proc.stdout + "\n" + proc.stderr)
+            )
+            ov_cnt, ov_lines, warn_cnt, tail = parse_latex_log(log_text)
+            pages = count_pdf_pages(pdf_found) if pdf_found is not None else None
+            if pages is None:
+                pages = parse_pages_from_log(log_text)
+            return CompileReport(
+                repo_id=repo_id,
+                ok=(proc.returncode == 0 and pdf_found is not None),
+                engine="makefile",
+                engine_used="makefile",
+                pdf_path=str(pdf_found) if pdf_found is not None else None,
+                pages=pages,
+                overfull_count=ov_cnt,
+                overfull_lines=ov_lines,
+                warnings_count=warn_cnt,
+                log_tail=tail,
+                missing_compiler=False,
+                error_code=None if proc.returncode == 0 else "COMPILE_FAILED",
+                compiled_at=utc_now_iso(),
+            )
+
+        build_dir.mkdir(parents=True, exist_ok=True)
+        if chosen == "latexmk":
+            bin_path = engines_raw["latexmk"]
+            assert bin_path is not None
+            proc = subprocess.run(
+                [
+                    bin_path,
+                    "-pdf",
+                    "-synctex=1",
+                    "-interaction=nonstopmode",
+                    f"-outdir={build_dir}",
+                    main_tex,
+                ],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        elif chosen == "tectonic":
+            bin_path = engines_raw["tectonic"]
+            assert bin_path is not None
+            proc = subprocess.run(
+                [
+                    bin_path,
+                    "-X",
+                    "compile",
+                    "--synctex",
+                    "--outdir",
+                    str(build_dir),
+                    main_tex,
+                ],
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            if proc.returncode != 0 and not (build_dir / f"{stem}.pdf").is_file():
+                proc = subprocess.run(
+                    [
+                        bin_path,
+                        "--synctex",
+                        "--outdir",
+                        str(build_dir),
+                        main_tex,
+                    ],
+                    cwd=str(repo_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+        else:
+            # pdflatex or xelatex (+ optional bibtex & 2nd pass)
+            bin_path = engines_raw[chosen]
+            assert bin_path is not None
+            tex_cmd = [
+                bin_path,
+                "-synctex=1",
+                "-interaction=nonstopmode",
+                f"-output-directory={build_dir}",
+                main_tex,
+            ]
+            proc = subprocess.run(
+                tex_cmd,
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            aux_path = build_dir / f"{stem}.aux"
+            bibtex_bin = engines_raw.get("bibtex")
+            if (
+                proc.returncode == 0
+                and bibtex_bin
+                and aux_path.is_file()
+                and r"\bibdata" in aux_path.read_text(encoding="utf-8", errors="ignore")
+            ):
+                bib_env = dict(env)
+                bib_env["BIBINPUTS"] = f"{repo_dir}{os.pathsep}{bib_env.get('BIBINPUTS', '')}"
+                subprocess.run(
+                    [bibtex_bin, stem],
+                    cwd=str(build_dir),
+                    env=bib_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=min(30, timeout_seconds),
+                    check=False,
+                )
+                proc = subprocess.run(
+                    tex_cmd,
+                    cwd=str(repo_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+
+        built_pdf = build_dir / f"{stem}.pdf"
+        built_log = build_dir / f"{stem}.log"
+        log_text = (
+            built_log.read_text(encoding="utf-8", errors="ignore")
+            if built_log.is_file()
+            else (proc.stdout + "\n" + proc.stderr)
+        )
+        overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
+            log_text
+        )
+        pdf_path = str(built_pdf) if built_pdf.is_file() else None
+        pages = count_pdf_pages(built_pdf) if built_pdf.is_file() else None
+
+        if pdf_path is None:
+            existing_pdf, _ = find_existing_artifacts(repo_dir, main_tex)
+            if existing_pdf is not None:
+                pdf_path = str(existing_pdf)
+                pages = count_pdf_pages(existing_pdf)
+
+        if pages is None:
+            pages = parse_pages_from_log(log_text)
+
+        ok = proc.returncode == 0 and built_pdf.is_file()
+        return CompileReport(
+            repo_id=repo_id,
+            ok=ok,
+            engine=chosen,
+            engine_used=chosen,
+            pdf_path=pdf_path,
+            pages=pages,
+            overfull_count=overfull_count,
+            overfull_lines=overfull_lines,
+            warnings_count=warnings_count,
+            log_tail=log_tail,
+            missing_compiler=False,
+            error_code=None if ok else "COMPILE_FAILED",
+            compiled_at=utc_now_iso(),
+        )
+    except subprocess.TimeoutExpired:
+        return CompileReport(
+            repo_id=repo_id,
+            ok=False,
+            engine=chosen,
+            engine_used=chosen,
+            pdf_path=None,
+            pages=None,
+            overfull_count=0,
+            overfull_lines=[],
+            warnings_count=0,
+            log_tail=f"Compilation ({chosen}) timed out after {timeout_seconds}s.",
+            missing_compiler=False,
+            error_code="COMPILE_TIMEOUT",
+            compiled_at=utc_now_iso(),
+        )
+
+
+def compile_repo(
+    repo: PaperRepo,
+    check_only: bool = False,
+    engine: str = "auto",
+    timeout_seconds: int = 120,
+    data_dir: Path | str | None = None,
+    extra_search_dirs: list[str | Path] | None = None,
+) -> CompileReport:
+    """Compile a registered PaperRepo (or inspect existing PDF/.log artifacts when check_only=True)."""
+    return compile_latex(
+        repo_path=repo.path,
+        main_tex=repo.main_tex,
+        engine=engine,
+        repo_id=repo.id,
+        check_only=check_only,
+        timeout_seconds=timeout_seconds,
+        data_dir=data_dir,
+        extra_search_dirs=extra_search_dirs,
     )
 
 

@@ -59,6 +59,26 @@ paperops serve --host 127.0.0.1 --port 8789
 
 ---
 
+## 本地没有安装 LaTeX 编译器怎么办？（零安装与 30 MB 轻量方案）
+
+使用 PaperOps **完全不需要**安装数 GB 的完整 MacTeX 或 TeX Live：
+
+1. **零安装 / 外部 PDF 模式（Overleaf 或远程编译）**：
+   - `paperops demo` 内置预编译好的 2 页 PDF 与 `.synctex.gz`，开箱即用。
+   - 对于自己的论文仓库，只要仓库中已有外部编译好的 `.pdf`（以及可选的 `.synctex.gz`，例如通过 **Overleaf Git 同步**或远程服务器生成），无需本地 TeX 即可完整使用 **PDF.js 分屏预览、SyncTeX 高亮与点选批注、Plan A/B PR 审阅和全部 0-Token 审计**（使用 `paperops compile --check-only` 检查页数与 Overfull 警告）。
+2. **超轻量本地编译器（`paperops tex doctor` 与 `paperops tex install`）**：
+   - **`Tectonic`（约 30 MB 单文件 Rust 二进制，编译时自动按需下载缺失的 `.sty` 宏包）**：
+     ```bash
+     paperops tex install --engine tectonic   # 可加 --dry-run 先预览官方安装命令
+     ```
+   - **`TinyTeX`（约 150 MB 极简 TeX Live，100% 兼容 OSDI / ACM / IEEE / NeurIPS 等会议 `.cls` 模板）**：
+     ```bash
+     paperops tex install --engine tinytex    # 可加 --dry-run 先预览官方安装命令
+     ```
+   - **自动发现与可选 Docker**：PaperOps 会自动探测项目 `Makefile`、`latexmk`、`tectonic`、`~/.tinytex`（无需手动配置 `PATH`，在 macOS `launchd` 后台同样生效）、`pdflatex` 与 `xelatex`，随时运行 `paperops tex doctor` 查看本机状态；也支持显式启用容器编译：`paperops compile --engine docker`。
+
+---
+
 ## 核心界面一览
 
 <table>
@@ -181,7 +201,9 @@ paperops init [--data-dir PATH]
 paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
   [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
 paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]
-paperops compile [--repo ID_OR_NAME] [--check-only] [--json]
+paperops compile [--repo ID_OR_NAME] [--engine auto|makefile|latexmk|tectonic|pdflatex|xelatex|docker] [--check-only] [--json]
+paperops tex doctor [--json]
+paperops tex install --engine tectonic|tinytex [--dry-run] [--json]
 paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
 paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
 

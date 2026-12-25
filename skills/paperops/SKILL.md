@@ -88,8 +88,14 @@ paperops audit --repo "<paper-name>" --json
 # Optional online DBLP check to detect arXiv entries with formal venue versions
 paperops audit --repo "<paper-name>" --dblp --json
 
-# Inspect existing PDF/.log without invoking TeX (or omit --check-only to compile)
+# Inspect existing PDF/.log without invoking TeX (zero local TeX required),
+# or compile automatically via Makefile -> latexmk -> tectonic -> TinyTeX/pdflatex -> xelatex
 paperops compile --repo "<paper-name>" --check-only --json
+paperops compile --repo "<paper-name>" --engine auto --json   # opt-in container: --engine docker
+
+# Diagnose or install ultra-lightweight local TeX engines (~30 MB Tectonic or ~150 MB TinyTeX)
+paperops tex doctor --json
+paperops tex install --engine tectonic --dry-run   # or --engine tinytex
 ```
 
 Inspect open findings:

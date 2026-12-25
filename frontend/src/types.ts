@@ -144,6 +144,15 @@ export interface CreateRulePayload {
   source_note?: string
 }
 
+export interface TexStatus {
+  available: boolean
+  preferred_engine: string
+  tinytex_detected: boolean
+  docker_available: boolean
+  engines: Record<string, string | null>
+  install_hints?: string[]
+}
+
 export interface CompileReport {
   repo_id?: string
   ok: boolean
@@ -155,6 +164,10 @@ export interface CompileReport {
   warnings_count: number
   log_tail: string
   compiled_at: string
+  missing_compiler?: boolean
+  error_code?: string | null
+  engine_used?: string | null
+  tex_status?: TexStatus | null
 }
 
 export interface OverviewStats {

@@ -1226,6 +1226,111 @@ def test_mcp_stdio_server_demo_and_connect(
     assert not any(item["comment"]["id"] == pending_c["id"] for item in inbox_after_list)
 
 
+def test_tex_discovery_status_missing_compiler_and_cli(
+    client: TestClient, paper_git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import os
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+    from paperops import latex_compiler
+
+    def _make_exe(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    # 1a. Mocked ~/.tinytex discovery + home path contraction to '~'
+    fake_home = tmp_path / "fake_home_user"
+    tiny_bin = fake_home / ".tinytex" / "TinyTeX" / "bin" / "universal-darwin"
+    _make_exe(tiny_bin / "latexmk")
+    _make_exe(tiny_bin / "pdflatex")
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(latex_compiler, "_SYSTEM_TEX_DIRS", [])
+
+    env_tiny = latex_compiler.discover_tex_environment()
+    assert env_tiny["available"] is True
+    assert env_tiny["tinytex_detected"] is True
+    assert env_tiny["preferred_engine"] == "latexmk"
+    assert env_tiny["engines"]["latexmk"].startswith("~/.tinytex/")
+    assert str(fake_home) not in json.dumps(env_tiny)
+
+    # 1b. Mocked tectonic-only discovery
+    tec_home = tmp_path / "tectonic_home"
+    tec_bin = tmp_path / "tectonic_bin"
+    _make_exe(tec_bin / "tectonic")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tec_home))
+    monkeypatch.setenv("PATH", str(tec_bin))
+
+    env_tec = latex_compiler.discover_tex_environment()
+    assert env_tec["available"] is True
+    assert env_tec["tinytex_detected"] is False
+    assert env_tec["preferred_engine"] == "tectonic"
+
+    # 1c. Completely empty environment -> available=False, preferred_engine="none"
+    empty_home = tmp_path / "empty_home"
+    empty_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: empty_home))
+    monkeypatch.setenv("PATH", "")
+
+    env_empty = latex_compiler.discover_tex_environment(extra_search_dirs=[])
+    assert env_empty["available"] is False
+    assert env_empty["preferred_engine"] == "none"
+
+    # 2. GET /api/tex/status contracts home paths & never leaks raw username
+    status_resp = client.get("/api/tex/status")
+    assert status_resp.status_code == 200, status_resp.text
+    assert str(empty_home) not in status_resp.text
+    assert status_resp.json()["available"] is False
+    assert status_resp.json()["preferred_engine"] == "none"
+
+    # 3. POST /api/repos/{id}/compile when no compiler exists -> missing_compiler=True, NO_TEX_COMPILER, preserves existing PDF
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+    comp_resp = client.post(f"/api/repos/{repo_id}/compile")
+    assert comp_resp.status_code == 200, comp_resp.text
+    report = comp_resp.json()
+    assert report["ok"] is False
+    assert report["missing_compiler"] is True
+    assert report["error_code"] == "NO_TEX_COMPILER"
+    assert report["pages"] == 12
+    assert report["pdf_path"] and report["pdf_path"].endswith("main.pdf")
+    assert report["overfull_count"] == 1
+
+    # 4. CLI `paperops tex doctor --json` and `paperops tex install --engine ... --dry-run --json`
+    runner = CliRunner()
+    doc_res = runner.invoke(cli_main, ["tex", "doctor", "--json"])
+    assert doc_res.exit_code == 0, doc_res.output
+    doc_data = json.loads(doc_res.output)
+    assert doc_data["available"] is False
+    assert doc_data["preferred_engine"] == "none"
+
+    tec_dry = runner.invoke(
+        cli_main, ["tex", "install", "--engine", "tectonic", "--dry-run", "--json"]
+    )
+    assert tec_dry.exit_code == 0, tec_dry.output
+    tec_payload = json.loads(tec_dry.output)
+    assert tec_payload["engine"] == "tectonic"
+    assert tec_payload["dry_run"] is True
+    assert (
+        "tectonic" in tec_payload["command"].lower()
+        or "fullyjustified.net" in tec_payload["command"].lower()
+    )
+
+    tiny_dry = runner.invoke(
+        cli_main, ["tex", "install", "--engine", "tinytex", "--dry-run", "--json"]
+    )
+    assert tiny_dry.exit_code == 0, tiny_dry.output
+    tiny_payload = json.loads(tiny_dry.output)
+    assert tiny_payload["engine"] == "tinytex"
+    assert tiny_payload["dry_run"] is True
+    assert "tinytex" in tiny_payload["command"].lower()
+
+
+
 
 
 

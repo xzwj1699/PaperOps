@@ -16,7 +16,11 @@ from rich.table import Table
 import uvicorn
 
 from . import __version__
-from .latex_compiler import compile_repo
+from .latex_compiler import (
+    compile_repo,
+    discover_tex_environment,
+    get_tex_install_command,
+)
 from .models import Issue, PROption, PRProposal, PaperRepo, ReviewComment
 from .patcher import (
     GuardBlockedError,
@@ -187,13 +191,20 @@ def audit(repo_ref: str | None, dblp: bool, as_json: bool) -> None:
 
 @main.command("compile")
 @click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option(
+    "--engine",
+    type=click.Choice(["auto", "makefile", "latexmk", "tectonic", "pdflatex", "xelatex", "docker"]),
+    default="auto",
+    show_default=True,
+    help="Compilation engine (auto discovers Makefile/latexmk/tectonic/TinyTeX/pdflatex; docker is opt-in).",
+)
 @click.option("--check-only", is_flag=True, help="Inspect existing PDF/.log artifacts without invoking TeX.")
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
-def compile_cmd(repo_ref: str | None, check_only: bool, as_json: bool) -> None:
+def compile_cmd(repo_ref: str | None, engine: str, check_only: bool, as_json: bool) -> None:
     """Compile paper (or inspect existing PDF/.log) and record page/overfull metrics."""
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_ref)
-    report = compile_repo(repo, check_only=check_only)
+    report = compile_repo(repo, check_only=check_only, engine=engine)
     store.save_compile_report(report)
 
     if as_json:
@@ -204,8 +215,101 @@ def compile_cmd(repo_ref: str | None, check_only: bool, as_json: bool) -> None:
         f"Compile {repo.name}: {status} (engine={report.engine}, pages={report.pages}, "
         f"overfull={report.overfull_count}, warnings={report.warnings_count})"
     )
+    if report.missing_compiler:
+        console.print(
+            "[yellow]No local LaTeX compiler detected.[/yellow] Run "
+            "[bold]paperops tex install --engine tectonic[/bold] (~30 MB) or "
+            "[bold]paperops tex install --engine tinytex[/bold] (~150 MB)."
+        )
     if report.pdf_path:
         console.print(f"  PDF: {report.pdf_path}")
+
+
+# --- TeX Toolchain subcommands ---
+
+
+@main.group("tex")
+def tex_group() -> None:
+    """Inspect and install lightweight local LaTeX toolchains (Tectonic / TinyTeX)."""
+
+
+@tex_group.command("doctor")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def tex_doctor(as_json: bool) -> None:
+    """Inspect local LaTeX engines (latexmk, tectonic, TinyTeX, pdflatex, xelatex, bibtex, docker)."""
+    env_info = discover_tex_environment()
+    if as_json:
+        _emit_json(env_info)
+        return
+
+    table = Table(title="PaperOps LaTeX Toolchain Doctor")
+    table.add_column("Engine", style="cyan")
+    table.add_column("Status")
+    table.add_column("Path")
+    for eng, path_val in env_info["engines"].items():
+        status = "[green]available[/green]" if path_val else "[dim]missing[/dim]"
+        table.add_row(eng, status, path_val or "-")
+    console.print(table)
+    console.print(
+        f"Preferred engine: [bold]{env_info['preferred_engine']}[/bold] | "
+        f"TinyTeX detected: [bold]{env_info['tinytex_detected']}[/bold] | "
+        f"Docker opt-in: [bold]{env_info['docker_available']}[/bold]"
+    )
+    if not env_info["available"]:
+        console.print("\n[yellow]Recommended lightweight installers:[/yellow]")
+        for hint in env_info["install_hints"]:
+            console.print(f"  - {hint['engine']} ({hint['size']}): {hint['command']}")
+
+
+@tex_group.command("install")
+@click.option(
+    "--engine",
+    required=True,
+    type=click.Choice(["tectonic", "tinytex"]),
+    help="Lightweight TeX engine to install (tectonic ~30 MB or tinytex ~150 MB).",
+)
+@click.option("--dry-run", is_flag=True, help="Print the official installer command without executing.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def tex_install(engine: str, dry_run: bool, as_json: bool) -> None:
+    """Install Tectonic (~30 MB) or TinyTeX (~150 MB) via official installers."""
+    import subprocess
+
+    cmd = get_tex_install_command(engine)
+    if dry_run:
+        payload = {
+            "engine": engine,
+            "command": cmd,
+            "dry_run": True,
+            "executed": False,
+        }
+        if as_json:
+            _emit_json(payload)
+            return
+        console.print(f"[cyan]Dry-run ({engine}):[/cyan] {cmd}")
+        return
+
+    console.print(f"[bold]Installing {engine}...[/bold]\n  $ {cmd}")
+    proc = subprocess.run(["sh", "-c", cmd], check=False)
+    status = discover_tex_environment()
+    payload = {
+        "engine": engine,
+        "command": cmd,
+        "dry_run": False,
+        "executed": True,
+        "returncode": proc.returncode,
+        "tex_status": status,
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    if proc.returncode == 0 and status["available"]:
+        console.print(
+            f"[green]Installed {engine} successfully![/green] Preferred engine: [bold]{status['preferred_engine']}[/bold]"
+        )
+    else:
+        raise click.ClickException(
+            f"Installer exited with code {proc.returncode}. Run 'paperops tex doctor' to inspect."
+        )
 
 
 # --- Issue subcommands ---

@@ -237,6 +237,19 @@ class PaperOpsStore:
                     ON comments(repo_id, status);
                 """
             )
+            # Idempotent migration for compile_reports extra columns
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(compile_reports)").fetchall()
+            }
+            if "engine_used" not in cols:
+                conn.execute("ALTER TABLE compile_reports ADD COLUMN engine_used TEXT")
+            if "missing_compiler" not in cols:
+                conn.execute(
+                    "ALTER TABLE compile_reports ADD COLUMN missing_compiler INTEGER NOT NULL DEFAULT 0"
+                )
+            if "error_code" not in cols:
+                conn.execute("ALTER TABLE compile_reports ADD COLUMN error_code TEXT")
 
     # --- Repos ---
 
@@ -789,21 +802,25 @@ class PaperOpsStore:
             conn.execute(
                 """
                 INSERT INTO compile_reports (
-                    repo_id, ok, engine, pdf_path, pages, overfull_count,
-                    overfull_lines_json, warnings_count, log_tail, compiled_at
+                    repo_id, ok, engine, engine_used, pdf_path, pages, overfull_count,
+                    overfull_lines_json, warnings_count, log_tail,
+                    missing_compiler, error_code, compiled_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     report.repo_id,
                     1 if report.ok else 0,
                     report.engine,
+                    report.engine_used,
                     report.pdf_path,
                     report.pages,
                     report.overfull_count,
                     json.dumps(report.overfull_lines),
                     report.warnings_count,
                     report.log_tail,
+                    1 if report.missing_compiler else 0,
+                    report.error_code,
                     report.compiled_at,
                 ),
             )
@@ -826,12 +843,15 @@ class PaperOpsStore:
                 repo_id=row["repo_id"],
                 ok=bool(row["ok"]),
                 engine=row["engine"],
+                engine_used=row["engine_used"],
                 pdf_path=row["pdf_path"],
                 pages=row["pages"],
                 overfull_count=row["overfull_count"],
                 overfull_lines=json.loads(row["overfull_lines_json"] or "[]"),
                 warnings_count=row["warnings_count"],
                 log_tail=row["log_tail"],
+                missing_compiler=bool(row["missing_compiler"]),
+                error_code=row["error_code"],
                 compiled_at=row["compiled_at"],
             )
 

@@ -59,6 +59,26 @@ paperops serve --host 127.0.0.1 --port 8789
 
 ---
 
+## No Local LaTeX Installed? (Zero-TeX & 30 MB Setup)
+
+You do **not** need a multi-gigabyte MacTeX or full TeX Live installation to use PaperOps:
+
+1. **Zero-Install / External PDF Mode**:
+   - `paperops demo` ships a pre-compiled 2-page PDF + `.synctex.gz` out of the box.
+   - For your own papers, dropping or syncing any externally compiled `.pdf` (and optional `.synctex.gz`, e.g., from **Overleaf Git Sync** or a remote build server) unlocks full **PDF.js Split-Pane Preview, SyncTeX line highlighting, Click-to-Annotate, Plan A/B PR diffs, and all 0-token audits** with zero local TeX installed (`paperops compile --check-only`).
+2. **Ultra-Lightweight Local Engines (`paperops tex doctor` & `paperops tex install`)**:
+   - **`Tectonic` (~30 MB Rust binary, auto-downloads missing `.sty` packages on demand)**:
+     ```bash
+     paperops tex install --engine tectonic   # add --dry-run to preview the command first
+     ```
+   - **`TinyTeX` (~150 MB minimal TeX Live, 100% compatible with OSDI/ACM/IEEE/NeurIPS `.cls` templates)**:
+     ```bash
+     paperops tex install --engine tinytex    # add --dry-run to preview the command first
+     ```
+   - **Zero-Config Discovery & Opt-In Docker**: PaperOps automatically discovers project `Makefile`, `latexmk`, `tectonic`, `~/.tinytex` (even without manual `PATH` configuration or inside `launchd`), `pdflatex`, and `xelatex` — check what is detected anytime with `paperops tex doctor`. Container-only compilation is also available via explicit opt-in: `paperops compile --engine docker`.
+
+---
+
 ## Visual Tour
 
 <table>
@@ -181,7 +201,9 @@ paperops init [--data-dir PATH]
 paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
   [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
 paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]
-paperops compile [--repo ID_OR_NAME] [--check-only] [--json]
+paperops compile [--repo ID_OR_NAME] [--engine auto|makefile|latexmk|tectonic|pdflatex|xelatex|docker] [--check-only] [--json]
+paperops tex doctor [--json]
+paperops tex install --engine tectonic|tinytex [--dry-run] [--json]
 paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
 paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
 

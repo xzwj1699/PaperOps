@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 import uuid
 
 from pydantic import BaseModel, Field
@@ -122,13 +122,27 @@ class CompileReport(BaseModel):
     repo_id: str
     ok: bool
     engine: str = "none"
+    engine_used: str | None = None
     pdf_path: str | None = None
     pages: int | None = None
     overfull_count: int = 0
     overfull_lines: list[str] = Field(default_factory=list)
     warnings_count: int = 0
     log_tail: str = ""
+    missing_compiler: bool = False
+    error_code: str | None = None
+    tex_status: dict[str, Any] | None = None
     compiled_at: str = Field(default_factory=utc_now_iso)
+
+
+CompileEngineChoice = Literal[
+    "auto", "makefile", "latexmk", "tectonic", "pdflatex", "xelatex", "docker"
+]
+
+
+class CompileRequest(BaseModel):
+    engine: CompileEngineChoice = "auto"
+    check_only: bool | None = None
 
 
 # --- API Request / Response Schemas ---
