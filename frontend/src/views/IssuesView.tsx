@@ -99,7 +99,7 @@ export function IssuesView({
   onToast,
   onJumpToPdf,
 }: IssuesViewProps) {
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
 
   const [viewMode, setViewMode] = useState<'focused' | 'flat'>('focused')
   const [sourceFilter, setSourceFilter] = useState<'all' | IssueSource>('all')
@@ -111,8 +111,6 @@ export function IssuesView({
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [busyId, setBusyId] = useState<string | null>(null)
   const [mutingRuleId, setMutingRuleId] = useState<string | null>(null)
-  const [requestingPrId, setRequestingPrId] = useState<string | null>(null)
-  const [commentRefreshKeys, setCommentRefreshKeys] = useState<Record<string, number>>({})
 
   const prsByIssueId = useMemo(() => {
     const map = new Map<string, PRProposal[]>()
@@ -364,49 +362,6 @@ export function IssuesView({
     }
   }
 
-  const handleOneClickRequestPr = async (issue: Issue) => {
-    setRequestingPrId(issue.id)
-    try {
-      await api.createComment(repoId, {
-        target_type: 'issue',
-        target_id: issue.id,
-        kind: 'request_pr',
-        author: 'user',
-        trigger_agent: true,
-        body:
-          lang === 'en'
-            ? 'Please draft minimal-diff Plan A / Plan B PR proposals for this issue following my style rules.'
-            : '请结合上下文与我的风格规则，为这条 Issue 生成 Plan A / Plan B 最小改动 PR 提案。',
-      })
-      setExpandedIds((prev) => {
-        const next = new Set(prev)
-        next.add(issue.id)
-        return next
-      })
-      setCommentRefreshKeys((prev) => ({
-        ...prev,
-        [issue.id]: (prev[issue.id] ?? 0) + 1,
-      }))
-      void loadIssueContext(issue, false)
-      onCommentsMutated()
-      onToast(
-        'success',
-        lang === 'en' ? 'Requested PR from live Gemini session' : '已实时唤醒当前 Gemini 对话提 PR',
-        lang === 'en'
-          ? 'Drafting Plan A / Plan B minimal-diff proposals…'
-          : '正在阅读上下文并生成 Plan A / Plan B 最小改动 PR…',
-      )
-    } catch (err) {
-      onToast(
-        'error',
-        lang === 'en' ? 'Failed to request PR' : '一键提 PR 失败',
-        err instanceof Error ? err.message : undefined,
-      )
-    } finally {
-      setRequestingPrId(null)
-    }
-  }
-
   const SOURCES: Array<{ id: 'all' | IssueSource; label: string }> = [
     { id: 'all', label: t('issues.allSources') },
     { id: 'advisor', label: t('source.advisor') },
@@ -441,12 +396,9 @@ export function IssuesView({
     const ctx = contextMap[issue.id]
     const commentMeta = commentsByTarget[issue.id]
     const linkedPrs = prsByIssueId.get(issue.id) ?? []
-    const primaryPr = linkedPrs[0] ?? null
+    const hasOpenPr = linkedPrs.some((pr) => pr.status === 'open')
     const linkedChanges = changesByIssueId.get(issue.id) ?? []
     const appliedChangeCount = linkedChanges.filter((c) => c.status === 'applied').length
-    const isActionableStatus = issue.status === 'open' || issue.status === 'pr_ready'
-    const watcherLive = Boolean(agentStatus?.watcher_connected)
-    const isDraftingPr = requestingPrId === issue.id || (commentMeta?.pending ?? 0) > 0
 
     return (
       <div
@@ -477,6 +429,15 @@ export function IssuesView({
               <SourceBadge source={issue.source} />
               <span className="text-xs font-semibold text-[#e6edf3]">{issue.title}</span>
               <IssueStatusBadge status={issue.status} />
+              {hasOpenPr && (
+                <span
+                  data-issue-open-pr-badge="true"
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200"
+                >
+                  <GitPullRequest className="h-2.5 w-2.5 text-indigo-300" />
+                  {t('issues.prPending')}
+                </span>
+              )}
               {appliedChangeCount > 0 && (
                 <span
                   data-issue-applied-badge="true"
@@ -528,69 +489,6 @@ export function IssuesView({
               <FileSearch className="h-3 w-3 text-purple-300" />
               {t('overview.locatePdf')}
             </button>
-
-            {/* Smart PR Action Button: NEVER show Request PR / PR Prompt on resolved or dismissed issues! */}
-            {primaryPr && (primaryPr.status === 'open' || isActionableStatus) ? (
-              <button
-                type="button"
-                onClick={() => onOpenPR(primaryPr.id)}
-                title={
-                  lang === 'en'
-                    ? `Jump to PR #${primaryPr.id} in Changes`
-                    : `跳转到改动总览查看 PR #${primaryPr.id}`
-                }
-                className="inline-flex items-center gap-1 rounded border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
-              >
-                <GitPullRequest className="h-3 w-3 text-indigo-300" />
-                {t('issues.viewPr')}
-              </button>
-            ) : isActionableStatus ? (
-              watcherLive ? (
-                isDraftingPr ? (
-                  <button
-                    type="button"
-                    disabled
-                    title={
-                      lang === 'en'
-                        ? 'Active Gemini session is drafting a response / PR'
-                        : '当前 Gemini 对话正在生成回复或 PR 提案'
-                    }
-                    className="inline-flex cursor-wait items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-medium text-cyan-200"
-                  >
-                    <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />
-                    {t('issues.draftingPr')}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleOneClickRequestPr(issue)}
-                    title={
-                      lang === 'en'
-                        ? 'Instantly wake active Gemini session to draft Plan A / Plan B PR proposals'
-                        : '立即唤醒当前实时监听的 Gemini 对话，为这条 Issue 生成 Plan A / Plan B 最小改动 PR'
-                    }
-                    className="inline-flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
-                  >
-                    <Sparkles className="h-3 w-3 text-emerald-300" />
-                    {t('issues.oneClickPr')}
-                  </button>
-                )
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onGeneratePRPrompt([issue.id])}
-                  title={
-                    lang === 'en'
-                      ? 'Copy a minimal-diff PR prompt for your AI Agent'
-                      : '复制最小改动 PR 指令到 AI Agent 会话'
-                  }
-                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
-                >
-                  <Sparkles className="h-3 w-3 text-sky-400" />
-                  {t('issues.prPrompt')}
-                </button>
-              )
-            ) : null}
 
             {issue.status !== 'resolved' ? (
               <button
@@ -686,7 +584,6 @@ export function IssuesView({
             ))}
 
             <CommentThread
-              key={`${issue.id}-${commentRefreshKeys[issue.id] ?? 0}`}
               repoId={repoId}
               targetType="issue"
               targetId={issue.id}

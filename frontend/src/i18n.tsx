@@ -107,6 +107,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'issues.oneClickPr': '一键提 PR',
     'issues.draftingPr': '生成中…',
     'issues.pendingReply': '待回复',
+    'issues.prPending': '待批 PR',
 
     // PR Workbench
     'pr.queueTitle': 'PR Diff 提案队列',
@@ -186,6 +187,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'comment.prReply': '追问 @Agent',
     'comment.issuePr': '评论并要求提 PR',
     'comment.prChanges': '要求按评论重改 PR',
+    'comment.defaultPrPrompt': '请结合上下文与风格规则生成 Plan A / Plan B 最小改动 PR 提案。',
+    'comment.defaultPrChangesPrompt':
+      '请结合上下文与风格规则重新调整并生成 Plan A / Plan B 最小改动 PR 提案。',
 
     // Bib & Anon
     'bib.title': 'BibTeX 参考文献 & 双盲匿名体检中心',
@@ -362,6 +366,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'issues.oneClickPr': 'Request PR',
     'issues.draftingPr': 'Drafting…',
     'issues.pendingReply': 'Pending',
+    'issues.prPending': 'PR Pending',
 
     // PR Workbench
     'pr.queueTitle': 'PR Proposals',
@@ -439,6 +444,10 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'comment.prReply': 'Ask @Agent',
     'comment.issuePr': 'Comment & Request PR',
     'comment.prChanges': 'Request PR Changes',
+    'comment.defaultPrPrompt':
+      'Please generate minimal-diff Plan A / Plan B PR proposals based on the context and style rules.',
+    'comment.defaultPrChangesPrompt':
+      'Please revise and regenerate minimal-diff Plan A / Plan B PR proposals based on the context and style rules.',
 
     // Bib & Anon
     'bib.title': 'BibTeX & Double-Blind Anonymity Inspector',

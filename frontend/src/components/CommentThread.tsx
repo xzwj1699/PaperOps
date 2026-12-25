@@ -180,13 +180,20 @@ export function CommentThread({
     actionKey: string,
   ) => {
     const trimmed = body.trim()
-    if (!trimmed) return
+    const effectiveBody =
+      trimmed ||
+      (kind === 'request_pr'
+        ? t('comment.defaultPrPrompt')
+        : kind === 'request_changes'
+          ? t('comment.defaultPrChangesPrompt')
+          : '')
+    if (!effectiveBody) return
     setSubmittingAction(actionKey)
     try {
       const res = await api.createComment(repoId, {
         target_type: targetType,
         target_id: targetId,
-        body: trimmed,
+        body: effectiveBody,
         kind,
         author: 'user',
         trigger_agent: triggerAgent,
@@ -485,10 +492,10 @@ export function CommentThread({
                 {targetType === 'issue' ? t('comment.issueReply') : t('comment.prReply')}
               </button>
 
-              {/* Request PR / Request Changes */}
+              {/* Request PR / Request Changes (clickable even with empty textarea) */}
               <button
                 type="button"
-                disabled={!body.trim() || submittingAction !== null}
+                disabled={submittingAction !== null}
                 onClick={() =>
                   void submitComment(
                     targetType === 'issue' ? 'request_pr' : 'request_changes',
