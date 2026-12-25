@@ -151,6 +151,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "plan_b_summary": {"type": "string", "default": ""},
                 "plan_b_text": {"type": "string"},
                 "persona": {"type": "string", "default": "agent"},
+                "supersedes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional old open PR ID(s) in the same repo to auto-close as superseded by this replacement PR.",
+                },
             },
             "required": ["repo", "file", "line_start", "plan_a_title", "plan_a_text"],
         },
@@ -523,7 +528,22 @@ def dispatch_tool_call(
                 guard_blocked=blocked,
             )
         )
-        return {"pr": created.model_dump(mode="json")}
+        raw_supersedes = args.get("supersedes")
+        supersede_list: list[str] = []
+        if isinstance(raw_supersedes, list):
+            supersede_list = [str(x) for x in raw_supersedes]
+        elif isinstance(raw_supersedes, str) and raw_supersedes.strip():
+            supersede_list = [raw_supersedes]
+        superseded = (
+            store.supersede_prs(repo.id, created.id, supersede_list)
+            if supersede_list
+            else []
+        )
+        refreshed = store.get_pr(created.id) or created
+        return {
+            "pr": refreshed.model_dump(mode="json"),
+            "superseded_pr_ids": superseded,
+        }
 
     if name == "paperops_check_blame_lock":
         repo = _resolve_repo_or_raise(store, str(args["repo"]))

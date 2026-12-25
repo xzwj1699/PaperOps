@@ -139,7 +139,18 @@ export interface PRProposal {
   status: PRStatus
   reject_reason?: string | null
   backup_snapshot?: string | null
+  overlapping_pr_ids?: string[]
   created_at: string
+}
+
+export interface BatchApplyPRsResponse {
+  applied: string[]
+  skipped: Array<{ pr_id: string; reason: string }>
+  errors: Array<{ pr_id: string; detail: string }>
+}
+
+export interface BatchDismissPRsResponse {
+  dismissed: string[]
 }
 
 export interface SectionState {

@@ -49,11 +49,18 @@ LaTeX manuscripts without silently overwriting human-polished prose.
      override the protection lock.
    - When `guard_blocked` is `true`, narrow Plan A into a minimal surgical edit
      that preserves the advisor's wording and sentence structure.
-4. **Always provide Plan A and Plan B for prose/structural PRs**:
+4. **Always provide Plan A and Plan B for prose/structural PRs — and auto-supersede obsolete overlapping PRs**:
    - **Plan A (保守最小改动)**: Smallest surgical fix that resolves the issue
      while keeping surrounding voice intact.
    - **Plan B (紧凑改写方案)**: Tighter or restructured option when a broader
      edit may clarify the argument.
+   - **Supersede old overlapping PRs (`--supersedes`)**: Whenever you draft a
+     replacement, revised, or consolidated PR whose line range overlaps one or
+     more older `open` PRs in the same file, you **MUST** pass
+     `--supersedes <old_pr_id>` (repeatable or comma-separated; MCP:
+     `paperops_create_pr(..., supersedes=["<old_pr_id>"])`) so obsolete
+     proposals are automatically closed and never clutter or block batch apply
+     in the user's queue!
 5. **Keep `--original` verbatim**: `original_text` must be an exact substring
    of the target file so PaperOps conflict checks pass. For multi-line LaTeX
    blocks or snippets containing quotes/backslashes, write temporary files and
@@ -197,8 +204,13 @@ paperops pr create \
   --plan-b-summary "收紧句式并在句首直接给出配置与实测倍率。" \
   --plan-b-file /tmp/plan_b.tex \
   --selected A \
+  --supersedes "<OLD_PR_ID>" \
   --json
 ```
+
+> **Note**: Omit `--supersedes` for brand-new PRs, and **always** pass
+> `--supersedes <old_pr_id>` (repeatable or comma-separated) whenever replacing
+> or consolidating an older open PR covering overlapping lines.
 
 Check the returned JSON fields:
 - `guard_blocked`: If `true`, inspect `protected_lines_hit` and

@@ -2533,6 +2533,246 @@ Check whether the threat model clearly states adversary capabilities, trust boun
     )
 
 
+def test_pr_queue_overlap_batch_apply_dismiss_and_supersedes(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import os
+    import sys
+
+    data_dir = tmp_path / "pr_batch_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    # Create a clean multi-line section file for bottom-to-top batch apply & overlap tests
+    sec_path = paper_git_repo / "4-batch.tex"
+    sec_lines = [
+        "\\section{Batch Test}",
+        "Line two intro claim.",
+        "Line three stays untouched.",
+        "Line four stays untouched.",
+        "Line five middle detail.",
+        "Line six stays untouched.",
+        "Line seven bottom claim.",
+        "Line eight tail.",
+    ]
+    sec_path.write_text("\n".join(sec_lines) + "\n", encoding="utf-8")
+    subprocess.run(["git", "add", "4-batch.tex"], cwd=paper_git_repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "Add batch test section"],
+        cwd=paper_git_repo,
+        check=True,
+        capture_output=True,
+    )
+
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+
+    # 1. Create two non-overlapping PRs (top L2 and bottom L7) + one overlapping PR (L2-L3)
+    pr_top = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "4-batch.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Plan A (Tighten top line)",
+                    "original_text": "Line two intro claim.",
+                    "proposed_text": "Line two sharpened intro claim.",
+                }
+            ],
+        },
+    ).json()
+
+    pr_bottom = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "4-batch.tex",
+            "line_start": 7,
+            "line_end": 7,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Plan A (Expand bottom line to 3 lines)",
+                    "original_text": "Line seven bottom claim.",
+                    "proposed_text": "Line seven expanded part one.\nLine seven expanded part two.\nLine seven expanded part three.",
+                }
+            ],
+        },
+    ).json()
+
+    pr_overlap = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "4-batch.tex",
+            "line_start": 2,
+            "line_end": 3,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Plan A (Overlaps top PR)",
+                    "original_text": "Line two intro claim.\nLine three stays untouched.",
+                    "proposed_text": "Line two alt.\nLine three alt.",
+                }
+            ],
+        },
+    ).json()
+
+    # Verify overlapping_pr_ids detection on GET /api/repos/{id}/prs
+    listed = {p["id"]: p for p in tc.get(f"/api/repos/{repo_id}/prs").json()}
+    assert pr_overlap["id"] in listed[pr_top["id"]]["overlapping_pr_ids"]
+    assert pr_top["id"] in listed[pr_overlap["id"]]["overlapping_pr_ids"]
+    assert listed[pr_bottom["id"]]["overlapping_pr_ids"] == []
+
+    # 2. POST /prs/batch-apply rejects overlapping PR pair with HTTP 409 Conflict
+    conflict_resp = tc.post(
+        f"/api/repos/{repo_id}/prs/batch-apply",
+        json={"pr_ids": [pr_top["id"], pr_overlap["id"]], "option": "plan_a"},
+    )
+    assert conflict_resp.status_code == 409, conflict_resp.text
+
+    # 3. POST /prs/batch-apply applies 2 non-overlapping PRs safely bottom-to-top
+    #    Pass top first in input list to prove backend sorts descending (bottom-to-top)!
+    batch_ok = tc.post(
+        f"/api/repos/{repo_id}/prs/batch-apply",
+        json={"pr_ids": [pr_top["id"], pr_bottom["id"]], "option": "plan_a", "force": True},
+    )
+    assert batch_ok.status_code == 200, batch_ok.text
+    bdata = batch_ok.json()
+    assert set(bdata["applied"]) == {pr_top["id"], pr_bottom["id"]}
+    assert bdata["errors"] == []
+
+    updated_text = sec_path.read_text(encoding="utf-8")
+    assert "Line two sharpened intro claim." in updated_text
+    assert "Line seven expanded part one.\nLine seven expanded part two.\nLine seven expanded part three." in updated_text
+    assert "Line three stays untouched." in updated_text
+
+    # 4. POST /prs/batch-dismiss bulk-dismisses open PRs without rule distillation
+    dismiss_resp = tc.post(
+        f"/api/repos/{repo_id}/prs/batch-dismiss",
+        json={"pr_ids": [pr_overlap["id"]], "reason": "No longer needed"},
+    )
+    assert dismiss_resp.status_code == 200, dismiss_resp.text
+    assert dismiss_resp.json()["dismissed"] == [pr_overlap["id"]]
+    after_dismiss = {p["id"]: p for p in tc.get(f"/api/repos/{repo_id}/prs").json()}
+    assert after_dismiss[pr_overlap["id"]]["status"] == "rejected"
+
+    # 5. Auto-supersede via REST API, CLI --supersedes, and MCP paperops_create_pr
+    old_api_pr = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "4-batch.tex",
+            "line_start": 5,
+            "line_end": 5,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Old draft v1",
+                    "original_text": "Line five middle detail.",
+                    "proposed_text": "Line five v1.",
+                }
+            ],
+        },
+    ).json()
+
+    new_api_pr = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "4-batch.tex",
+            "line_start": 5,
+            "line_end": 5,
+            "supersedes": [old_api_pr["id"]],
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Consolidated draft v2",
+                    "original_text": "Line five middle detail.",
+                    "proposed_text": "Line five v2.",
+                }
+            ],
+        },
+    ).json()
+    prs_after_api = {p["id"]: p for p in tc.get(f"/api/repos/{repo_id}/prs").json()}
+    assert prs_after_api[old_api_pr["id"]]["status"] == "rejected"
+    assert new_api_pr["id"] in (prs_after_api[old_api_pr["id"]].get("reject_reason") or "")
+    assert prs_after_api[new_api_pr["id"]]["status"] == "open"
+
+    # CLI: paperops pr create --supersedes <new_api_pr>
+    cli_env = {**os.environ, "PAPEROPS_DATA_DIR": str(data_dir)}
+    cli_res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "paperops.cli",
+            "pr",
+            "create",
+            "--repo",
+            repo_id,
+            "--file",
+            "4-batch.tex",
+            "--line-start",
+            "5",
+            "--line-end",
+            "5",
+            "--original",
+            "Line five middle detail.",
+            "--plan-a",
+            "Line five v3 from CLI.",
+            "--plan-a-title",
+            "CLI v3",
+            "--supersedes",
+            new_api_pr["id"],
+            "--json",
+        ],
+        env=cli_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    cli_pr = json.loads(cli_res.stdout)
+    prs_after_cli = {p["id"]: p for p in tc.get(f"/api/repos/{repo_id}/prs").json()}
+    assert prs_after_cli[new_api_pr["id"]]["status"] == "rejected"
+    assert cli_pr["id"] in (prs_after_cli[new_api_pr["id"]].get("reject_reason") or "")
+    assert prs_after_cli[cli_pr["id"]]["status"] == "open"
+
+    # MCP: paperops_create_pr(..., supersedes=[cli_pr["id"]])
+    from paperops.mcp_server import handle_jsonrpc_message
+
+    mcp_resp = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "paperops_create_pr",
+                "arguments": {
+                    "repo": repo_id,
+                    "file": "4-batch.tex",
+                    "line_start": 5,
+                    "line_end": 5,
+                    "plan_a_title": "MCP v4",
+                    "plan_a_summary": "Supersede CLI PR cleanly via MCP.",
+                    "plan_a_text": "Line five v4 from MCP.",
+                    "supersedes": [cli_pr["id"]],
+                },
+            },
+        },
+        data_dir=data_dir,
+    )
+    assert mcp_resp is not None and "result" in mcp_resp, mcp_resp
+    assert mcp_resp["result"].get("isError") is not True, mcp_resp
+    mcp_out = json.loads(mcp_resp["result"]["content"][0]["text"])
+    assert cli_pr["id"] in mcp_out["superseded_pr_ids"]
+    prs_after_mcp = {p["id"]: p for p in tc.get(f"/api/repos/{repo_id}/prs").json()}
+    assert prs_after_mcp[cli_pr["id"]]["status"] == "rejected"
+    assert mcp_out["pr"]["id"] in (prs_after_mcp[cli_pr["id"]].get("reject_reason") or "")
+    assert prs_after_mcp[mcp_out["pr"]["id"]]["status"] == "open"
+
+
+
 
 
 

@@ -585,6 +585,12 @@ def pr_list(repo_ref: str | None, status: str | None, as_json: bool) -> None:
 @click.option("--plan-b-title", default="Plan B (Alternative)", show_default=True)
 @click.option("--plan-b-summary", default="", help="Summary for Plan B.")
 @click.option("--selected", type=click.Choice(["A", "B"]), default="A", show_default=True)
+@click.option(
+    "--supersedes",
+    "supersedes_raw",
+    multiple=True,
+    help="Old open PR ID(s) to auto-close as superseded (repeatable or comma-separated).",
+)
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def pr_create(
     repo_ref: str | None,
@@ -604,6 +610,7 @@ def pr_create(
     plan_b_title: str,
     plan_b_summary: str,
     selected: str,
+    supersedes_raw: tuple[str, ...],
     as_json: bool,
 ) -> None:
     """Create a minimal-diff PR proposal (supporting Plan A and optional Plan B)."""
@@ -662,11 +669,18 @@ def pr_create(
             guard_blocked=blocked,
         )
     )
+    superseded = (
+        store.supersede_prs(repo.id, created.id, list(supersedes_raw))
+        if supersedes_raw
+        else []
+    )
+    refreshed = store.get_pr(created.id) or created
     if as_json:
-        _emit_json(created)
+        _emit_json(refreshed)
         return
+    sup_note = f", superseded={len(superseded)}" if superseded else ""
     console.print(
-        f"[green]Created PR[/green] {created.id} ({len(created.options)} option(s), guard_blocked={created.guard_blocked})"
+        f"[green]Created PR[/green] {refreshed.id} ({len(refreshed.options)} option(s), guard_blocked={refreshed.guard_blocked}{sup_note})"
     )
 
 

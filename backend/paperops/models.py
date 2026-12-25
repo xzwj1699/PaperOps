@@ -133,6 +133,7 @@ class PRProposal(BaseModel):
     snapshot_path: str | None = None
     comment_count: int = 0
     pending_comment_count: int = 0
+    overlapping_pr_ids: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -260,6 +261,18 @@ class PRCreateRequest(BaseModel):
     author_persona: str = "agent"
     options: list[PROptionInput]
     selected_option: PROptionLabel = "A"
+    supersedes: list[str] = Field(default_factory=list)
+
+
+class PRBatchApplyRequest(BaseModel):
+    pr_ids: list[str] = Field(default_factory=list)
+    option: Literal["plan_a", "plan_b", "A", "B"] = "plan_a"
+    force: bool = False
+
+
+class PRBatchDismissRequest(BaseModel):
+    pr_ids: list[str] = Field(default_factory=list)
+    reason: str = "批量关闭"
 
 
 class PRApplyRequest(BaseModel):

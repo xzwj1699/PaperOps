@@ -28,9 +28,13 @@ claude mcp add paperops -- paperops mcp
    any paragraph, call `paperops_check_blame_lock`. If `guard_blocked` is
    `true` (advisor-authored lines with >35% word-level rewrite), narrow Plan A
    into a surgical minimal diff rather than rewriting the advisor's prose.
-4. **Provide Plan A & Plan B**:
+4. **Provide Plan A & Plan B — and auto-supersede obsolete overlapping PRs**:
    - `plan_a_*`: Conservative minimal-diff fix preserving original voice.
    - `plan_b_*`: Optional tighter or restructured alternative.
+   - `supersedes: list[str]`: Whenever drafting a replacement or consolidated
+     PR that overlaps an older `open` PR in the same file, you **MUST** pass
+     `supersedes=["<old_pr_id>"]` (CLI: `paperops pr create --supersedes <old_pr_id>`)
+     so obsolete proposals are auto-closed and never clutter the PR queue.
 5. **Honor `review_language`**: Check the `review_language` field (`"zh"` or
    `"en"`, default `"zh"`) returned by `paperops_list_repos` /
    `paperops_get_inbox`. Write Issue rationales, PR summaries, change receipts,
@@ -60,7 +64,9 @@ claude mcp add paperops -- paperops mcp
    `paperops_list_issues` (`repo`, `status="open"`).
 5. **Check protection & draft PR**: Call `paperops_check_blame_lock` then
    `paperops_create_pr` (`repo`, `issue_id`, `file`, `line_start`, `line_end`,
-   `plan_a_title`, `plan_a_summary`, `plan_a_text`, optional `plan_b_*`).
+   `plan_a_title`, `plan_a_summary`, `plan_a_text`, optional `plan_b_*`, and
+   `supersedes=[old_pr_id, ...]` whenever replacing/consolidating older open
+   PRs).
 6. **Reply into the Web Workbench**: Call `paperops_reply_comment` (`repo`,
    `target_type`, `target_id`, `body`, `resolve_comment_id`, optional
    `linked_pr_id`, optional `attachments: list[str]` for local matplotlib /

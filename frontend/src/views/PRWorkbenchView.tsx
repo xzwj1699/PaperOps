@@ -7,11 +7,11 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileCode2,
   FileSearch,
   GitMerge,
   GitPullRequest,
   History,
-  Layers,
   Loader2,
   MessageSquare,
   PanelLeftClose,
@@ -66,6 +66,8 @@ interface PRWorkbenchViewProps {
     distillRule: boolean,
   ) => Promise<StyleRule | null | undefined>
   onRevertPR: (prId: string) => Promise<void>
+  onBatchApplyPRs: (prIds: string[], option?: 'plan_a' | 'plan_b') => Promise<void>
+  onBatchDismissPRs: (prIds: string[]) => Promise<void>
   onRevertChange: (changeId: string) => Promise<void>
   onSaveDistilledRule: (payload: CreateRulePayload) => Promise<void>
   onGeneratePRPrompt: () => void
@@ -84,7 +86,29 @@ const PR_FILTERS: Array<{ id: 'all' | PRStatus; labelKey: string }> = [
 
 const STORAGE_PR_LIST_W_KEY = 'paperops_pr_list_w'
 const STORAGE_PR_LIST_COLLAPSED_KEY = 'paperops_pr_list_collapsed'
-const DEFAULT_PR_LIST_W = 256
+const DEFAULT_PR_LIST_W = 272
+
+function cleanPrCardTitle(raw: string): string {
+  const s = (raw || '').trim()
+  if (!s) return ''
+  // Match leading "Plan A (" / "方案 A（" etc. with matching outer closing paren
+  const parenMatch = s.match(/^(?:Plan\s*[A-Z]|方案\s*[A-Z])\s*([（(])([\s\S]+)$/)
+  if (parenMatch) {
+    const openParen = parenMatch[1]
+    const closeParen = openParen === '（' ? '）' : ')'
+    let rest = parenMatch[2].trim()
+    if (rest.endsWith(closeParen)) {
+      rest = rest.slice(0, -1).trim()
+    }
+    return rest || s
+  }
+  // Match leading "Plan A:" / "Plan A：" / "方案A：" / "Plan A —" / "Plan A -"
+  const colonMatch = s.match(/^(?:Plan\s*[A-Z]|方案\s*[A-Z])\s*(?:[:：\-—–]+)\s*([\s\S]+)$/)
+  if (colonMatch) {
+    return colonMatch[1].trim() || s
+  }
+  return s
+}
 
 export function PRWorkbenchView({
   repoId,
@@ -102,6 +126,8 @@ export function PRWorkbenchView({
   onApplyPR,
   onRejectPR,
   onRevertPR,
+  onBatchApplyPRs,
+  onBatchDismissPRs,
   onRevertChange,
   onSaveDistilledRule,
   onGeneratePRPrompt,
@@ -111,6 +137,9 @@ export function PRWorkbenchView({
   const [subTab, setSubTab] = useState<'proposals' | 'history'>('proposals')
   const [statusFilter, setStatusFilter] = useState<'all' | PRStatus>('open')
   const [selectedPrId, setSelectedPrId] = useState<string | null>(null)
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<string>>(new Set())
+  const [batchBusy, setBatchBusy] = useState<'apply' | 'dismiss' | null>(null)
+  const [closingConflictId, setClosingConflictId] = useState<string | null>(null)
   const [activeOptionLabel, setActiveOptionLabel] = useState<string>('A')
   const [forceApply, setForceApply] = useState(false)
   const [actionBusy, setActionBusy] = useState<'apply' | 'reject' | 'revert' | null>(null)
@@ -193,6 +222,145 @@ export function PRWorkbenchView({
     if (statusFilter === 'all') return prs
     return prs.filter((p) => p.status === statusFilter)
   }, [prs, statusFilter])
+
+  // Compute overlap map across open PRs (prefers server overlapping_pr_ids, falls back to range check)
+  const overlapsByPrId = useMemo(() => {
+    const map = new Map<string, string[]>()
+    const openPrs = prs.filter((p) => p.status === 'open')
+    for (const a of openPrs) {
+      if (Array.isArray(a.overlapping_pr_ids) && a.overlapping_pr_ids.length > 0) {
+        map.set(a.id, a.overlapping_pr_ids)
+        continue
+      }
+      const hits: string[] = []
+      for (const b of openPrs) {
+        if (a.id === b.id || a.file !== b.file) continue
+        if (a.line_start <= b.line_end && b.line_start <= a.line_end) {
+          hits.push(b.id)
+        }
+      }
+      map.set(a.id, hits)
+    }
+    return map
+  }, [prs])
+
+  // Group visible PRs by file (alphabetical) & sort inside each file by line_start ascending
+  const groupedFilteredPrs = useMemo(() => {
+    const map = new Map<string, PRProposal[]>()
+    for (const pr of filteredPrs) {
+      const arr = map.get(pr.file) ?? []
+      arr.push(pr)
+      map.set(pr.file, arr)
+    }
+    return Array.from(map.entries())
+      .sort(([fileA], [fileB]) => fileA.localeCompare(fileB))
+      .map(([file, items]) => ({
+        file,
+        items: [...items].sort((a, b) => {
+          if (a.line_start !== b.line_start) return a.line_start - b.line_start
+          if (a.line_end !== b.line_end) return a.line_end - b.line_end
+          return b.created_at.localeCompare(a.created_at)
+        }),
+      }))
+  }, [filteredPrs])
+
+  // Keep batch selection pruned to currently open PRs
+  useEffect(() => {
+    const openSet = new Set(prs.filter((p) => p.status === 'open').map((p) => p.id))
+    setSelectedBatchIds((prev) => {
+      if (prev.size === 0) return prev
+      const next = new Set<string>()
+      let changed = false
+      for (const id of prev) {
+        if (openSet.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [prs])
+
+  // Clear batch selection on repo change
+  useEffect(() => {
+    setSelectedBatchIds(new Set())
+  }, [repoId])
+
+  // Detect whether selectedBatchIds contains any mutually overlapping PRs
+  const selectionHasConflict = useMemo(() => {
+    if (selectedBatchIds.size < 2) return false
+    for (const id of selectedBatchIds) {
+      const conflicts = overlapsByPrId.get(id) ?? []
+      if (conflicts.some((cid) => selectedBatchIds.has(cid))) {
+        return true
+      }
+    }
+    return false
+  }, [selectedBatchIds, overlapsByPrId])
+
+  const toggleBatchSelect = (prId: string) => {
+    setSelectedBatchIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(prId)) next.delete(prId)
+      else next.add(prId)
+      return next
+    })
+  }
+
+  const handleSelectNonConflicting = () => {
+    const openByFile = new Map<string, PRProposal[]>()
+    for (const pr of prs) {
+      if (pr.status !== 'open') continue
+      const arr = openByFile.get(pr.file) ?? []
+      arr.push(pr)
+      openByFile.set(pr.file, arr)
+    }
+    const chosen = new Set<string>()
+    for (const items of openByFile.values()) {
+      // Sort by newest first so among overlapping PRs we keep the latest proposal
+      const sorted = [...items].sort((a, b) => b.created_at.localeCompare(a.created_at))
+      const accepted: PRProposal[] = []
+      for (const cand of sorted) {
+        const overlapsExisting = accepted.some(
+          (a) => cand.line_start <= a.line_end && a.line_start <= cand.line_end,
+        )
+        if (!overlapsExisting) {
+          accepted.push(cand)
+          chosen.add(cand.id)
+        }
+      }
+    }
+    setSelectedBatchIds(chosen)
+  }
+
+  const handleBatchApplyClick = async () => {
+    if (selectedBatchIds.size === 0 || selectionHasConflict || batchBusy) return
+    setBatchBusy('apply')
+    try {
+      await onBatchApplyPRs(Array.from(selectedBatchIds), 'plan_a')
+      setSelectedBatchIds(new Set())
+    } finally {
+      setBatchBusy(null)
+    }
+  }
+
+  const handleBatchDismissClick = async () => {
+    if (selectedBatchIds.size === 0 || batchBusy) return
+    setBatchBusy('dismiss')
+    try {
+      await onBatchDismissPRs(Array.from(selectedBatchIds))
+      setSelectedBatchIds(new Set())
+    } finally {
+      setBatchBusy(null)
+    }
+  }
+
+  const handleCloseConflictPr = async (conflictId: string) => {
+    setClosingConflictId(conflictId)
+    try {
+      await onBatchDismissPRs([conflictId])
+    } finally {
+      setClosingConflictId(null)
+    }
+  }
 
   // Close Reject modal on Escape
   useEffect(() => {
@@ -505,12 +673,30 @@ export function PRWorkbenchView({
                   </button>
                 ))}
               </div>
+
+              {counts.open >= 2 && (statusFilter === 'open' || statusFilter === 'all') && (
+                <div className="mt-2 flex items-center justify-between text-[11px]">
+                  <button
+                    type="button"
+                    data-pr-select-non-conflicting="true"
+                    onClick={handleSelectNonConflicting}
+                    className="font-medium text-sky-400 hover:text-sky-300"
+                  >
+                    {t('pr.selectNonConflicting')}
+                  </button>
+                  {selectedBatchIds.size > 0 && (
+                    <span className="text-[10px] text-[#8b949e]">
+                      {t('pr.batchSelected', { n: selectedBatchIds.size })}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-        <div className="min-h-0 flex-1 divide-y divide-[#21262d] overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           {loading && prs.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#8b949e]">{t('pr.loading')}</div>
-          ) : filteredPrs.length === 0 ? (
+          ) : groupedFilteredPrs.length === 0 ? (
             <div className="p-6 text-center">
               <p className="text-xs font-medium text-[#c9d1d9]">{t('pr.empty')}</p>
               <p className="mt-1 text-[11px] text-[#8b949e]">{t('pr.emptyDesc')}</p>
@@ -524,65 +710,162 @@ export function PRWorkbenchView({
               </button>
             </div>
           ) : (
-            filteredPrs.map((pr) => {
-              const active = pr.id === selectedPrId
-              const firstTitle = pr.options[0]?.title || `Minimal-diff edit in ${pr.file}`
-              const hasMultiPlan = pr.options.length > 1
-              const commentMeta = commentsByTarget[pr.id]
-
-              return (
-                <button
-                  key={pr.id}
-                  type="button"
-                  onClick={() => setSelectedPrId(pr.id)}
-                  className={`block w-full px-3.5 py-3 text-left transition ${
-                    active
-                      ? 'border-l-2 border-l-sky-400 bg-[#1c2330]'
-                      : 'border-l-2 border-l-transparent hover:bg-[#161b22]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="line-clamp-2 text-xs font-semibold text-[#e6edf3]">
-                      {firstTitle}
+            groupedFilteredPrs.map((group) => (
+              <div key={group.file} data-pr-file-group={group.file}>
+                {/* Sticky File Group Header */}
+                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-y border-[#262c36] bg-[#141a22]/95 px-3 py-1.5 backdrop-blur">
+                  <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] font-semibold text-[#c9d1d9]">
+                    <FileCode2 className="h-3 w-3 shrink-0 text-sky-400/80" />
+                    <span className="truncate" title={group.file}>
+                      {group.file}
                     </span>
-                    <PRStatusBadge status={pr.status} />
-                  </div>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-[#21262d] px-1.5 py-0.2 font-mono text-[10px] font-semibold text-[#8b949e]">
+                    {group.items.length}
+                  </span>
+                </div>
 
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                      {pr.file}:{pr.line_start}
-                    </span>
-                    <SourceBadge source={pr.author_persona} />
-                    {hasMultiPlan && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                        <Layers className="h-2.5 w-2.5" />
-                        Plan A/B
-                      </span>
-                    )}
-                    {pr.guard_blocked && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                        <ShieldAlert className="h-2.5 w-2.5" />
-                        {t('pr.protectedTag')}
-                      </span>
-                    )}
-                    {commentMeta && commentMeta.total > 0 && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-[#30363d] bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                        <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
-                        {commentMeta.total}
-                      </span>
-                    )}
-                    {commentMeta && commentMeta.pending > 0 && (
-                      <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
-                        <Clock className="h-2.5 w-2.5 animate-pulse" />
-                        {t('issues.pendingReply')}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              )
-            })
+                <div className="divide-y divide-[#21262d]">
+                  {group.items.map((pr) => {
+                    const active = pr.id === selectedPrId
+                    const rawTitle = pr.options[0]?.title || `Minimal-diff edit in ${pr.file}`
+                    const cleanTitle = cleanPrCardTitle(rawTitle)
+                    const commentMeta = commentsByTarget[pr.id]
+                    const overlaps = pr.status === 'open' ? (overlapsByPrId.get(pr.id) ?? []) : []
+                    const isChecked = selectedBatchIds.has(pr.id)
+                    const lineRange =
+                      pr.line_end > pr.line_start
+                        ? `L${pr.line_start}–L${pr.line_end}`
+                        : `L${pr.line_start}`
+
+                    return (
+                      <div
+                        key={pr.id}
+                        data-pr-card={pr.id}
+                        onClick={() => setSelectedPrId(pr.id)}
+                        className={`flex cursor-pointer items-start gap-2 px-3 py-2.5 text-left transition ${
+                          active
+                            ? 'border-l-2 border-l-sky-400 bg-[#1c2330]'
+                            : 'border-l-2 border-l-transparent hover:bg-[#161b22]'
+                        }`}
+                      >
+                        {pr.status === 'open' && (
+                          <input
+                            type="checkbox"
+                            data-pr-checkbox={pr.id}
+                            checked={isChecked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleBatchSelect(pr.id)}
+                            aria-label={`Select PR ${pr.id}`}
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
+                          />
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="line-clamp-2 text-xs font-semibold leading-snug text-[#e6edf3]">
+                              {cleanTitle}
+                            </span>
+                            {statusFilter !== 'open' && <PRStatusBadge status={pr.status} />}
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="shrink-0 whitespace-nowrap rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+                              {lineRange}
+                            </span>
+                            <SourceBadge source={pr.author_persona} />
+                            {overlaps.length > 0 && (
+                              <span
+                                data-pr-overlap-badge="true"
+                                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5 shrink-0 text-amber-300" />
+                                {t('pr.overlapTag')}
+                              </span>
+                            )}
+                            {pr.guard_blocked && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                <ShieldAlert className="h-2.5 w-2.5 shrink-0" />
+                                {t('pr.protectedTag')}
+                              </span>
+                            )}
+                            {commentMeta && commentMeta.total > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border border-[#30363d] bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+                                <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
+                                {commentMeta.total}
+                              </span>
+                            )}
+                            {commentMeta && commentMeta.pending > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                                <Clock className="h-2.5 w-2.5 animate-pulse" />
+                                {t('issues.pendingReply')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))
           )}
         </div>
+
+        {/* Pinned Batch Action Bar */}
+        {selectedBatchIds.size > 0 && (
+          <div
+            data-pr-batch-bar="true"
+            className="space-y-1.5 border-t border-sky-500/35 bg-[#121a26] px-3 py-2.5"
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-sky-200">
+                {t('pr.batchSelected', { n: selectedBatchIds.size })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedBatchIds(new Set())}
+                className="text-[#8b949e] hover:text-[#e6edf3]"
+              >
+                {t('pr.batchCancel')}
+              </button>
+            </div>
+            {selectionHasConflict && (
+              <div className="text-[10px] text-amber-300">{t('pr.batchConflictTip')}</div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-pr-batch-apply="true"
+                disabled={batchBusy !== null || selectionHasConflict}
+                title={selectionHasConflict ? t('pr.batchConflictTip') : t('pr.batchApply')}
+                onClick={() => void handleBatchApplyClick()}
+                className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-emerald-900/40 disabled:text-emerald-300/50"
+              >
+                {batchBusy === 'apply' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <GitMerge className="h-3 w-3" />
+                )}
+                {t('pr.batchApply')}
+              </button>
+              <button
+                type="button"
+                data-pr-batch-dismiss="true"
+                disabled={batchBusy !== null}
+                onClick={() => void handleBatchDismissClick()}
+                className="inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-50"
+              >
+                {batchBusy === 'dismiss' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <XCircle className="h-3 w-3" />
+                )}
+                {t('pr.batchDismiss')}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* PR Queue ↔ PR Detail Draggable Resize Handle */}
@@ -891,6 +1174,73 @@ export function PRWorkbenchView({
                 )}
               </div>
             </div>
+
+            {/* Overlap Conflict Notice (open PRs overlapping same-file lines) */}
+            {selectedPr.status === 'open' &&
+              (overlapsByPrId.get(selectedPr.id)?.length ?? 0) > 0 && (
+                <div
+                  data-pr-overlap-banner="true"
+                  className="space-y-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-4 py-3 text-xs text-amber-100"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-amber-200">
+                        {t('pr.overlapBannerTitle')}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-amber-100/80">
+                        {t('pr.overlapBannerDesc')}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(overlapsByPrId.get(selectedPr.id) ?? []).map((cid) => {
+                      const other = prs.find((p) => p.id === cid)
+                      const otherTitle = other
+                        ? cleanPrCardTitle(other.options[0]?.title || other.file)
+                        : cid
+                      return (
+                        <div
+                          key={cid}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-[#0d1117]/75 px-3 py-2 text-[11px]"
+                        >
+                          <div className="flex min-w-[180px] flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="shrink-0 whitespace-nowrap font-mono font-semibold text-amber-300">
+                              #{cid}
+                            </span>
+                            {other && (
+                              <span className="shrink-0 whitespace-nowrap rounded bg-[#161b22] px-1.5 py-0.2 font-mono text-[10px] text-[#c9d1d9]">
+                                L{other.line_start}–L{other.line_end}
+                              </span>
+                            )}
+                            <span className="min-w-0 truncate text-[#9da7b3]">{otherTitle}</span>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPrId(cid)}
+                              className="shrink-0 whitespace-nowrap rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25"
+                            >
+                              {t('pr.viewConflictPr')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={closingConflictId === cid}
+                              onClick={() => void handleCloseConflictPr(cid)}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-medium text-red-200 hover:bg-red-500/25 disabled:opacity-50"
+                            >
+                              {closingConflictId === cid && (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              )}
+                              {t('pr.closeConflictPr')}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
             {/* Rejected Reason Notice */}
             {selectedPr.status === 'rejected' && selectedPr.reject_reason && (

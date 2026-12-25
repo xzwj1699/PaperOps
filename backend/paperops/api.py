@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +65,8 @@ from .models import (
     OverviewStats,
     PROption,
     PRApplyRequest,
+    PRBatchApplyRequest,
+    PRBatchDismissRequest,
     PRCreateRequest,
     PRProposal,
     PRRejectRequest,
@@ -1252,7 +1254,138 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             protected_ratio=ratio,
             guard_blocked=blocked,
         )
-        return store.create_pr(pr)
+        created = store.create_pr(pr)
+        if body.supersedes:
+            store.supersede_prs(repo_id, created.id, body.supersedes)
+        return store.get_pr(created.id) or created
+
+    @app.post("/api/repos/{repo_id}/prs/batch-apply")
+    def batch_apply_prs_endpoint(
+        repo_id: str, body: PRBatchApplyRequest
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        pr_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in body.pr_ids:
+            pid = raw_id.strip()
+            if pid and pid not in seen:
+                seen.add(pid)
+                pr_ids.append(pid)
+        if not pr_ids:
+            raise HTTPException(status_code=400, detail="pr_ids must not be empty.")
+
+        selected_prs: list[PRProposal] = []
+        for pid in pr_ids:
+            pr = store.get_pr(pid)
+            if pr is None or pr.repo_id != repo_id:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"PR not found in repo {repo_id}: {pid}",
+                )
+            if pr.status != "open":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"PR {pid} is not open (status={pr.status}).",
+                )
+            selected_prs.append(pr)
+
+        # Reject if any two selected PRs in the same file have overlapping [line_start, line_end]
+        by_file: dict[str, list[PRProposal]] = {}
+        for pr in selected_prs:
+            by_file.setdefault(pr.file, []).append(pr)
+
+        conflicts: list[str] = []
+        for fname, file_prs in by_file.items():
+            asc = sorted(
+                file_prs,
+                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
+            )
+            for i in range(len(asc)):
+                a = asc[i]
+                a_start = a.line_start
+                a_end = max(a.line_start, a.line_end)
+                for j in range(i + 1, len(asc)):
+                    b = asc[j]
+                    b_start = b.line_start
+                    b_end = max(b.line_start, b.line_end)
+                    if a_start <= b_end and b_start <= a_end:
+                        conflicts.append(
+                            f"{fname}: {a.id} (L{a_start}-L{a_end}) <-> {b.id} (L{b_start}-L{b_end})"
+                        )
+        if conflicts:
+            raise HTTPException(
+                status_code=409,
+                detail="Selected PRs have overlapping line ranges: "
+                + "; ".join(conflicts),
+            )
+
+        option_label: Literal["A", "B"] = (
+            "B" if body.option in ("plan_b", "B") else "A"
+        )
+        applied: list[str] = []
+        skipped: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+
+        # Group by file and apply strictly bottom-to-top (DESCENDING line_start) so lower hunks never shift earlier line numbers
+        for fname in sorted(by_file.keys()):
+            desc_prs = sorted(
+                by_file[fname],
+                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
+                reverse=True,
+            )
+            for pr in desc_prs:
+                try:
+                    updated = apply_pr(
+                        store=store,
+                        repo=repo,
+                        pr_id=pr.id,
+                        option_label=option_label,
+                        force=body.force,
+                    )
+                except GuardBlockedError as exc:
+                    skipped.append({"pr_id": pr.id, "reason": str(exc)})
+                    continue
+                except (PatchConflictError, PatchNotFoundError) as exc:
+                    errors.append({"pr_id": pr.id, "detail": str(exc)})
+                    continue
+
+                chosen_opt = next(
+                    (o for o in updated.options if o.label == updated.selected_option),
+                    updated.options[0] if updated.options else None,
+                )
+                pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+                record_change_receipt(
+                    store=store,
+                    repo=repo,
+                    summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+                    files_changed=[updated.file],
+                    issue_id=updated.issue_id,
+                    pr_id=updated.id,
+                    author="user",
+                    diff_text=chosen_opt.unified_diff if chosen_opt else None,
+                    resolve_issue=True,
+                )
+                applied.append(updated.id)
+
+        return {"applied": applied, "skipped": skipped, "errors": errors}
+
+    @app.post("/api/repos/{repo_id}/prs/batch-dismiss")
+    def batch_dismiss_prs_endpoint(
+        repo_id: str, body: PRBatchDismissRequest
+    ) -> dict[str, Any]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        dismissed = store.batch_dismiss_prs(
+            repo_id=repo_id,
+            pr_ids=body.pr_ids,
+            reason=body.reason,
+        )
+        return {"dismissed": dismissed}
 
     def _do_apply_pr(pr_id: str, body: PRApplyRequest, expected_repo_id: str | None = None) -> dict[str, Any]:
         store = _store()

@@ -243,7 +243,7 @@ paperops review complete <REQ_ID> [--issues-created N] [--json]
 paperops pr list [--repo ID_OR_NAME] [--status open|applied|rejected|reverted] [--json]
 paperops pr create [--repo ID_OR_NAME] [--issue-id ID] --file FILE --line-start N [--line-end M] \
   --persona advisor --original "..." --plan-a-title "..." --plan-a "..." \
-  [--plan-b-title "..." --plan-b "..."] [--selected A|B] [--json]
+  [--plan-b-title "..." --plan-b "..."] [--selected A|B] [--supersedes OLD_PR_ID]... [--json]
 paperops pr apply <PR_ID> [--option A|B] [--force] [--json]
 paperops pr revert <PR_ID> [--json]
 paperops pr reject <PR_ID> --reason "..." [--distill --save-rule --scope personal|advisor] [--json]

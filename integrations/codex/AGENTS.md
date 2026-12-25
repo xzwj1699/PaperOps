@@ -61,13 +61,15 @@ paperops issue add --repo "<Name>" \
 # After filing 3-6 high-signal issues for a queued Summon AI Review request (rev_...):
 paperops review complete "<REQ_ID>" --issues-created 4 --json
 
-# 4. Create a Plan A / Plan B minimal-diff PR (use --*-file for multi-line LaTeX)
+# 4. Create a Plan A / Plan B minimal-diff PR (use --*-file for multi-line LaTeX;
+#    ALWAYS pass --supersedes <old_pr_id> when replacing/consolidating an overlapping open PR!)
 paperops pr create --repo "<Name>" --issue-id "<ISSUE_ID>" \
   --file "sections/1-intro.tex" --line-start 15 --line-end 15 \
   --persona advisor \
   --original-file /tmp/orig.tex \
   --plan-a-title "Plan A (Minimal Diff)" --plan-a-file /tmp/plan_a.tex \
   --plan-b-title "Plan B (Tighter Rewrite)" --plan-b-file /tmp/plan_b.tex \
+  [--supersedes "<OLD_PR_ID>"] \
   --json
 
 # 5. Reply back to the workbench and resolve the pending user comment

@@ -765,10 +765,56 @@ class PaperOpsStore:
                 )
         return pr
 
+    @staticmethod
+    def _compute_overlapping_pr_ids(
+        open_prs: list[PRProposal],
+    ) -> dict[str, list[str]]:
+        """For every open PR, compute other open PR IDs in the same file with overlapping line ranges."""
+        by_file: dict[str, list[PRProposal]] = {}
+        for pr in open_prs:
+            if pr.status == "open":
+                by_file.setdefault(pr.file, []).append(pr)
+
+        overlaps: dict[str, list[str]] = {}
+        for file_prs in by_file.values():
+            ordered = sorted(
+                file_prs,
+                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
+            )
+            n = len(ordered)
+            for i in range(n):
+                a = ordered[i]
+                a_start = a.line_start
+                a_end = max(a.line_start, a.line_end)
+                hits: list[str] = []
+                for j in range(n):
+                    if i == j:
+                        continue
+                    b = ordered[j]
+                    b_start = b.line_start
+                    b_end = max(b.line_start, b.line_end)
+                    if a_start <= b_end and b_start <= a_end:
+                        hits.append(b.id)
+                overlaps[a.id] = hits
+        return overlaps
+
     def get_pr(self, pr_id: str) -> PRProposal | None:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM prs WHERE id = ?", (pr_id,)).fetchone()
-            return self._row_to_pr(row) if row else None
+            if not row:
+                return None
+            pr = self._row_to_pr(row)
+            if pr.status != "open":
+                return pr
+            sibling_rows = conn.execute(
+                "SELECT * FROM prs WHERE repo_id = ? AND file = ? AND status = 'open'",
+                (pr.repo_id, pr.file),
+            ).fetchall()
+            open_siblings = [self._row_to_pr(r) for r in sibling_rows]
+            overlaps = self._compute_overlapping_pr_ids(open_siblings)
+            return pr.model_copy(
+                update={"overlapping_pr_ids": overlaps.get(pr.id, [])}
+            )
 
     def list_prs(self, repo_id: str, status: str | None = None) -> list[PRProposal]:
         if status:
@@ -780,15 +826,103 @@ class PaperOpsStore:
         with self._conn() as conn:
             rows = conn.execute(sql, params).fetchall()
             counts = self._comment_counts_with_conn(conn, repo_id)
+            prs = [self._row_to_pr(r) for r in rows]
+            if status in (None, "open"):
+                open_prs = [p for p in prs if p.status == "open"]
+                overlaps = self._compute_overlapping_pr_ids(open_prs)
+            else:
+                overlaps = {}
             return [
-                self._row_to_pr(r).model_copy(
+                pr.model_copy(
                     update={
-                        "comment_count": counts.get(r["id"], {}).get("total", 0),
-                        "pending_comment_count": counts.get(r["id"], {}).get("pending", 0),
+                        "comment_count": counts.get(pr.id, {}).get("total", 0),
+                        "pending_comment_count": counts.get(pr.id, {}).get("pending", 0),
+                        "overlapping_pr_ids": overlaps.get(pr.id, []) if pr.status == "open" else [],
                     }
                 )
-                for r in rows
+                for pr in prs
             ]
+
+    def supersede_prs(
+        self, repo_id: str, new_pr_id: str, supersede_ids: list[str]
+    ) -> list[str]:
+        """Auto-close older open PRs in the same repo as superseded by new_pr_id."""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in supersede_ids:
+            for part in str(raw).split(","):
+                pid = part.strip()
+                if pid and pid != new_pr_id and pid not in seen:
+                    seen.add(pid)
+                    cleaned.append(pid)
+        if not cleaned:
+            return []
+
+        reason = f"已被新提案 #{new_pr_id} 取代"
+        superseded: list[str] = []
+        with self._conn() as conn:
+            for pid in cleaned:
+                cur = conn.execute(
+                    """
+                    UPDATE prs
+                    SET status = 'rejected', reject_reason = ?
+                    WHERE id = ? AND repo_id = ? AND status = 'open'
+                    """,
+                    (reason, pid, repo_id),
+                )
+                if cur.rowcount > 0:
+                    superseded.append(pid)
+        return superseded
+
+    def batch_dismiss_prs(
+        self, repo_id: str, pr_ids: list[str], reason: str = "批量关闭"
+    ) -> list[str]:
+        """Mark all valid open PRs in pr_ids (scoped to repo_id) as rejected without distilling rules."""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for pid in pr_ids:
+            p = str(pid).strip()
+            if p and p not in seen:
+                seen.add(p)
+                cleaned.append(p)
+        if not cleaned:
+            return []
+
+        clean_reason = reason.strip() or "批量关闭"
+        dismissed: list[str] = []
+        affected_issue_ids: set[str] = set()
+        with self._conn() as conn:
+            for pid in cleaned:
+                row = conn.execute(
+                    "SELECT id, issue_id FROM prs WHERE id = ? AND repo_id = ? AND status = 'open'",
+                    (pid, repo_id),
+                ).fetchone()
+                if not row:
+                    continue
+                cur = conn.execute(
+                    """
+                    UPDATE prs
+                    SET status = 'rejected', reject_reason = ?
+                    WHERE id = ? AND repo_id = ? AND status = 'open'
+                    """,
+                    (clean_reason, pid, repo_id),
+                )
+                if cur.rowcount > 0:
+                    dismissed.append(pid)
+                    if row["issue_id"]:
+                        affected_issue_ids.add(row["issue_id"])
+
+            for iss_id in affected_issue_ids:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM prs WHERE repo_id = ? AND issue_id = ? AND status = 'open'",
+                    (repo_id, iss_id),
+                ).fetchone()[0]
+                if int(remaining) == 0:
+                    conn.execute(
+                        "UPDATE issues SET status = 'open' WHERE id = ? AND repo_id = ? AND status = 'pr_ready'",
+                        (iss_id, repo_id),
+                    )
+        return dismissed
 
     def update_pr(self, pr_id: str, **updates: Any) -> PRProposal | None:
         column_map = {

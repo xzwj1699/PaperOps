@@ -794,6 +794,59 @@ export default function App() {
     }
   }
 
+  const handleBatchApplyPRs = async (prIds: string[], option: 'plan_a' | 'plan_b' = 'plan_a') => {
+    if (!activeRepoId || prIds.length === 0) return
+    try {
+      const res = await api.batchApplyPRs(activeRepoId, prIds, option, false)
+      await loadRepoWorkspace(activeRepoId)
+      if (res.applied.length > 0) {
+        setPdfNonce((n) => n + 1)
+      }
+      const errCount = res.errors.length + res.skipped.length
+      pushToast(
+        res.applied.length > 0 ? 'success' : 'error',
+        lang === 'en'
+          ? `Batch applied ${res.applied.length} proposal(s)`
+          : `已批量应用 ${res.applied.length} 条修改提案`,
+        errCount > 0
+          ? lang === 'en'
+            ? `${res.skipped.length} skipped, ${res.errors.length} failed`
+            : `${res.skipped.length} 条跳过，${res.errors.length} 条失败`
+          : undefined,
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Batch apply failed' : '批量采用提案失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleBatchDismissPRs = async (prIds: string[]) => {
+    if (!activeRepoId || prIds.length === 0) return
+    try {
+      const res = await api.batchDismissPRs(
+        activeRepoId,
+        prIds,
+        lang === 'en' ? 'Batch closed' : '批量关闭',
+      )
+      await loadRepoWorkspace(activeRepoId)
+      pushToast(
+        'info',
+        lang === 'en'
+          ? `Closed ${res.dismissed.length} proposal(s)`
+          : `已关闭 ${res.dismissed.length} 条修改提案`,
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to close proposals' : '批量关闭提案失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
   const handleRevertChange = async (changeId: string) => {
     if (!activeRepoId) return
     try {
@@ -1648,6 +1701,8 @@ export default function App() {
                 onApplyPR={handleApplyPR}
                 onRejectPR={handleRejectPR}
                 onRevertPR={handleRevertPR}
+                onBatchApplyPRs={handleBatchApplyPRs}
+                onBatchDismissPRs={handleBatchDismissPRs}
                 onRevertChange={handleRevertChange}
                 onSaveDistilledRule={handleCreateRule}
                 onGeneratePRPrompt={() => openPromptModal('pr')}

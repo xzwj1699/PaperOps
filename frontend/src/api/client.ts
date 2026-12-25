@@ -4,6 +4,8 @@ import type {
   AgentStatus,
   AppSettings,
   AuditResult,
+  BatchApplyPRsResponse,
+  BatchDismissPRsResponse,
   ChangeReceipt,
   CommentTargetType,
   CompileReport,
@@ -294,6 +296,35 @@ export const api = {
     return request<{ pr: PRProposal }>(`/api/prs/${encodeURIComponent(prId)}/revert`, {
       method: 'POST',
     })
+  },
+
+  batchApplyPRs(
+    repoId: string,
+    prIds: string[],
+    option: 'plan_a' | 'plan_b' = 'plan_a',
+    force = false,
+  ): Promise<BatchApplyPRsResponse> {
+    return request<BatchApplyPRsResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/prs/batch-apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ pr_ids: prIds, option, force }),
+      },
+    )
+  },
+
+  batchDismissPRs(
+    repoId: string,
+    prIds: string[],
+    reason = '批量关闭',
+  ): Promise<BatchDismissPRsResponse> {
+    return request<BatchDismissPRsResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/prs/batch-dismiss`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ pr_ids: prIds, reason }),
+      },
+    )
   },
 
   // Change Receipts (Unified Applied History)

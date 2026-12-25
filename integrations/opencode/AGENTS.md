@@ -26,6 +26,9 @@ PaperOps integrates with OpenCode via its built-in stdio MCP server
    (or `paperops pr create`) with **Plan A (Minimal Diff)** and optional
    **Plan B (Alternative)**, or attach plot previews via `--attach` /
    `attachments`, so the author reviews inline in `http://127.0.0.1:8789`.
+   Whenever a replacement or consolidated PR overlaps an older `open` PR in the
+   same file, you **MUST** pass `supersedes=["<old_pr_id>"]` (CLI:
+   `--supersedes <old_pr_id>`) so obsolete proposals auto-close cleanly.
 2. **After explicit user approval in a thread** (e.g. `"用 C 吧"` / `"apply
    option C"` for a chart, script, or build update): You MAY execute the
    approved edit and MUST immediately record a verifiable Change Receipt via
