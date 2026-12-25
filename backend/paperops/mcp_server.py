@@ -186,6 +186,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["repo", "summary", "files_changed"],
         },
     },
+    {
+        "name": "paperops_complete_review_request",
+        "description": "Mark a pending AI Deep Review request (rev_...) as completed after filing issues.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "Repository ID or name."},
+                "request_id": {"type": "string", "description": "Review request ID (rev_...)."},
+                "issues_created": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "required": ["repo", "request_id"],
+        },
+    },
 ]
 
 
@@ -315,6 +328,7 @@ def dispatch_tool_call(
             else store.list_repos()
         )
         items: list[dict[str, Any]] = []
+        pending_review_requests: list[dict[str, Any]] = []
         for repo in repos:
             pending = store.list_comments(repo_id=repo.id, status="pending")
             for c in pending:
@@ -348,10 +362,18 @@ def dispatch_tool_call(
                     except ValueError:
                         entry["context"] = None
                 items.append(entry)
+            for req in store.list_review_requests(repo_id=repo.id, status="pending"):
+                r_item = req.model_dump(mode="json")
+                r_item["repo_name"] = repo.name
+                r_item["repo_path"] = repo.path
+                pending_review_requests.append(r_item)
         return {
             "review_language": settings.review_language,
             "pending_count": len(items),
+            "pending_review_count": len(pending_review_requests),
             "items": items,
+            "pending_comments": items,
+            "pending_review_requests": pending_review_requests,
         }
 
     if name == "paperops_get_context":
@@ -538,6 +560,20 @@ def dispatch_tool_call(
             resolve_issue=bool(args.get("resolve_issue", True)),
         )
         return {"change": receipt.model_dump(mode="json")}
+
+    if name == "paperops_complete_review_request":
+        repo = _resolve_repo_or_raise(store, str(args["repo"]))
+        req_id = str(args["request_id"])
+        existing = store.get_review_request(req_id)
+        if existing is None or existing.repo_id != repo.id:
+            raise ValueError(f"Review request not found: {req_id}")
+        updated = store.update_review_request(
+            req_id,
+            status="completed",
+            issues_created=int(args.get("issues_created", 0)),
+        )
+        assert updated is not None
+        return {"request": updated.model_dump(mode="json")}
 
     raise ValueError(f"Unknown MCP tool: {name}")
 

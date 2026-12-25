@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 def utc_now_iso() -> str:
@@ -19,7 +19,8 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
 
 
-IssueSource = Literal["audit", "advisor", "pc", "de_ai", "bib", "anon", "user"]
+IssueSource = Literal["audit", "advisor", "pc", "de_ai", "bib", "anon", "user", "external"]
+IssueKind = Literal["thread", "check"]
 IssueSeverity = Literal["critical", "major", "minor", "style"]
 IssueStatus = Literal["open", "pr_ready", "resolved", "rejected", "dismissed"]
 PROptionLabel = Literal["A", "B"]
@@ -35,9 +36,35 @@ CommentKind = Literal["comment", "reply", "request_pr", "request_changes", "deci
 CommentStatus = Literal["open", "pending", "answered"]
 ChangeAuthor = Literal["agent", "user"]
 ChangeStatus = Literal["applied", "reverted"]
+ReviewRequestStatus = Literal["pending", "completed", "cancelled"]
 AgentMode = Literal["watcher", "antigravity", "llm", "manual"]
 WatcherState = Literal["listening", "working", "offline"]
 LanguageCode = Literal["zh", "en"]
+
+_CHECK_RULE_PREFIXES: tuple[str, ...] = (
+    "builtin-",
+    "builtin_",
+    "personal-",
+    "personal_",
+    "advisor-",
+    "advisor_",
+    "latex_",
+    "bib_",
+    "anon_",
+)
+
+
+def classify_issue_kind(source: str, severity: str, rule_id: str = "") -> IssueKind:
+    """Classify an issue into a high-signal discussion 'thread' vs a mechanical 'check'."""
+    if source in ("audit", "bib", "anon"):
+        return "check"
+    if (
+        source == "de_ai"
+        and severity in ("minor", "style")
+        and (rule_id or "").startswith(_CHECK_RULE_PREFIXES)
+    ):
+        return "check"
+    return "thread"
 
 
 class PaperRepo(BaseModel):
@@ -69,6 +96,11 @@ class Issue(BaseModel):
     pending_comment_count: int = 0
     change_count: int = 0
     created_at: str = Field(default_factory=utc_now_iso)
+
+    @computed_field
+    @property
+    def kind(self) -> IssueKind:
+        return classify_issue_kind(self.source, self.severity, self.rule_id)
 
 
 class PROption(BaseModel):
@@ -383,6 +415,29 @@ class ChangeCreateRequest(BaseModel):
     after_images: list[str] = Field(default_factory=list)
     diff_text: str | None = None
     resolve_issue: bool = True
+
+
+class ReviewRequest(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("rev"))
+    repo_id: str
+    scope: str = "full"
+    personas: list[str] = Field(default_factory=lambda: ["advisor", "pc"])
+    focus_note: str = ""
+    status: ReviewRequestStatus = "pending"
+    issues_created: int = 0
+    created_at: str = Field(default_factory=utc_now_iso)
+    completed_at: str | None = None
+
+
+class ReviewRequestCreate(BaseModel):
+    scope: str = "full"
+    personas: list[str] = Field(default_factory=lambda: ["advisor", "pc"])
+    focus_note: str = ""
+
+
+class ReviewRequestPatch(BaseModel):
+    status: ReviewRequestStatus | None = None
+    issues_created: int | None = None
 
 
 class CommentCreateRequest(BaseModel):

@@ -45,17 +45,21 @@ args = ["mcp"]
 # 1. Run 0-token deterministic audit (add --dblp for online arXiv upgrade check)
 paperops audit --repo "<Name>" --json
 
-# 2. Check pending workbench comments (or long-poll via `paperops watch`)
+# 2. Check pending comments & Summon AI Review requests (or long-poll via `paperops watch`)
 paperops inbox "<Name>" --json
+paperops review list "<Name>" --pending --json
 paperops watch --repo "<Name>" --json
 
-# 3. File a structured issue
+# 3. File a structured issue (appears in focused Threads view; --source external also supported)
 paperops issue add --repo "<Name>" \
   --file "sections/1-intro.tex" --line-start 15 --line-end 15 \
   --source advisor --severity major \
   --title "Qualify speedup claim with baseline and workload" \
   --rationale "State exact dataset, DRAM budget, and baseline comparison." \
   --snippet "..." --json
+
+# After filing 3-6 high-signal issues for a queued Summon AI Review request (rev_...):
+paperops review complete "<REQ_ID>" --issues-created 4 --json
 
 # 4. Create a Plan A / Plan B minimal-diff PR (use --*-file for multi-line LaTeX)
 paperops pr create --repo "<Name>" --issue-id "<ISSUE_ID>" \

@@ -370,7 +370,7 @@ def issue_list(
 @click.option("--line-end", type=int, default=None)
 @click.option(
     "--source",
-    type=click.Choice(["audit", "advisor", "pc", "de_ai", "bib", "anon", "user"]),
+    type=click.Choice(["audit", "advisor", "pc", "de_ai", "bib", "anon", "user", "external"]),
     default="advisor",
     show_default=True,
 )
@@ -994,6 +994,7 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_opt or repo_arg)
     pending = store.list_comments(repo_id=repo.id, status="pending")
+    pending_reviews = store.list_review_requests(repo_id=repo.id, status="pending")
     settings = load_settings()
 
     enriched: list[dict[str, Any]] = []
@@ -1013,32 +1014,135 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
                 item["target"] = proposal.model_dump(mode="json")
         enriched.append(item)
 
+    for req in pending_reviews:
+        enriched.append(
+            {
+                "kind": "review_request",
+                "review_request": req.model_dump(mode="json"),
+                "review_language": settings.review_language,
+            }
+        )
+
     if as_json:
         _emit_json(enriched)
         return
 
-    if not enriched:
-        console.print(f"[green]Inbox clean for {repo.name}[/green] — no pending comments.")
+    if not pending and not pending_reviews:
+        console.print(f"[green]Inbox clean for {repo.name}[/green] — no pending comments or review requests.")
         return
 
-    table = Table(title=f"Pending Inbox — {repo.name} ({len(enriched)})")
-    table.add_column("Comment ID", style="cyan")
-    table.add_column("Target")
-    table.add_column("Kind")
-    table.add_column("File:Line")
-    table.add_column("Comment")
-    for entry in enriched:
-        c = entry["comment"]
-        t = entry["target"] or {}
-        loc = f"{t.get('file', '?')}:{t.get('line_start', '?')}" if t else "-"
+    if pending:
+        table = Table(title=f"Pending Comments — {repo.name} ({len(pending)})")
+        table.add_column("Comment ID", style="cyan")
+        table.add_column("Target")
+        table.add_column("Kind")
+        table.add_column("File:Line")
+        table.add_column("Comment")
+        for entry in enriched:
+            if "comment" not in entry:
+                continue
+            c = entry["comment"]
+            t = entry["target"] or {}
+            loc = f"{t.get('file', '?')}:{t.get('line_start', '?')}" if t else "-"
+            table.add_row(
+                c["id"],
+                f"{c['target_type']}:{c['target_id']}",
+                c["kind"],
+                loc,
+                c["body"][:80],
+            )
+        console.print(table)
+
+    if pending_reviews:
+        rtable = Table(title=f"Pending Review Requests — {repo.name} ({len(pending_reviews)})")
+        rtable.add_column("Request ID", style="magenta")
+        rtable.add_column("Scope")
+        rtable.add_column("Personas")
+        rtable.add_column("Focus Note")
+        for req in pending_reviews:
+            rtable.add_row(
+                req.id,
+                req.scope,
+                ", ".join(req.personas),
+                req.focus_note[:80] or "-",
+            )
+        console.print(rtable)
+
+
+@main.group("review")
+def review_group() -> None:
+    """Manage AI Deep Review requests queued from the Web Workbench."""
+
+
+@review_group.command("list")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option("--pending", "pending_only", is_flag=True, help="Show only pending review requests.")
+@click.option(
+    "--status",
+    type=click.Choice(["pending", "completed", "cancelled"]),
+    default=None,
+    help="Filter by status.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def review_list(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    pending_only: bool,
+    status: str | None,
+    as_json: bool,
+) -> None:
+    """List AI Deep Review requests for a repository."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+    eff_status = "pending" if pending_only else status
+    items = store.list_review_requests(repo.id, status=eff_status)
+    if as_json:
+        _emit_json(items)
+        return
+    table = Table(title=f"Review Requests — {repo.name} ({len(items)})")
+    table.add_column("ID", style="magenta")
+    table.add_column("Status")
+    table.add_column("Scope")
+    table.add_column("Personas")
+    table.add_column("Issues")
+    table.add_column("Focus")
+    for req in items:
         table.add_row(
-            c["id"],
-            f"{c['target_type']}:{c['target_id']}",
-            c["kind"],
-            loc,
-            c["body"][:80],
+            req.id,
+            req.status,
+            req.scope,
+            ",".join(req.personas),
+            str(req.issues_created),
+            req.focus_note[:60] or "-",
         )
     console.print(table)
+
+
+@review_group.command("complete")
+@click.argument("req_id")
+@click.option(
+    "--issues-created",
+    type=int,
+    default=0,
+    show_default=True,
+    help="Number of high-signal issues filed during this review.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def review_complete(req_id: str, issues_created: int, as_json: bool) -> None:
+    """Mark a pending AI Deep Review request as completed."""
+    store = PaperOpsStore()
+    updated = store.update_review_request(
+        req_id, status="completed", issues_created=issues_created
+    )
+    if updated is None:
+        raise click.ClickException(f"Review request not found: {req_id}")
+    if as_json:
+        _emit_json(updated)
+        return
+    console.print(
+        f"[green]Completed review request[/green] {updated.id} (issues_created={updated.issues_created})"
+    )
 
 
 @main.command("watch")
@@ -1096,14 +1200,23 @@ def watch_cmd(
                     resp = client.get(endpoint, params=params)
                     if resp.status_code == 200:
                         data = resp.json()
-                        if data.get("event") == "pending_comments" and data.get("comments"):
+                        ev = data.get("event")
+                        has_comments = ev == "pending_comments" and bool(data.get("comments"))
+                        has_reviews = ev == "review_request" and bool(data.get("review_requests"))
+                        if has_comments or has_reviews:
                             if as_json:
                                 _emit_json(data)
                             else:
-                                count = len(data["comments"])
-                                click.echo(
-                                    f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}):"
-                                )
+                                if has_comments:
+                                    count = len(data["comments"])
+                                    click.echo(
+                                        f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}):"
+                                    )
+                                else:
+                                    count = len(data["review_requests"])
+                                    click.echo(
+                                        f"[PaperOps Watch] 收到 {count} 条深度审稿请求 (repo={data.get('repo_id')}):"
+                                    )
                                 _emit_json(data)
                             return
                     else:

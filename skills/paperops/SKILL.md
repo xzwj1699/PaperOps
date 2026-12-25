@@ -114,13 +114,15 @@ paperops issue list --repo "<paper-name>" --status open --json
 ```
 
 Filter flags:
-- `--source`: `audit | advisor | pc | de_ai | bib | anon | user` (`user` marks issues created directly by the author via PDF Click-to-Annotate)
+- `--source`: `audit | advisor | pc | de_ai | bib | anon | user | external` (`user` = PDF Click-to-Annotate notes; `external` = imported advisor emails / OpenReview feedback)
 - `--severity`: `critical | major | minor | style`
 - `--status`: `open | pr_ready | resolved | rejected | dismissed`
 
-**Focused Issue Grouping & One-Click Rule Muting (Web Workbench)**:
-- In the default **Focused Grouped (`聚焦审阅`)** view, high-signal `advisor`, `pc`, `de_ai`, `user`, and `critical`/`major` issues appear at the top, while repetitive deterministic `minor`/`style` findings are collapsed by `rule_id` with a 1-click **Mute Rule (`静音此规则`)** button (`POST /api/repos/{repo_id}/issues/dismiss-by-rule`) that dismisses matching open issues and disables that rule in `~/.paperops/profiles/`.
-- **PDF.js Bidirectional SyncTeX**: Selecting an Issue or PR renders column-aware **amber highlight boxes** (`highlight_boxes` from `GET /api/repos/{repo_id}/context`) directly over the matching PDF lines; clicking the PDF in **Click-to-Annotate (`点选批注` / `Alt+Click`)** mode calls `GET /api/repos/{repo_id}/synctex/inverse` to resolve exact `.tex` `file:line` and file a `user` Issue (optionally waking the live watcher!).
+**Clean `Threads (审阅线索)` vs `Checks (投稿体检)` Separation (Web Workbench)**:
+- Every issue carries a computed `kind` (`"thread"` or `"check"`):
+  - **`Threads (审阅线索)`**: Shows ONLY high-signal human & curated AI discussion items (`user`, `advisor`, `pc`, `external`, and curated `de_ai`) — zero mechanical rule clutter!
+  - **`Checks (投稿体检)`**: Unified Pre-Submission CI view housing all deterministic `kind == "check"` findings (**LaTeX & Style** grouped by `rule_id` with 1-click **Mute Rule**, **BibTeX** + DBLP upgrader, and **Double-Blind Anonymity**) alongside PDF compile metrics.
+- **PDF.js Bidirectional SyncTeX**: Selecting a Thread or PR renders column-aware **amber highlight boxes** (`highlight_boxes` from `GET /api/repos/{repo_id}/context`) directly over the matching PDF lines; clicking the PDF in **Click-to-Annotate (`点选批注` / `Alt+Click`)** mode calls `GET /api/repos/{repo_id}/synctex/inverse` to resolve exact `.tex` `file:line` and file a `user` Thread (optionally waking the live watcher!).
 
 ### 3. File Structured Review Issues (`paperops issue add`)
 
@@ -242,46 +244,63 @@ multiple papers:
      the Web Workbench top bar displays **`● 单会话实时监听中`**.
    - CLI options:
      `paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-wait 3600] [--timeout 25] [--json]`
-2. **Wake up & handle pending comment(s)** the instant `paperops watch` exits
-   with `event: "pending_comments"`:
-   - Parse the JSON stdout: read top-level `review_language` (`"zh"` or `"en"`,
-     default `"zh"`) and `comments[]` (each enriched with `id`, `repo_id`,
-     `repo_name`, `target_type`, `target_id`, `kind`, `body`, `target_title`,
-     `target_file`, `target_line_start`, `target_line_end`, `target_status`).
-   - Read the target Issue/PR (including `source: "user"` issues created via
-     PDF Click-to-Annotate), full thread history (`paperops comment list`),
-     surrounding `.tex` lines (**read-only**), and `~/.paperops/profiles/` rules.
-   - If `kind` is `request_pr` or `request_changes` (or the user requests a
-     patch revision), draft a Plan A / Plan B minimal-diff PR via
-     `paperops pr create` (**NEVER edit `.tex` files before approval!**) and
-     capture its `<PR_ID>`.
-   - If the user explicitly approves a direct edit in the thread (e.g. `"用 C 吧"`
-     / `"apply option C"` for a figure script, chart rebuild, or build tweak),
-     execute the approved edit and immediately record a Change Receipt via
-     `paperops change record` (attaching `--before-img` / `--after-img` when
-     applicable) so the thread shows a verifiable Change Receipt + Undo card.
-   - Post a concise, natural reply in the active `review_language` (`zh` by
-     default, or `en` when `review_language == "en"`) back to the workbench and
-     atomically mark the pending comment as `answered` (pass repeatable
-     `--attach /path/to/preview.png` whenever you generate matplotlib/figure
-     comparison previews so they render inline on a white-backed card with a
-     click-to-zoom fullscreen lightbox!):
-     ```bash
-     paperops comment add "<Name>" \
-       --target-type issue \
-       --target-id "<ISSUE_ID>" \
-       --author agent \
-       --kind reply \
-       --resolve-comment-id "<COMMENT_ID>" \
-       --linked-pr-id "<PR_ID>" \
-       --attach /tmp/fig_preview.png \
-       --body "已按你的方向保留原句主干，并补充了线程数与内存预算说明；详见关联 PR（Plan A 为最小改动，Plan B 为更紧凑版本）。" \
-       --json
-     ```
+2. **Wake up & handle pending events** the instant `paperops watch` exits:
+   - Parse the JSON stdout: read top-level `event` (`"pending_comments"` or
+     `"review_request"`), `review_language` (`"zh"` or `"en"`, default `"zh"`),
+     `comments[]`, and `review_requests[]`.
+   - **When `review_requests[]` is non-empty (`event: "review_request"`, triggered
+     by clicking `✨ 召唤 AI 审稿` in the Web UI)**:
+     1. Read the requested `scope` (a specific `.tex` file or `"full"` paper)
+        and `~/.paperops/profiles/` rules (**strictly read-only!**).
+     2. File **3–6 high-signal, concrete issues** via `paperops issue add`
+        matching the requested `personas` (`advisor`, `pc`, `de_ai`), optional
+        `focus_note`, and active `review_language` (keep quoted `--snippet`
+        excerpts verbatim in English).
+     3. Mark the request completed so the Web UI live banner clears and
+        refreshes the new Threads immediately:
+        ```bash
+        paperops review complete "<REQ_ID>" --issues-created <N> --json
+        ```
+        (MCP equivalent: `paperops_complete_review_request(repo, request_id, issues_created)`.)
+   - **When `comments[]` is non-empty (`event: "pending_comments"`)**:
+     - Inspect each enriched comment (`id`, `repo_id`, `repo_name`,
+       `target_type`, `target_id`, `kind`, `body`, `target_title`,
+       `target_file`, `target_line_start`, `target_line_end`, `target_status`).
+     - Read the target Issue/PR (including `source: "user"` issues created via
+       PDF Click-to-Annotate), full thread history (`paperops comment list`),
+       surrounding `.tex` lines (**read-only**), and `~/.paperops/profiles/` rules.
+     - If `kind` is `request_pr` or `request_changes` (or the user requests a
+       patch revision), draft a Plan A / Plan B minimal-diff PR via
+       `paperops pr create` (**NEVER edit `.tex` files before approval!**) and
+       capture its `<PR_ID>`.
+     - If the user explicitly approves a direct edit in the thread (e.g.
+       `"用 C 吧"` / `"apply option C"` for a figure script, chart rebuild, or
+       build tweak), execute the approved edit and immediately record a Change
+       Receipt via `paperops change record` (attaching `--before-img` /
+       `--after-img` when applicable) so the thread shows a verifiable Change
+       Receipt + Undo card.
+     - Post a concise, natural reply in the active `review_language` (`zh` by
+       default, or `en` when `review_language == "en"`) back to the workbench
+       and atomically mark the pending comment as `answered` (pass repeatable
+       `--attach /path/to/preview.png` whenever you generate matplotlib/figure
+       comparison previews so they render inline on a white-backed card with a
+       click-to-zoom fullscreen lightbox!):
+       ```bash
+       paperops comment add "<Name>" \
+         --target-type issue \
+         --target-id "<ISSUE_ID>" \
+         --author agent \
+         --kind reply \
+         --resolve-comment-id "<COMMENT_ID>" \
+         --linked-pr-id "<PR_ID>" \
+         --attach /tmp/fig_preview.png \
+         --body "已按你的方向保留原句主干，并补充了线程数与内存预算说明；详见关联 PR（Plan A 为最小改动，Plan B 为更紧凑版本）。" \
+         --json
+       ```
 3. **Immediately re-arm `paperops watch --repo "<Name>" --json`** in the
    background (`WaitMsBeforeAsync: 500`, without `NotificationTimeoutSeconds`)
-   as soon as your reply is posted, then end your turn so you park at 0 tokens
-   ready for the user's next browser comment.
+   as soon as your reply or `paperops review complete` finishes, then end your
+   turn so you park at 0 tokens ready for the user's next browser action.
    - If `paperops watch` exits with `event: "timeout"` after `--max-wait` and
      the user has not asked to stop, re-arm it once or ask if they are done.
    - Stop re-arming immediately whenever the user says to stop listening.
@@ -294,8 +313,10 @@ each JSON item returned by `paperops inbox` includes `review_language`
 language:
 
 ```bash
-# Inspect all pending user comments enriched with target Issue/PR metadata
+# Inspect pending comments & AI Deep Review requests on demand
 paperops inbox "<paper-name>" --json
+paperops review list "<paper-name>" --pending --json
+paperops review complete "<REQ_ID>" --issues-created <N> --json
 
 # Or filter comments for a specific Issue or PR
 paperops comment list "<paper-name>" --pending --json
@@ -375,10 +396,11 @@ paperops serve --host 127.0.0.1 --port 8789
 # Launch 30-second interactive demo with bundled synthetic VectorPulse paper
 paperops demo [--port 8789] [--no-browser] [--reset]
 
-# Start built-in JSON-RPC 2.0 stdio MCP server (9 tools: paperops_list_repos,
+# Start built-in JSON-RPC 2.0 stdio MCP server (10 tools: paperops_list_repos,
 # paperops_audit_repo, paperops_get_inbox, paperops_get_context,
 # paperops_list_issues, paperops_reply_comment, paperops_create_pr,
-# paperops_check_blame_lock, paperops_record_change)
+# paperops_check_blame_lock, paperops_record_change,
+# paperops_complete_review_request)
 paperops mcp
 
 # Print ready-to-paste BYOA setup snippets (Claude Code, Cursor, Codex, OpenCode, Antigravity)

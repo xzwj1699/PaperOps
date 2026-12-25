@@ -68,6 +68,11 @@ const SOURCE_STYLES: Record<string, { labelKey: string; fallback: string; cls: s
     fallback: 'PDF 批注',
     cls: 'bg-sky-500/15 text-sky-200 border-sky-500/40',
   },
+  external: {
+    labelKey: 'source.external',
+    fallback: '外部导入',
+    cls: 'bg-teal-500/15 text-teal-200 border-teal-500/35',
+  },
 }
 
 const ISSUE_STATUS_STYLES: Record<IssueStatus, { label: string; cls: string }> = {

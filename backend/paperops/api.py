@@ -69,6 +69,9 @@ from .models import (
     RepoCreateRequest,
     RepoOverviewResponse,
     ReviewComment,
+    ReviewRequest,
+    ReviewRequestCreate,
+    ReviewRequestPatch,
     RuleCreateRequest,
     RulePatchRequest,
     SectionState,
@@ -102,7 +105,7 @@ from .rules import (
     save_settings,
     upsert_rule,
 )
-from .store import PaperOpsStore
+from .store import PaperOpsStore, list_repo_source_files
 
 
 def _run_audits_safe(
@@ -248,6 +251,50 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
                 enriched.append(item)
         return enriched
 
+    def _enrich_pending_review_requests(
+        store: PaperOpsStore, repo_id: str
+    ) -> list[dict[str, Any]]:
+        if repo_id == "*":
+            repos = store.list_repos()
+        else:
+            single = store.get_repo(repo_id)
+            repos = [single] if single is not None else []
+
+        enriched: list[dict[str, Any]] = []
+        for r in repos:
+            pending = store.list_review_requests(repo_id=r.id, status="pending")
+            for req in pending:
+                item = req.model_dump(mode="json")
+                item["repo_name"] = r.name
+                item["repo_path"] = r.path
+                enriched.append(item)
+        return enriched
+
+    def _build_watch_payload(
+        watch_key: str,
+        comments: list[dict[str, Any]],
+        review_requests: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        settings = load_settings(_current_data_dir())
+        if comments:
+            event = "pending_comments"
+            resolved_repo = comments[0]["repo_id"] if watch_key == "*" else watch_key
+        elif review_requests:
+            event = "review_request"
+            resolved_repo = (
+                review_requests[0]["repo_id"] if watch_key == "*" else watch_key
+            )
+        else:
+            event = "heartbeat"
+            resolved_repo = watch_key
+        return {
+            "event": event,
+            "repo_id": resolved_repo,
+            "review_language": settings.review_language,
+            "comments": comments,
+            "review_requests": review_requests,
+        }
+
     async def _wait_for_pending(
         watch_key: str, timeout: float
     ) -> dict[str, Any]:
@@ -256,17 +303,12 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         _watcher_state[watch_key] = "listening"
 
         store = _store()
-        immediate = _enrich_pending_comments(store, watch_key)
-        if immediate:
+        immediate_comments = _enrich_pending_comments(store, watch_key)
+        immediate_reviews = _enrich_pending_review_requests(store, watch_key)
+        if immediate_comments or immediate_reviews:
             _watcher_last_seen[watch_key] = time.time()
             _watcher_state[watch_key] = "working"
-            settings = load_settings(_current_data_dir())
-            return {
-                "event": "pending_comments",
-                "repo_id": immediate[0]["repo_id"] if watch_key == "*" else watch_key,
-                "review_language": settings.review_language,
-                "comments": immediate,
-            }
+            return _build_watch_payload(watch_key, immediate_comments, immediate_reviews)
 
         loop = asyncio.get_running_loop()
         ev = asyncio.Event()
@@ -274,46 +316,30 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         _watch_waiters.setdefault(watch_key, set()).add(entry)
         try:
             # Double-check after registering to eliminate lost-wakeup race
-            after_reg = _enrich_pending_comments(_store(), watch_key)
-            if after_reg:
+            s2 = _store()
+            after_comments = _enrich_pending_comments(s2, watch_key)
+            after_reviews = _enrich_pending_review_requests(s2, watch_key)
+            if after_comments or after_reviews:
                 _watcher_last_seen[watch_key] = time.time()
                 _watcher_state[watch_key] = "working"
-                settings = load_settings(_current_data_dir())
-                return {
-                    "event": "pending_comments",
-                    "repo_id": after_reg[0]["repo_id"] if watch_key == "*" else watch_key,
-                    "review_language": settings.review_language,
-                    "comments": after_reg,
-                }
+                return _build_watch_payload(watch_key, after_comments, after_reviews)
 
             try:
                 await asyncio.wait_for(ev.wait(), timeout=clamped)
             except asyncio.TimeoutError:
                 _watcher_last_seen[watch_key] = time.time()
                 _watcher_state[watch_key] = "listening"
-                return {
-                    "event": "heartbeat",
-                    "repo_id": watch_key,
-                    "comments": [],
-                }
+                return _build_watch_payload(watch_key, [], [])
 
-            woken = _enrich_pending_comments(_store(), watch_key)
+            s3 = _store()
+            woken_comments = _enrich_pending_comments(s3, watch_key)
+            woken_reviews = _enrich_pending_review_requests(s3, watch_key)
             _watcher_last_seen[watch_key] = time.time()
-            if woken:
+            if woken_comments or woken_reviews:
                 _watcher_state[watch_key] = "working"
-                settings = load_settings(_current_data_dir())
-                return {
-                    "event": "pending_comments",
-                    "repo_id": woken[0]["repo_id"] if watch_key == "*" else watch_key,
-                    "review_language": settings.review_language,
-                    "comments": woken,
-                }
+                return _build_watch_payload(watch_key, woken_comments, woken_reviews)
             _watcher_state[watch_key] = "listening"
-            return {
-                "event": "heartbeat",
-                "repo_id": watch_key,
-                "comments": [],
-            }
+            return _build_watch_payload(watch_key, [], [])
         finally:
             waiter_set = _watch_waiters.get(watch_key)
             if waiter_set is not None:
@@ -361,6 +387,14 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
         return {"deleted": True, "repo_id": repo_id}
+
+    @app.get("/api/repos/{repo_id}/files")
+    def list_repo_files(repo_id: str) -> dict[str, list[str]]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return list_repo_source_files(Path(repo.path))
 
     @app.get("/api/repos/{repo_id}/overview", response_model=RepoOverviewResponse)
     def repo_overview(repo_id: str) -> RepoOverviewResponse:
@@ -679,16 +713,20 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         source: str | None = Query(default=None),
         severity: str | None = Query(default=None),
         status: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
     ) -> list[Issue]:
         store = _store()
         if store.get_repo(repo_id) is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
-        return store.list_issues(
+        items = store.list_issues(
             repo_id,
             source=source or None,
             severity=severity or None,
             status=status or None,
         )
+        if kind in ("thread", "check"):
+            return [i for i in items if i.kind == kind]
+        return items
 
     @app.post("/api/repos/{repo_id}/issues")
     def create_issue(repo_id: str, body: IssueCreateRequest) -> dict[str, Any]:
@@ -1039,6 +1077,86 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         except PatchConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"reverted": True, "change": reverted}
+
+    # --- AI Deep Review Requests Queue ---
+
+    @app.post("/api/repos/{repo_id}/review-requests")
+    def create_review_request_endpoint(
+        repo_id: str, body: ReviewRequestCreate
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        personas = [p.strip() for p in body.personas if p.strip()] or ["advisor", "pc"]
+        req = store.create_review_request(
+            ReviewRequest(
+                repo_id=repo_id,
+                scope=body.scope.strip() or "full",
+                personas=personas,
+                focus_note=body.focus_note.strip(),
+                status="pending",
+            )
+        )
+        watcher_connected, _ = _is_watcher_connected(repo_id)
+        _notify_watchers(repo_id)
+
+        rules = load_all_rules(_current_data_dir())
+        prompt = build_agent_prompt(
+            repo=repo,
+            mode="review",
+            personas=req.personas,
+            rules=rules,
+            section_file=None if req.scope == "full" else req.scope,
+        )
+        if req.focus_note:
+            prompt += f"\n## 用户补充关注重点\n{req.focus_note}\n"
+        prompt += (
+            f"\n完成后请执行：`paperops review complete \"{req.id}\" --issues-created <N>`\n"
+        )
+        return {
+            "request": req.model_dump(mode="json"),
+            "watcher_connected": watcher_connected,
+            "fallback_prompt": prompt,
+        }
+
+    @app.get(
+        "/api/repos/{repo_id}/review-requests",
+        response_model=list[ReviewRequest],
+    )
+    def list_review_requests_endpoint(
+        repo_id: str,
+        status: str | None = Query(default=None),
+    ) -> list[ReviewRequest]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.list_review_requests(repo_id, status=status or None)
+
+    @app.patch(
+        "/api/repos/{repo_id}/review-requests/{req_id}",
+        response_model=ReviewRequest,
+    )
+    def update_review_request_endpoint(
+        repo_id: str, req_id: str, body: ReviewRequestPatch
+    ) -> ReviewRequest:
+        store = _store()
+        existing = store.get_review_request(req_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Review request not found: {req_id}"
+            )
+        updated = store.update_review_request(
+            req_id,
+            status=body.status,
+            issues_created=body.issues_created,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=404, detail=f"Review request not found: {req_id}"
+            )
+        return updated
 
     # --- Sections ---
 

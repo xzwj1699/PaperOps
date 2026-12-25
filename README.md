@@ -128,19 +128,20 @@ PaperOps ships a zero-dependency **JSON-RPC 2.0 stdio MCP server (`paperops mcp`
 
 ### Built-in MCP Tools (`paperops mcp`)
 
-Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 9 safe review tools:
+Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe review tools:
 
 | MCP Tool | Purpose |
 | --- | --- |
 | `paperops_list_repos` | List registered paper repos + active `review_language` (`zh` / `en`) |
 | `paperops_audit_repo` | Run 0-token LaTeX, BibTeX (`run_dblp`), double-blind, and style audits |
-| `paperops_get_inbox` | Fetch pending author comments enriched with target Issue/PR, `review_language`, and LaTeX context |
+| `paperops_get_inbox` | Fetch pending author comments & `pending_review_requests` (`Summon AI Review`), enriched with `review_language` and LaTeX context |
 | `paperops_get_context` | Read surrounding `.tex` lines + estimated PDF page + SyncTeX `highlight_boxes` |
 | `paperops_list_issues` | Filter open/resolved issues by `source` or `severity` |
 | `paperops_check_blame_lock` | Check Advisor `git blame` protection on a file/line span before drafting edits |
 | `paperops_create_pr` | Submit Plan A / Plan B minimal-diff PRs into SQLite (never mutates `.tex` on disk) |
 | `paperops_reply_comment` | Post a Markdown reply into an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`, optional `attachments` for inline figure previews) |
 | `paperops_record_change` | Record a verifiable Change Receipt (`summary`, `files_changed`, optional `before_images`, `after_images`, `diff_text`) after a user-approved edit |
+| `paperops_complete_review_request` | Mark a queued AI Deep Review request (`rev_...`) as completed (`issues_created`) after filing high-signal Threads |
 
 ---
 
@@ -150,7 +151,9 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 9 safe revie
    - **Before approval**: Strictly read-only on manuscript and figure files—agents file findings (`paperops issue add`), propose Plan A / Plan B `.tex` diffs (`paperops pr create` / `paperops_create_pr`), or attach matplotlib/plot previews (`--attach`), all reviewable **inline inside the Issue thread** without tab-switching.
    - **After explicit user approval**: Applying a `.tex` PR (conflict-checked with SQLite snapshot) or executing a user-approved chart/script edit recorded via `paperops change record` (`paperops_record_change`) attaches a verifiable **Change Receipt card** (modified files, optional Before/After previews, diff, and 1-click **Undo / Revert**) directly in the thread and the **Changes** history feed.
 2. **Advisor `git blame` Protection Lock**: Automatically inspects `git blame --line-porcelain` (for `--advisor` authors) and `git diff <base_ref>`. Any PR touching protected lines with a **>35% word-level rewrite ratio** sets `guard_blocked: true` and refuses apply unless you explicitly pass `--force`.
-3. **0-Token Deterministic Auditors & Focused Grouping**: Scans `.log` for `Overfull \hbox`, unreferenced `\label{fig:|tab:|eq:}`, repeated words, parenthetical density (>3.0/100 words), em-dash overuse, terminology drift, BibTeX duplicates/missing fields/arXiv preprints (`--dblp` formal-venue lookup), and double-blind PDF/uncommented-`.tex` anonymity leaks. High-signal issues stay on top while repetitive `Minor`/`Style` findings collapse by `rule_id` with **1-click Mute Rule**.
+3. **Clean `Threads` vs `Checks` Separation + One-Click `Summon AI Review`**:
+   - **`Threads` (`审阅线索`)**: Houses only high-signal human PDF notes (`user`), curated AI reviews (`advisor` / `pc` / `de_ai`), and imported external feedback (`external`)—zero mechanical rule noise! Click **`Summon AI Review`** (`✨ 召唤 AI 审稿`) to choose scope (full paper or specific `.tex`) and personas, waking your live `paperops watch` session immediately via `event: "review_request"`.
+   - **`Checks` (`投稿体检`)**: Unified Pre-Submission CI view consolidating all 0-token deterministic audits (**LaTeX & Style** grouped by `rule_id` with **1-click Mute Rule**, **BibTeX** + `--dblp` formal-venue lookup, **Double-Blind Anonymity**, and PDF compile metrics).
 4. **PDF.js Bidirectional SyncTeX (Zero TeX Live Required)**: Pure-Python `.synctex(.gz)` coordinate engine renders column-aware amber highlight overlays on Retina PDF.js canvases and maps `Annotate` / `Alt+Click` clicks straight back to `.tex` `file:line`.
 5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
 6. **Inline Figure Previews & Click-to-Zoom Lightbox**: Attach generated matplotlib/plot comparison images via `paperops comment add ... --attach /path/to/preview.png` (repeatable) or MCP `paperops_reply_comment(..., attachments=[...])` (or reference allowlisted local preview images). Images render inline on crisp white-backed cards inside the comment thread with a click-to-zoom fullscreen lightbox—making transparent academic figures immediately legible.
@@ -163,7 +166,7 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 9 safe revie
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  PaperOps Local Web Workbench (React 19 + PDF.js + Tailwind v4, :8789)     │
-│  [Overview & Sections] [Focused Issues] [PR Diff A/B] [Bib/Anon] [Rules]   │
+│  [Overview] [Threads] [Changes] [Checks (LaTeX/Bib/Anon)] [Taste & Rules]  │
 │  + Resizable PDF.js Split-Pane (SyncTeX Highlights & Click-to-Annotate)    │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -211,12 +214,16 @@ paperops tex install --engine tectonic|tinytex [--dry-run] [--json]
 paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
 paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
 
-# Structured issues
-paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user] \
+# Structured issues (Threads vs Checks)
+paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user|external] \
   [--severity critical|major|minor|style] [--status open|pr_ready|resolved|rejected|dismissed] [--json]
 paperops issue add [--repo ID_OR_NAME] --file FILE --line-start N [--line-end M] \
   --source advisor --severity major --title "..." [--rationale "..."] [--snippet "..."] [--json]
 paperops issue dismiss <ISSUE_ID> [--status dismissed|resolved|rejected|open] [--json]
+
+# AI Deep Review requests (`Summon AI Review`)
+paperops review list [REPO] [--repo ID_OR_NAME] [--pending] [--status pending|completed|cancelled] [--json]
+paperops review complete <REQ_ID> [--issues-created N] [--json]
 
 # Minimal-diff Plan A / Plan B PRs (supports --original-file / --plan-a-file / --plan-b-file)
 paperops pr list [--repo ID_OR_NAME] [--status open|applied|rejected|reverted] [--json]

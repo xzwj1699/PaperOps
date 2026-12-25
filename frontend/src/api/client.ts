@@ -12,6 +12,8 @@ import type {
   CreateIssuePayload,
   CreateIssueResponse,
   CreateRepoPayload,
+  CreateReviewRequestPayload,
+  CreateReviewRequestResponse,
   CreateRulePayload,
   DismissByRuleResponse,
   DispatchPendingResponse,
@@ -19,12 +21,16 @@ import type {
   InverseSyncTexBoxResponse,
   InverseSyncTexResponse,
   Issue,
+  IssueKind,
   IssueStatus,
   PaperRepo,
   PRProposal,
   RejectPRResponse,
+  RepoFilesResponse,
   RepoOverview,
   ReviewComment,
+  ReviewRequest,
+  ReviewRequestStatus,
   SectionState,
   SectionStatus,
   StyleRule,
@@ -99,6 +105,45 @@ export const api = {
     return request<RepoOverview>(`/api/repos/${encodeURIComponent(repoId)}/overview`)
   },
 
+  listRepoFiles(repoId: string): Promise<RepoFilesResponse> {
+    return request<RepoFilesResponse>(`/api/repos/${encodeURIComponent(repoId)}/files`)
+  },
+
+  // AI Deep Review Requests Queue
+  createReviewRequest(
+    repoId: string,
+    payload: CreateReviewRequestPayload,
+  ): Promise<CreateReviewRequestResponse> {
+    return request<CreateReviewRequestResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/review-requests`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    )
+  },
+
+  listReviewRequests(repoId: string, status?: string): Promise<ReviewRequest[]> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+    return request<ReviewRequest[]>(
+      `/api/repos/${encodeURIComponent(repoId)}/review-requests${qs}`,
+    )
+  },
+
+  updateReviewRequest(
+    repoId: string,
+    reqId: string,
+    patch: { status?: ReviewRequestStatus; issues_created?: number },
+  ): Promise<ReviewRequest> {
+    return request<ReviewRequest>(
+      `/api/repos/${encodeURIComponent(repoId)}/review-requests/${encodeURIComponent(reqId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    )
+  },
+
   // Audit & Compile
   runAudit(repoId: string, checkDblp = false): Promise<AuditResult> {
     const qs = `?check_dblp=${checkDblp ? 'true' : 'false'}`
@@ -127,12 +172,13 @@ export const api = {
   // Issues
   listIssues(
     repoId: string,
-    filters?: { source?: string; severity?: string; status?: string },
+    filters?: { source?: string; severity?: string; status?: string; kind?: IssueKind },
   ): Promise<Issue[]> {
     const params = new URLSearchParams()
     if (filters?.source && filters.source !== 'all') params.set('source', filters.source)
     if (filters?.severity && filters.severity !== 'all') params.set('severity', filters.severity)
     if (filters?.status && filters.status !== 'all') params.set('status', filters.status)
+    if (filters?.kind) params.set('kind', filters.kind)
     const qs = params.toString() ? `?${params.toString()}` : ''
     return request<Issue[]>(`/api/repos/${encodeURIComponent(repoId)}/issues${qs}`)
   },

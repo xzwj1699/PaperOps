@@ -45,9 +45,16 @@ claude mcp add paperops -- paperops mcp
 1. **Discover repos & active language**: Call `paperops_list_repos`.
 2. **Run 0-token deterministic audit first**: Call `paperops_audit_repo`
    (`repo`, optional `run_dblp=true`) before spending tokens on prose review.
-3. **Check pending author comments**: Call `paperops_get_inbox` (`repo?`) to
-   fetch pending GitHub-style comments enriched with target Issue/PR metadata,
-   `review_language`, and surrounding LaTeX lines.
+3. **Check pending author comments & AI Deep Review requests**: Call
+   `paperops_get_inbox` (`repo?`) to fetch both pending GitHub-style comments
+   AND `pending_review_requests` (queued when the author clicks **Summon AI
+   Review** in the Web UI), enriched with `review_language` and surrounding
+   LaTeX lines.
+   - For a pending `ReviewRequest` (`rev_...`): read the requested `scope`
+     (`.tex` file or full paper) + `~/.paperops/profiles/` rules read-only,
+     file **3–6 high-signal, concrete issues** via `paperops issue add`
+     (matching `personas` and `review_language`), then mark it done with
+     `paperops_complete_review_request` (`repo`, `request_id`, `issues_created`).
 4. **Inspect surrounding LaTeX & SyncTeX context**: Call `paperops_get_context`
    (`repo`, `file`, `line_start`, `line_end`, `radius=12`) and
    `paperops_list_issues` (`repo`, `status="open"`).

@@ -7,15 +7,13 @@ import {
   FileSearch,
   Filter,
   GitPullRequest,
-  Layers,
-  List,
   Loader2,
   MessageSquare,
-  Package,
   RotateCcw,
   Search,
   Sparkles,
-  VolumeX,
+  SquareDashedMousePointer,
+  X,
   XCircle,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -35,24 +33,31 @@ import type {
   HighlightBox,
   Issue,
   IssueSeverity,
-  IssueSource,
   IssueStatus,
   PRProposal,
+  ReviewRequest,
   StyleRule,
 } from '../types'
+import { getIssueKind } from '../utils/issueKind'
+
+type ThreadSourceFilter = 'all' | 'user' | 'ai' | 'external'
+type AiPersonaSubFilter = 'all' | 'advisor' | 'pc' | 'de_ai'
 
 interface IssuesViewProps {
   repoId: string
   issues: Issue[]
   prs: PRProposal[]
   changes: ChangeReceipt[]
+  reviewRequests: ReviewRequest[]
   loading: boolean
   agentStatus: AgentStatus | null
   commentsByTarget: Record<string, CommentCountSummary>
   focusIssueId?: string | null
   onClearFocusIssue?: () => void
   onUpdateStatus: (issueId: string, status: IssueStatus) => Promise<void>
-  onMuteRule: (ruleId: string) => Promise<void>
+  onCancelReviewRequest: (reqId: string) => Promise<void>
+  onOpenSummonReview: () => void
+  onOpenPdfAnnotate: () => void
   onGeneratePRPrompt: (issueIds: string[]) => void
   onOpenPR: (prId: string) => void
   onApplyPR: (prId: string, option: string, force: boolean) => Promise<void>
@@ -73,20 +78,23 @@ interface IssuesViewProps {
   ) => void
 }
 
-const DETERMINISTIC_SOURCES = new Set<IssueSource>(['audit', 'bib', 'anon'])
+const AI_SOURCES = new Set(['advisor', 'pc', 'de_ai'])
 
 export function IssuesView({
   repoId,
   issues,
   prs,
   changes,
+  reviewRequests,
   loading,
   agentStatus,
   commentsByTarget,
   focusIssueId,
   onClearFocusIssue,
   onUpdateStatus,
-  onMuteRule,
+  onCancelReviewRequest,
+  onOpenSummonReview,
+  onOpenPdfAnnotate,
   onGeneratePRPrompt,
   onOpenPR,
   onApplyPR,
@@ -101,16 +109,25 @@ export function IssuesView({
 }: IssuesViewProps) {
   const { t } = useI18n()
 
-  const [viewMode, setViewMode] = useState<'focused' | 'flat'>('focused')
-  const [sourceFilter, setSourceFilter] = useState<'all' | IssueSource>('all')
+  const [sourceFilter, setSourceFilter] = useState<ThreadSourceFilter>('all')
+  const [aiSubFilter, setAiSubFilter] = useState<AiPersonaSubFilter>('all')
   const [severityFilter, setSeverityFilter] = useState<'all' | IssueSeverity>('all')
   const [statusFilter, setStatusFilter] = useState<'all' | IssueStatus>('open')
   const [query, setQuery] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [mutingRuleId, setMutingRuleId] = useState<string | null>(null)
+  const [cancellingReqId, setCancellingReqId] = useState<string | null>(null)
+
+  const threadIssues = useMemo(
+    () => issues.filter((item) => getIssueKind(item) === 'thread'),
+    [issues],
+  )
+
+  const pendingReviewRequests = useMemo(
+    () => reviewRequests.filter((r) => r.status === 'pending'),
+    [reviewRequests],
+  )
 
   const prsByIssueId = useMemo(() => {
     const map = new Map<string, PRProposal[]>()
@@ -152,14 +169,18 @@ export function IssuesView({
     setContextLoading({})
     setContextError({})
     setExpandedIds(new Set())
-    setExpandedGroups(new Set())
     setSelectedIds(new Set())
   }, [repoId])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return issues.filter((item) => {
-      if (sourceFilter !== 'all' && item.source !== sourceFilter) return false
+    return threadIssues.filter((item) => {
+      if (sourceFilter === 'user' && item.source !== 'user') return false
+      if (sourceFilter === 'external' && item.source !== 'external') return false
+      if (sourceFilter === 'ai') {
+        if (!AI_SOURCES.has(item.source)) return false
+        if (aiSubFilter !== 'all' && item.source !== aiSubFilter) return false
+      }
       if (severityFilter !== 'all' && item.severity !== severityFilter) return false
       if (statusFilter !== 'all' && item.status !== statusFilter) return false
       if (q) {
@@ -169,51 +190,7 @@ export function IssuesView({
       }
       return true
     })
-  }, [issues, sourceFilter, severityFilter, statusFilter, query])
-
-  const { highSignalIssues, ruleGroups } = useMemo(() => {
-    const ruleIdCounts = new Map<string, number>()
-    for (const item of filtered) {
-      const rid = item.rule_id?.trim()
-      if (rid) {
-        ruleIdCounts.set(rid, (ruleIdCounts.get(rid) ?? 0) + 1)
-      }
-    }
-
-    const high: Issue[] = []
-    const groupMap = new Map<string, Issue[]>()
-
-    for (const item of filtered) {
-      const rid = item.rule_id?.trim() || ''
-      const isLowSeverity = item.severity === 'minor' || item.severity === 'style'
-      const isRepetitiveRule = Boolean(rid) && (ruleIdCounts.get(rid) ?? 0) >= 2
-      const shouldGroup =
-        isLowSeverity &&
-        item.source !== 'user' &&
-        (DETERMINISTIC_SOURCES.has(item.source) || isRepetitiveRule)
-
-      if (!shouldGroup) {
-        high.push(item)
-      } else {
-        const key = rid || `${item.source}_general`
-        const arr = groupMap.get(key) ?? []
-        arr.push(item)
-        groupMap.set(key, arr)
-      }
-    }
-
-    const groups = Array.from(groupMap.entries())
-      .map(([ruleId, items]) => ({
-        ruleId,
-        items,
-        sampleTitle: items[0]?.title ?? ruleId,
-        source: items[0]?.source ?? 'audit',
-        severity: items[0]?.severity ?? 'minor',
-      }))
-      .sort((a, b) => b.items.length - a.items.length)
-
-    return { highSignalIssues: high, ruleGroups: groups }
-  }, [filtered])
+  }, [threadIssues, sourceFilter, aiSubFilter, severityFilter, statusFilter, query])
 
   const loadIssueContext = useCallback(
     async (issue: Issue, openPaneOnJump: boolean) => {
@@ -279,10 +256,11 @@ export function IssuesView({
   // Auto-expand newly created issue from PDF Click-to-Annotate
   useEffect(() => {
     if (!focusIssueId) return
-    const target = issues.find((i) => i.id === focusIssueId)
+    const target = threadIssues.find((i) => i.id === focusIssueId)
     if (!target) return
     setStatusFilter('open')
     setSourceFilter('all')
+    setAiSubFilter('all')
     setSeverityFilter('all')
     setExpandedIds((prev) => {
       const next = new Set(prev)
@@ -291,7 +269,7 @@ export function IssuesView({
     })
     void loadIssueContext(target, true)
     onClearFocusIssue?.()
-  }, [focusIssueId, issues, loadIssueContext, onClearFocusIssue])
+  }, [focusIssueId, threadIssues, loadIssueContext, onClearFocusIssue])
 
   const allVisibleSelected =
     filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id))
@@ -326,15 +304,6 @@ export function IssuesView({
     }
   }
 
-  const toggleGroup = (ruleId: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev)
-      if (next.has(ruleId)) next.delete(ruleId)
-      else next.add(ruleId)
-      return next
-    })
-  }
-
   const handleLocatePdf = (issue: Issue) => {
     setExpandedIds((prev) => {
       const next = new Set(prev)
@@ -353,24 +322,37 @@ export function IssuesView({
     }
   }
 
-  const handleMuteRuleClick = async (ruleId: string) => {
-    setMutingRuleId(ruleId)
+  const handleCancelReq = async (reqId: string) => {
+    setCancellingReqId(reqId)
     try {
-      await onMuteRule(ruleId)
+      await onCancelReviewRequest(reqId)
     } finally {
-      setMutingRuleId(null)
+      setCancellingReqId(null)
     }
   }
 
-  const SOURCES: Array<{ id: 'all' | IssueSource; label: string }> = [
-    { id: 'all', label: t('issues.allSources') },
-    { id: 'advisor', label: t('source.advisor') },
-    { id: 'pc', label: t('source.pc') },
-    { id: 'de_ai', label: t('source.de_ai') },
-    { id: 'user', label: t('source.user') },
-    { id: 'audit', label: t('source.audit') },
-    { id: 'bib', label: t('source.bib') },
-    { id: 'anon', label: t('source.anon') },
+  const formatPersonaList = (personas: string[]) =>
+    personas
+      .map((p) => {
+        if (p === 'advisor') return t('threads.aiSubAdvisor')
+        if (p === 'pc') return t('threads.aiSubPc')
+        if (p === 'de_ai') return t('threads.aiSubDeAi')
+        return p
+      })
+      .join(' · ')
+
+  const SOURCE_PILLS: Array<{ id: ThreadSourceFilter; label: string }> = [
+    { id: 'all', label: t('threads.filterAll') },
+    { id: 'user', label: t('threads.filterUser') },
+    { id: 'ai', label: t('threads.filterAi') },
+    { id: 'external', label: t('threads.filterExternal') },
+  ]
+
+  const AI_SUB_PILLS: Array<{ id: AiPersonaSubFilter; label: string }> = [
+    { id: 'all', label: t('threads.aiSubAll') },
+    { id: 'advisor', label: t('threads.aiSubAdvisor') },
+    { id: 'pc', label: t('threads.aiSubPc') },
+    { id: 'de_ai', label: t('threads.aiSubDeAi') },
   ]
 
   const SEVERITIES: Array<{ id: 'all' | IssueSeverity; label: string }> = [
@@ -378,7 +360,6 @@ export function IssuesView({
     { id: 'critical', label: 'Critical' },
     { id: 'major', label: 'Major' },
     { id: 'minor', label: 'Minor' },
-    { id: 'style', label: 'Style' },
   ]
 
   const STATUSES: Array<{ id: 'all' | IssueStatus; label: string }> = [
@@ -418,7 +399,7 @@ export function IssuesView({
             type="button"
             onClick={() => toggleExpand(issue)}
             className="mt-0.5 rounded p-0.5 text-[#8b949e] hover:bg-[#262c36] hover:text-[#e6edf3]"
-            aria-label="Expand issue context and comments"
+            aria-label="Expand thread context and comments"
           >
             {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
           </button>
@@ -478,7 +459,7 @@ export function IssuesView({
             </div>
           </div>
 
-          {/* Row Actions */}
+          {/* Crisp 3-Action Row Header */}
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -526,7 +507,7 @@ export function IssuesView({
           </div>
         </div>
 
-        {/* Expanded Full ±10-Line Context, Rationale & GitHub Comment Thread */}
+        {/* Expanded Full ±10-Line Context, Inline PRs, Change Receipts & Comment Thread */}
         {expanded && (
           <div className="space-y-3 border-t border-[#21262d] bg-[#0d1117]/70 px-10 py-3.5">
             <div className="space-y-1">
@@ -558,7 +539,6 @@ export function IssuesView({
               }
             />
 
-            {/* Embedded Inline PR Proposal Card(s) — Review & Apply right inside the Thread! */}
             {linkedPrs.map((pr) => (
               <InlinePrCard
                 key={pr.id}
@@ -572,7 +552,6 @@ export function IssuesView({
               />
             ))}
 
-            {/* Embedded Change Receipt Card(s) — Verifiable Applied Edits + Before/After + Undo */}
             {linkedChanges.map((chg) => (
               <ChangeReceiptCard
                 key={chg.id}
@@ -600,11 +579,11 @@ export function IssuesView({
   }
 
   const selectedArray = Array.from(selectedIds)
-  const groupedTotalItems = ruleGroups.reduce((acc, g) => acc + g.items.length, 0)
+  const isWatcherLive = Boolean(agentStatus?.watcher_connected)
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Filter & View Mode Header */}
+    <div data-threads-view="true" className="flex h-full flex-col">
+      {/* Clean Filter Header */}
       <div className="space-y-3 border-b border-[#262c36] bg-[#161b22]/80 px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative min-w-[200px] max-w-md flex-1">
@@ -613,40 +592,12 @@ export function IssuesView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('issues.searchPlaceholder')}
+              placeholder={t('threads.searchPlaceholder')}
               className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1.5 pr-3 pl-8 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Segmented View Mode Toggle: Focused (Grouped) vs Flat List */}
-            <div className="flex items-center rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setViewMode('focused')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
-                  viewMode === 'focused'
-                    ? 'bg-sky-600/25 text-sky-200 ring-1 ring-sky-500/45'
-                    : 'text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                <Layers className="h-3 w-3" />
-                {t('issues.viewFocused')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('flat')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
-                  viewMode === 'flat'
-                    ? 'bg-[#21262d] text-[#e6edf3]'
-                    : 'text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                <List className="h-3 w-3" />
-                {t('issues.viewFlat')}
-              </button>
-            </div>
-
             {selectedArray.length > 0 && (
               <button
                 type="button"
@@ -658,21 +609,25 @@ export function IssuesView({
               </button>
             )}
             <span className="rounded-md border border-[#262c36] bg-[#0d1117] px-2.5 py-1.5 text-[11px] text-[#8b949e]">
-              {t('issues.showingCount', { shown: filtered.length, total: issues.length })}
+              {t('issues.showingCount', { shown: filtered.length, total: threadIssues.length })}
             </span>
           </div>
         </div>
 
-        {/* Filter Pills */}
+        {/* 3 Crystal-Clear Source Pills + Compact Severity & Status */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1">
+          <div data-thread-source-pills="true" className="flex flex-wrap items-center gap-1">
             <Filter className="mr-1 h-3.5 w-3.5 text-[#8b949e]" />
-            {SOURCES.map((s) => (
+            {SOURCE_PILLS.map((s) => (
               <button
                 key={s.id}
                 type="button"
-                onClick={() => setSourceFilter(s.id)}
-                className={`rounded-md px-2 py-1 font-medium transition ${
+                data-source-pill={s.id}
+                onClick={() => {
+                  setSourceFilter(s.id)
+                  if (s.id !== 'ai') setAiSubFilter('all')
+                }}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
                   sourceFilter === s.id
                     ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
                     : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
@@ -717,147 +672,139 @@ export function IssuesView({
             ))}
           </div>
         </div>
+
+        {/* Sub-pills when AI Deep Review is selected */}
+        {sourceFilter === 'ai' && (
+          <div
+            data-ai-sub-pills="true"
+            className="flex flex-wrap items-center gap-1.5 border-t border-[#21262d] pt-2 text-[11px]"
+          >
+            {AI_SUB_PILLS.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setAiSubFilter(sub.id)}
+                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                  aiSubFilter === sub.id
+                    ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-500/40'
+                    : 'bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Issues Content */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+      {/* Threads Content */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+        {/* Live Pending AI Deep Review Request Banner(s) */}
+        {pendingReviewRequests.length > 0 && (
+          <div className="space-y-2">
+            {pendingReviewRequests.map((req) => {
+              const scopeLabel =
+                req.scope === 'full' ? t('threads.reviewFullPaper') : req.scope
+              const personaLabel = formatPersonaList(req.personas)
+              const isCancelling = cancellingReqId === req.id
+              return (
+                <div
+                  key={req.id}
+                  data-pending-review-banner={req.id}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                    isWatcherLive
+                      ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-100'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-100'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      className={`h-2.5 w-2.5 shrink-0 animate-pulse rounded-full ${
+                        isWatcherLive
+                          ? 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
+                          : 'bg-amber-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold leading-snug">
+                        {isWatcherLive
+                          ? t('threads.reviewBannerLive', {
+                              personas: personaLabel,
+                              scope: scopeLabel,
+                            })
+                          : t('threads.reviewBannerQueued', {
+                              personas: personaLabel,
+                              scope: scopeLabel,
+                            })}
+                      </div>
+                      {req.focus_note && (
+                        <div className="mt-0.5 truncate text-[11px] opacity-80">
+                          {req.focus_note}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isCancelling}
+                    onClick={() => void handleCancelReq(req.id)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/30 bg-black/20 px-2.5 py-1 text-[11px] font-medium hover:bg-black/35 disabled:opacity-50"
+                  >
+                    {isCancelling ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <X className="h-3 w-3" />
+                    )}
+                    {t('threads.cancelReview')}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
         {loading && issues.length === 0 ? (
           <div className="py-16 text-center text-xs text-[#8b949e]">{t('issues.loading')}</div>
         ) : filtered.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 py-14 text-center">
-            <p className="text-xs font-medium text-[#c9d1d9]">{t('issues.emptyTitle')}</p>
-            <p className="mt-1 text-[11px] text-[#8b949e]">{t('issues.emptyDesc')}</p>
+          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-6 py-14 text-center">
+            <p className="text-sm font-semibold text-[#e6edf3]">{t('threads.emptyTitle')}</p>
+            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#8b949e]">
+              {t('threads.emptyDesc')}
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onOpenSummonReview}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {t('threads.ctaSummon')}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenPdfAnnotate}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/15 px-3.5 py-2 text-xs font-semibold text-purple-200 hover:bg-purple-500/25"
+              >
+                <SquareDashedMousePointer className="h-3.5 w-3.5 text-purple-300" />
+                {t('threads.ctaPdfBox')}
+              </button>
+            </div>
           </div>
-        ) : viewMode === 'flat' ? (
-          <div className="overflow-hidden rounded-xl border border-[#262c36] bg-[#161b22]">
+        ) : (
+          <div className="overflow-hidden rounded-xl border border-[#2b323d] bg-[#161b22] shadow-sm">
             <div className="flex items-center gap-3 border-b border-[#262c36] bg-[#1c222d]/60 px-4 py-2 text-[11px] font-medium text-[#8b949e]">
               <input
                 type="checkbox"
                 checked={allVisibleSelected}
                 onChange={toggleSelectAll}
                 className="h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-                aria-label="Select all visible issues"
+                aria-label="Select all visible threads"
               />
               <span className="flex-1">{t('issues.tableHeader')}</span>
               <span>{t('issues.actions')}</span>
             </div>
             <div className="divide-y divide-[#21262d]">{filtered.map(renderIssueRow)}</div>
-          </div>
-        ) : (
-          <div className="space-y-5">
-            {/* Tier 1: High-Signal Review Items */}
-            {highSignalIssues.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[#e6edf3]">
-                    {t('issues.highSignalHeader', { n: highSignalIssues.length })}
-                  </h3>
-                </div>
-                <div className="overflow-hidden rounded-xl border border-[#2b323d] bg-[#161b22] shadow-sm">
-                  <div className="flex items-center gap-3 border-b border-[#262c36] bg-[#1c222d]/60 px-4 py-2 text-[11px] font-medium text-[#8b949e]">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={toggleSelectAll}
-                      className="h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-                      aria-label="Select all visible issues"
-                    />
-                    <span className="flex-1">{t('issues.tableHeader')}</span>
-                    <span>{t('issues.actions')}</span>
-                  </div>
-                  <div className="divide-y divide-[#21262d]">
-                    {highSignalIssues.map(renderIssueRow)}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Tier 2: Collapsed Repetitive Rule Groups */}
-            {ruleGroups.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#8b949e]">
-                    <Package className="h-3.5 w-3.5 text-slate-400" />
-                    {t('issues.ruleGroupsHeader', {
-                      groups: ruleGroups.length,
-                      items: groupedTotalItems,
-                    })}
-                  </h3>
-                </div>
-
-                <div className="space-y-2">
-                  {ruleGroups.map((group) => {
-                    const isGroupOpen = expandedGroups.has(group.ruleId)
-                    const isMuting = mutingRuleId === group.ruleId
-                    return (
-                      <div
-                        key={group.ruleId}
-                        data-rule-group={group.ruleId}
-                        className="overflow-hidden rounded-xl border border-[#262c36] bg-[#131820]"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 hover:bg-[#1a202c]/70">
-                          <button
-                            type="button"
-                            onClick={() => toggleGroup(group.ruleId)}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                          >
-                            {isGroupOpen ? (
-                              <ChevronDown className="h-4 w-4 shrink-0 text-sky-400" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 shrink-0 text-[#8b949e]" />
-                            )}
-                            <Package className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <span className="text-xs font-semibold text-[#c9d1d9]">
-                              {t('issues.ruleGroupLabel')} ·{' '}
-                              <code className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-amber-200/90">
-                                {group.ruleId}
-                              </code>
-                            </span>
-                            <span className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#e6edf3]">
-                              {t('issues.itemsCount', { n: group.items.length })}
-                            </span>
-                            <SourceBadge source={group.source} />
-                            <SeverityBadge severity={group.severity} />
-                            <span className="hidden truncate text-[11px] text-[#8b949e] lg:inline">
-                              {group.sampleTitle}
-                            </span>
-                          </button>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(group.ruleId)}
-                              className="rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:bg-[#2a313c]"
-                            >
-                              {isGroupOpen ? t('issues.collapseGroup') : t('issues.expandGroup')}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isMuting}
-                              onClick={() => void handleMuteRuleClick(group.ruleId)}
-                              className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50"
-                            >
-                              {isMuting ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <VolumeX className="h-3 w-3" />
-                              )}
-                              {isMuting ? t('issues.mutingRule') : t('issues.muteRule')}
-                            </button>
-                          </div>
-                        </div>
-
-                        {isGroupOpen && (
-                          <div className="divide-y divide-[#21262d] border-t border-[#262c36] bg-[#161b22]">
-                            {group.items.map(renderIssueRow)}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>

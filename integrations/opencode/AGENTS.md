@@ -46,10 +46,14 @@ PaperOps integrates with OpenCode via its built-in stdio MCP server
 ## Recommended Workflow
 
 - **MCP mode**: `paperops_list_repos` -> `paperops_audit_repo` ->
-  `paperops_get_inbox` -> `paperops_list_issues` -> `paperops_get_context` ->
+  `paperops_get_inbox` (comments + `pending_review_requests`) ->
+  `paperops_list_issues` -> `paperops_get_context` ->
   `paperops_check_blame_lock` -> `paperops_create_pr` ->
-  `paperops_reply_comment` -> `paperops_record_change` (after user approval).
+  `paperops_reply_comment` -> `paperops_record_change` (after user approval) /
+  `paperops_complete_review_request` (after finishing a queued AI Deep Review).
 - **CLI mode**: `paperops audit --repo "<Name>" --json`,
-  `paperops inbox "<Name>" --json`, `paperops pr create ... --json`,
+  `paperops inbox "<Name>" --json`, `paperops review list "<Name>" --pending --json`,
+  `paperops review complete <REQ_ID> --issues-created N --json`,
+  `paperops pr create ... --json`,
   `paperops comment add "<Name>" --author agent --kind reply --resolve-comment-id <CID> [--attach /path/to/preview.png] --body "..." --json`,
   `paperops change record "<Name>" --issue-id <ID> --summary "..." --files ... --json`.

@@ -1163,8 +1163,9 @@ def test_mcp_stdio_server_demo_and_connect(
         "paperops_create_pr",
         "paperops_check_blame_lock",
         "paperops_record_change",
+        "paperops_complete_review_request",
     }
-    assert len(tool_names) == 9
+    assert len(tool_names) == 10
     assert tool_names == expected_tools
 
     def _call_tool(req_id: int, name: str, arguments: dict) -> dict:
@@ -1745,6 +1746,173 @@ def test_change_receipts_pr_auto_record_cli_mcp_and_revert(
     assert list_res.exit_code == 0, list_res.output
     listed_changes = json.loads(list_res.output)
     assert any(c["id"] == chg_obj["id"] for c in listed_changes)
+
+
+@pytest.mark.asyncio
+async def test_threads_vs_checks_and_review_request_watcher_loop(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import json
+    import time
+    import httpx
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+    from paperops.mcp_server import handle_jsonrpc_message
+
+    data_dir = tmp_path / "stepA_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:49999")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "mock-csrf-secret")
+
+    def _forbid_create(*args, **kwargs):
+        raise AssertionError("POST /review-requests must NEVER spawn CreateConversation!")
+
+    monkeypatch.setattr("paperops.llm_runner.dispatch_antigravity_conversation", _forbid_create)
+    monkeypatch.setattr("paperops.llm_runner.httpx.post", _forbid_create)
+
+    app = create_app(data_dir=data_dir)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        repo = (
+            await ac.post(
+                "/api/repos",
+                json={
+                    "name": "StepASys",
+                    "path": str(paper_git_repo),
+                    "main_tex": "main.tex",
+                    "bib_file": "references.bib",
+                    "venue": "OSDI",
+                },
+            )
+        ).json()
+        repo_id = repo["id"]
+
+        # 1. GET /api/repos/{id}/files lists .tex and .bib cleanly (skipping output/)
+        files_resp = await ac.get(f"/api/repos/{repo_id}/files")
+        assert files_resp.status_code == 200, files_resp.text
+        fdata = files_resp.json()
+        assert "1-intro.tex" in fdata["tex_files"]
+        assert "2-design.tex" in fdata["tex_files"]
+        assert "references.bib" in fdata["bib_files"]
+        assert not any(f.startswith("output/") for f in fdata["tex_files"])
+
+        # 2. Issue.kind classification ("thread" vs "check") + ?kind= filter
+        await ac.post(f"/api/repos/{repo_id}/audit?check_dblp=false")
+        thread_issue = (
+            await ac.post(
+                f"/api/repos/{repo_id}/issues",
+                json={
+                    "file": "1-intro.tex",
+                    "line_start": 2,
+                    "source": "external",
+                    "severity": "major",
+                    "title": "External reviewer asks for latency breakdown",
+                },
+            )
+        ).json()
+        assert thread_issue["kind"] == "thread"
+
+        threads_only = (
+            await ac.get(f"/api/repos/{repo_id}/issues", params={"kind": "thread"})
+        ).json()
+        checks_only = (
+            await ac.get(f"/api/repos/{repo_id}/issues", params={"kind": "check"})
+        ).json()
+        assert any(i["id"] == thread_issue["id"] for i in threads_only)
+        assert all(i["kind"] == "thread" for i in threads_only)
+        assert len(checks_only) >= 2
+        assert all(i["kind"] == "check" for i in checks_only)
+
+        # 3. POST /review-requests wakes async watch/wait immediately with event="review_request"
+        t0 = time.monotonic()
+        wait_task = asyncio.create_task(
+            ac.get(f"/api/repos/{repo_id}/watch/wait", params={"timeout": 5})
+        )
+        await asyncio.sleep(0.1)
+
+        req_resp = await ac.post(
+            f"/api/repos/{repo_id}/review-requests",
+            json={
+                "scope": "1-intro.tex",
+                "personas": ["advisor", "pc"],
+                "focus_note": "Check contribution framing and claim accuracy.",
+            },
+        )
+        assert req_resp.status_code == 200, req_resp.text
+        rdata = req_resp.json()
+        req_id = rdata["request"]["id"]
+        assert req_id.startswith("rev_")
+        assert rdata["request"]["status"] == "pending"
+        assert rdata["watcher_connected"] is True
+
+        watch_resp = await asyncio.wait_for(wait_task, timeout=2.0)
+        assert time.monotonic() - t0 < 2.0
+        wdata = watch_resp.json()
+        assert wdata["event"] == "review_request"
+        assert wdata["comments"] == []
+        assert len(wdata["review_requests"]) == 1
+        assert wdata["review_requests"][0]["id"] == req_id
+
+        # 4. CLI `paperops review list --pending` and `paperops review complete`
+        runner = CliRunner()
+        rev_list = runner.invoke(cli_main, ["review", "list", repo_id, "--pending", "--json"])
+        assert rev_list.exit_code == 0, rev_list.output
+        assert any(r["id"] == req_id for r in json.loads(rev_list.output))
+
+        rev_done = runner.invoke(
+            cli_main, ["review", "complete", req_id, "--issues-created", "4", "--json"]
+        )
+        assert rev_done.exit_code == 0, rev_done.output
+        done_obj = json.loads(rev_done.output)
+        assert done_obj["status"] == "completed"
+        assert done_obj["issues_created"] == 4
+        assert done_obj["completed_at"] is not None
+
+        # 5. 10th MCP tool `paperops_complete_review_request` + `paperops_get_inbox`
+        req2 = (
+            await ac.post(
+                f"/api/repos/{repo_id}/review-requests",
+                json={"scope": "full", "personas": ["de_ai"], "focus_note": ""},
+            )
+        ).json()["request"]
+
+        inbox_mcp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 201,
+                "method": "tools/call",
+                "params": {"name": "paperops_get_inbox", "arguments": {"repo": repo_id}},
+            },
+            data_dir=data_dir,
+        )
+        assert inbox_mcp is not None and inbox_mcp["result"]["isError"] is False
+        inbox_payload = json.loads(inbox_mcp["result"]["content"][0]["text"])
+        assert inbox_payload["pending_review_count"] == 1
+        assert inbox_payload["pending_review_requests"][0]["id"] == req2["id"]
+
+        complete_mcp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "tools/call",
+                "params": {
+                    "name": "paperops_complete_review_request",
+                    "arguments": {
+                        "repo": repo_id,
+                        "request_id": req2["id"],
+                        "issues_created": 3,
+                    },
+                },
+            },
+            data_dir=data_dir,
+        )
+        assert complete_mcp is not None and complete_mcp["result"]["isError"] is False
+        comp_payload = json.loads(complete_mcp["result"]["content"][0]["text"])
+        assert comp_payload["request"]["status"] == "completed"
+        assert comp_payload["request"]["issues_created"] == 3
+
 
 
 

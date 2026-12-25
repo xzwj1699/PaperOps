@@ -39,10 +39,11 @@ reviewing, auditing, or revising LaTeX papers managed in PaperOps.
 
 - `paperops_list_repos`: List registered paper repositories and `review_language`.
 - `paperops_audit_repo`: Run 0-token LaTeX, BibTeX (`run_dblp`), anonymity, and style checks.
-- `paperops_get_inbox`: Fetch pending author comments with enriched target metadata and LaTeX context.
+- `paperops_get_inbox`: Fetch pending author comments AND `pending_review_requests` (`Summon AI Review`) with enriched target metadata and LaTeX context.
 - `paperops_get_context`: Fetch surrounding `.tex` lines, estimated PDF page, and SyncTeX `highlight_boxes`.
 - `paperops_list_issues`: Browse open issues by `status`, `source`, or `severity`.
 - `paperops_check_blame_lock`: Inspect Advisor `git blame` protection on a line span.
 - `paperops_create_pr`: Submit a Plan A / Plan B minimal-diff PR proposal without modifying files on disk.
 - `paperops_reply_comment`: Post a Markdown reply back to an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`, optional `attachments`).
 - `paperops_record_change`: Record a verifiable Change Receipt (`summary`, `files_changed`, optional `issue_id`, `before_images`, `after_images`, `diff_text`) after executing a user-approved edit.
+- `paperops_complete_review_request`: Mark a queued AI Deep Review request (`rev_...`) as completed (`repo`, `request_id`, `issues_created`) after filing 3–6 high-signal issues in the requested `scope` and `personas`.

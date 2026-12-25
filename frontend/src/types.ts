@@ -1,4 +1,13 @@
-export type IssueSource = 'audit' | 'advisor' | 'pc' | 'de_ai' | 'bib' | 'anon' | 'user'
+export type IssueSource =
+  | 'audit'
+  | 'advisor'
+  | 'pc'
+  | 'de_ai'
+  | 'bib'
+  | 'anon'
+  | 'user'
+  | 'external'
+export type IssueKind = 'thread' | 'check'
 export type IssueSeverity = 'critical' | 'major' | 'minor' | 'style'
 export type IssueStatus = 'open' | 'pr_ready' | 'resolved' | 'rejected' | 'dismissed'
 export type PRStatus = 'open' | 'applied' | 'rejected' | 'reverted'
@@ -43,6 +52,7 @@ export interface Issue {
   line_start: number
   line_end: number
   source: IssueSource
+  kind?: IssueKind
   severity: IssueSeverity
   rule_id: string
   title: string
@@ -338,4 +348,35 @@ export interface DispatchPendingResponse {
 export interface CommentCountSummary {
   total: number
   pending: number
+}
+
+export interface RepoFilesResponse {
+  tex_files: string[]
+  bib_files: string[]
+}
+
+export type ReviewRequestStatus = 'pending' | 'completed' | 'cancelled'
+
+export interface ReviewRequest {
+  id: string
+  repo_id: string
+  scope: string
+  personas: string[]
+  focus_note: string
+  status: ReviewRequestStatus
+  issues_created: number
+  created_at: string
+  completed_at?: string | null
+}
+
+export interface CreateReviewRequestPayload {
+  scope: string
+  personas: string[]
+  focus_note?: string
+}
+
+export interface CreateReviewRequestResponse {
+  request: ReviewRequest
+  watcher_connected: boolean
+  fallback_prompt: string
 }

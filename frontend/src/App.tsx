@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertCircle,
-  BookMarked,
   Clock,
   Copy,
   ExternalLink,
@@ -11,21 +9,25 @@ import {
   Hammer,
   LayoutDashboard,
   Loader2,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
   Plus,
   RefreshCw,
   ScanSearch,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
 } from 'lucide-react'
 import { api } from './api/client'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
+import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
+import { SummonReviewModal } from './components/SummonReviewModal'
 import { TexSetupModal } from './components/TexSetupModal'
 import { ToastContainer, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
@@ -35,6 +37,7 @@ import type {
   CommentCountSummary,
   CreateIssuePayload,
   CreateRepoPayload,
+  CreateReviewRequestResponse,
   CreateRulePayload,
   HighlightBox,
   Issue,
@@ -44,6 +47,7 @@ import type {
   PRProposal,
   RepoOverview,
   ReviewComment,
+  ReviewRequest,
   SectionStatus,
   StyleRule,
   TexStatus,
@@ -90,9 +94,9 @@ const NAV_ITEMS: Array<{
   icon: typeof LayoutDashboard
 }> = [
   { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
-  { id: 'issues', labelKey: 'nav.issues', icon: AlertCircle },
+  { id: 'issues', labelKey: 'nav.issues', icon: MessageSquare },
   { id: 'prs', labelKey: 'nav.prs', icon: GitPullRequest },
-  { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: BookMarked },
+  { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: ShieldCheck },
   { id: 'rules', labelKey: 'nav.rules', icon: Sliders },
 ]
 
@@ -113,6 +117,7 @@ export default function App() {
   const [issues, setIssues] = useState<Issue[]>([])
   const [prs, setPrs] = useState<PRProposal[]>([])
   const [changes, setChanges] = useState<ChangeReceipt[]>([])
+  const [reviewRequests, setReviewRequests] = useState<ReviewRequest[]>([])
   const [rules, setRules] = useState<StyleRule[]>([])
   const [repoComments, setRepoComments] = useState<ReviewComment[]>([])
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
@@ -155,6 +160,10 @@ export default function App() {
   const [addRepoOpen, setAddRepoOpen] = useState(false)
   const [texStatus, setTexStatus] = useState<TexStatus | null>(null)
   const [texSetupOpen, setTexSetupOpen] = useState(false)
+  const [summonModalState, setSummonModalState] = useState<{
+    open: boolean
+    initialScope?: string
+  }>({ open: false })
   const [promptModalState, setPromptModalState] = useState<{
     open: boolean
     mode: 'review' | 'pr'
@@ -239,18 +248,20 @@ export default function App() {
     async (repoId: string) => {
       setLoadingRepoData(true)
       try {
-        const [ov, iss, prList, cmts, chgList] = await Promise.all([
+        const [ov, iss, prList, cmts, chgList, revReqs] = await Promise.all([
           api.getOverview(repoId),
           api.listIssues(repoId),
           api.listPRs(repoId),
           api.listComments(repoId).catch(() => [] as ReviewComment[]),
           api.listChanges(repoId).catch(() => [] as ChangeReceipt[]),
+          api.listReviewRequests(repoId).catch(() => [] as ReviewRequest[]),
         ])
         setOverview(ov)
         setIssues(iss)
         setPrs(prList)
         setRepoComments(cmts)
         setChanges(chgList)
+        setReviewRequests(revReqs)
       } catch (err) {
         pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
       } finally {
@@ -318,9 +329,50 @@ export default function App() {
       setIssues([])
       setPrs([])
       setChanges([])
+      setReviewRequests([])
       setRepoComments([])
     }
   }, [activeRepoId, loadRepoWorkspace])
+
+  // Poll pending AI review requests every 3s and refresh Issues the instant one completes
+  const pendingReviewIdsKey = useMemo(
+    () =>
+      reviewRequests
+        .filter((r) => r.status === 'pending')
+        .map((r) => r.id)
+        .sort()
+        .join(','),
+    [reviewRequests],
+  )
+
+  useEffect(() => {
+    if (!activeRepoId || !pendingReviewIdsKey) return
+    const watchedPending = new Set(pendingReviewIdsKey.split(',').filter(Boolean))
+    const timer = window.setInterval(() => {
+      void api
+        .listReviewRequests(activeRepoId)
+        .then((latest) => {
+          setReviewRequests(latest)
+          const newlyCompleted = latest.find(
+            (r) => watchedPending.has(r.id) && r.status === 'completed',
+          )
+          if (newlyCompleted) {
+            void loadRepoWorkspace(activeRepoId)
+            pushToast(
+              'success',
+              lang === 'en' ? 'AI deep review completed' : 'AI 深度审稿已完成',
+              lang === 'en'
+                ? `Filed ${newlyCompleted.issues_created} review thread(s).`
+                : `已新增 ${newlyCompleted.issues_created} 条高信噪比审阅线索。`,
+            )
+          }
+        })
+        .catch(() => {
+          // ignore transient poll errors
+        })
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [activeRepoId, pendingReviewIdsKey, loadRepoWorkspace, pushToast, lang])
 
   const compile = overview?.last_compile ?? null
   const pdfAvailable = Boolean(compile?.pdf_path)
@@ -791,12 +843,70 @@ export default function App() {
     }
   }
 
-  // Live nav counters
-  const openIssuesCount = overview?.stats.open_issues ?? 0
+  const handleCancelReviewRequest = async (reqId: string) => {
+    if (!activeRepoId) return
+    try {
+      const updated = await api.updateReviewRequest(activeRepoId, reqId, {
+        status: 'cancelled',
+      })
+      setReviewRequests((prev) => prev.map((r) => (r.id === reqId ? updated : r)))
+      pushToast(
+        'info',
+        lang === 'en' ? 'Review request cancelled' : '已取消该审稿任务',
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to cancel review request' : '取消审稿任务失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleReviewRequestSubmitted = (res: CreateReviewRequestResponse) => {
+    setReviewRequests((prev) => [
+      res.request,
+      ...prev.filter((r) => r.id !== res.request.id),
+    ])
+    if (res.watcher_connected) {
+      setActiveTab('issues')
+      pushToast(
+        'success',
+        lang === 'en'
+          ? 'Woke active Gemini session for deep review!'
+          : '已唤醒当前 Gemini 对话开始深度审阅！',
+        lang === 'en'
+          ? 'New review threads will appear automatically when finished.'
+          : '审稿完成后将自动刷新高信噪比审阅线索。',
+      )
+    }
+  }
+
+  // Live nav counters (strict Threads vs Checks separation)
+  const openThreadCount = useMemo(
+    () =>
+      issues.filter(
+        (i) =>
+          getIssueKind(i) === 'thread' &&
+          (i.status === 'open' || i.status === 'pr_ready'),
+      ).length,
+    [issues],
+  )
   const openPrsCount = overview?.stats.open_prs ?? 0
-  const bibAnonCount =
-    (overview?.stats.bib_issues ?? overview?.bib_issues_count ?? 0) +
-    (overview?.stats.anon_issues ?? overview?.anon_issues_count ?? 0)
+  const openCheckCount = useMemo(
+    () =>
+      issues.filter(
+        (i) =>
+          getIssueKind(i) === 'check' &&
+          (i.status === 'open' || i.status === 'pr_ready'),
+      ).length,
+    [issues],
+  )
+
+  const overviewSectionFiles = useMemo(
+    () => (overview?.sections ?? []).map((s) => s.file),
+    [overview?.sections],
+  )
 
   const showRightPdfPane = Boolean(activeRepoId && pdfPaneOpen && activeTab !== 'rules')
   const isAnyDragActive = isDraggingSidebar || isDraggingSplit
@@ -842,14 +952,14 @@ export default function App() {
                 let badge: number | null = null
                 let dotCls = 'bg-zinc-500'
 
-                if (item.id === 'issues' && openIssuesCount > 0) {
-                  badge = openIssuesCount
+                if (item.id === 'issues' && openThreadCount > 0) {
+                  badge = openThreadCount
                   dotCls = 'bg-amber-400'
                 } else if (item.id === 'prs' && openPrsCount > 0) {
                   badge = openPrsCount
                   dotCls = 'bg-emerald-400'
-                } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
-                  badge = bibAnonCount
+                } else if (item.id === 'bib-anon' && openCheckCount > 0) {
+                  badge = openCheckCount
                   dotCls = 'bg-rose-400'
                 }
 
@@ -974,15 +1084,15 @@ export default function App() {
                 let badge: number | null = null
                 let badgeCls = 'bg-[#21262d] text-[#8b949e]'
 
-                if (item.id === 'issues' && openIssuesCount > 0) {
-                  badge = openIssuesCount
-                  badgeCls = 'bg-amber-500/20 text-amber-300'
+                if (item.id === 'issues' && openThreadCount > 0) {
+                  badge = openThreadCount
+                  badgeCls = 'bg-sky-500/20 text-sky-300'
                 } else if (item.id === 'prs' && openPrsCount > 0) {
                   badge = openPrsCount
                   badgeCls = 'bg-emerald-500/20 text-emerald-300'
-                } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
-                  badge = bibAnonCount
-                  badgeCls = 'bg-rose-500/20 text-rose-300'
+                } else if (item.id === 'bib-anon' && openCheckCount > 0) {
+                  badge = openCheckCount
+                  badgeCls = 'bg-amber-500/20 text-amber-300'
                 } else if (item.id === 'rules') {
                   badge = rules.length
                 }
@@ -1272,15 +1382,16 @@ export default function App() {
               {t('topbar.splitPdf')}
             </button>
 
-            {/* Agent-Native Prompt CTA */}
+            {/* Summon AI Deep Review CTA */}
             <button
               type="button"
+              data-summon-review-btn="true"
               disabled={!activeRepoId}
-              onClick={() => openPromptModal('review')}
+              onClick={() => setSummonModalState({ open: true })}
               className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:opacity-40"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {t('topbar.agentPrompt')}
+              {t('topbar.summonReview')}
             </button>
           </div>
         </header>
@@ -1314,7 +1425,7 @@ export default function App() {
                 onOpenPdf={handleOpenPdf}
                 onNavigate={setActiveTab}
                 onGenerateSectionPrompt={(sectionFile) =>
-                  openPromptModal('review', { sectionFile })
+                  setSummonModalState({ open: true, initialScope: sectionFile })
                 }
                 onJumpToPdf={handleJumpToPdf}
               />
@@ -1324,13 +1435,19 @@ export default function App() {
                 issues={issues}
                 prs={prs}
                 changes={changes}
+                reviewRequests={reviewRequests}
                 loading={loadingRepoData}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
                 focusIssueId={focusIssueId}
                 onClearFocusIssue={() => setFocusIssueId(null)}
                 onUpdateStatus={handleUpdateIssueStatus}
-                onMuteRule={handleMuteRule}
+                onCancelReviewRequest={handleCancelReviewRequest}
+                onOpenSummonReview={() => setSummonModalState({ open: true })}
+                onOpenPdfAnnotate={() => {
+                  setPdfUserToggled(true)
+                  setPdfPaneOpen(true)
+                }}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
                 onOpenPR={handleOpenPR}
                 onApplyPR={handleApplyPR}
@@ -1370,9 +1487,15 @@ export default function App() {
               <BibAnonView
                 repoId={activeRepoId}
                 issues={issues}
+                compile={compile}
+                runningAudit={runningAudit}
                 runningDblp={runningDblp}
+                compiling={compiling}
+                onRunAudit={() => handleRunAudit(false)}
                 onRunDblpAudit={() => handleRunAudit(true)}
+                onCompile={handleCompile}
                 onUpdateStatus={handleUpdateIssueStatus}
+                onMuteRule={handleMuteRule}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
                 onJumpToPdf={handleJumpToPdf}
               />
@@ -1444,6 +1567,18 @@ export default function App() {
         open={addRepoOpen}
         onClose={() => setAddRepoOpen(false)}
         onSubmit={handleAddRepo}
+      />
+
+      <SummonReviewModal
+        open={summonModalState.open}
+        repoId={activeRepoId}
+        repoName={activeRepo?.name}
+        initialScope={summonModalState.initialScope}
+        fallbackSections={overviewSectionFiles}
+        watcherConnected={Boolean(agentStatus?.watcher_connected)}
+        onClose={() => setSummonModalState({ open: false })}
+        onSubmitted={handleReviewRequestSubmitted}
+        onToast={pushToast}
       />
 
       <AgentPromptModal

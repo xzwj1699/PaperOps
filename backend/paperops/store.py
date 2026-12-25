@@ -18,6 +18,8 @@ from .models import (
     PRProposal,
     PaperRepo,
     ReviewComment,
+    ReviewRequest,
+    ReviewRequestStatus,
     SectionState,
     SectionStatus,
     utc_now_iso,
@@ -72,6 +74,26 @@ def detect_repo_defaults(repo_path: Path) -> tuple[str, str]:
     if bib_candidates:
         bib_file = bib_candidates[0]
     return main_tex, bib_file
+
+
+def list_repo_source_files(repo_path: Path) -> dict[str, list[str]]:
+    """Return sorted repo-relative .tex and .bib file paths, skipping hidden/build dirs."""
+    if not repo_path.exists():
+        return {"tex_files": [], "bib_files": []}
+    tex_files: list[str] = []
+    bib_files: list[str] = []
+    for path in sorted(repo_path.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(repo_path).parts
+        if any(part.startswith(".") or part in _IGNORED_DIRS for part in rel_parts):
+            continue
+        suffix = path.suffix.lower()
+        if suffix == ".tex":
+            tex_files.append(path.relative_to(repo_path).as_posix())
+        elif suffix == ".bib":
+            bib_files.append(path.relative_to(repo_path).as_posix())
+    return {"tex_files": tex_files, "bib_files": bib_files}
 
 
 def discover_tex_sections(repo_path: Path) -> list[tuple[str, str]]:
@@ -261,6 +283,24 @@ class PaperOpsStore:
                     ON change_receipts(repo_id, issue_id);
                 CREATE INDEX IF NOT EXISTS idx_changes_pr
                     ON change_receipts(repo_id, pr_id);
+
+                CREATE TABLE IF NOT EXISTS review_requests (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'full',
+                    personas TEXT NOT NULL DEFAULT '["advisor","pc"]',
+                    focus_note TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    issues_created INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_revreq_repo
+                    ON review_requests(repo_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_revreq_status
+                    ON review_requests(repo_id, status);
                 """
             )
             # Idempotent migration for compile_reports extra columns
@@ -558,7 +598,7 @@ class PaperOpsStore:
                     continue
                 existing_keys.add(key)
                 source = item.get("source", "audit")
-                if source not in ("audit", "advisor", "pc", "de_ai", "bib", "anon", "user"):
+                if source not in ("audit", "advisor", "pc", "de_ai", "bib", "anon", "user", "external"):
                     source = "audit"
                 severity = item.get("severity", "minor")
                 if severity not in ("critical", "major", "minor", "style"):
@@ -1195,3 +1235,100 @@ class PaperOpsStore:
                 (pr_id,),
             )
             return int(cur.rowcount)
+
+    # --- AI Deep Review Requests ---
+
+    @staticmethod
+    def _row_to_review_request(row: sqlite3.Row) -> ReviewRequest:
+        return ReviewRequest(
+            id=row["id"],
+            repo_id=row["repo_id"],
+            scope=row["scope"],
+            personas=json.loads(row["personas"] or '["advisor","pc"]'),
+            focus_note=row["focus_note"] or "",
+            status=row["status"],
+            issues_created=int(row["issues_created"] or 0),
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
+        )
+
+    def create_review_request(self, req: ReviewRequest) -> ReviewRequest:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO review_requests (
+                    id, repo_id, scope, personas, focus_note, status,
+                    issues_created, created_at, completed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    req.id,
+                    req.repo_id,
+                    req.scope,
+                    json.dumps(req.personas, ensure_ascii=False),
+                    req.focus_note,
+                    req.status,
+                    req.issues_created,
+                    req.created_at,
+                    req.completed_at,
+                ),
+            )
+        return req
+
+    def get_review_request(self, req_id: str) -> ReviewRequest | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM review_requests WHERE id = ?", (req_id,)
+            ).fetchone()
+            return self._row_to_review_request(row) if row else None
+
+    def list_review_requests(
+        self, repo_id: str, status: str | None = None
+    ) -> list[ReviewRequest]:
+        if status:
+            sql = """
+                SELECT * FROM review_requests
+                WHERE repo_id = ? AND status = ?
+                ORDER BY created_at DESC, rowid DESC
+            """
+            params: tuple[Any, ...] = (repo_id, status)
+        else:
+            sql = """
+                SELECT * FROM review_requests
+                WHERE repo_id = ?
+                ORDER BY created_at DESC, rowid DESC
+            """
+            params = (repo_id,)
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_review_request(r) for r in rows]
+
+    def update_review_request(
+        self,
+        req_id: str,
+        status: ReviewRequestStatus | None = None,
+        issues_created: int | None = None,
+    ) -> ReviewRequest | None:
+        fields: dict[str, Any] = {}
+        if status is not None:
+            fields["status"] = status
+            if status == "completed":
+                fields["completed_at"] = utc_now_iso()
+        if issues_created is not None:
+            fields["issues_created"] = int(issues_created)
+        if not fields:
+            return self.get_review_request(req_id)
+
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [req_id]
+        with self._conn() as conn:
+            cur = conn.execute(
+                f"UPDATE review_requests SET {set_clause} WHERE id = ?", params
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM review_requests WHERE id = ?", (req_id,)
+            ).fetchone()
+            return self._row_to_review_request(row) if row else None

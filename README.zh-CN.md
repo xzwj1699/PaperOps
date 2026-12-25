@@ -126,21 +126,22 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 | **OpenAI Codex CLI** | 标准 stdio MCP / CLI | `paperops connect codex` | [`integrations/codex/AGENTS.md`](integrations/codex/AGENTS.md) |
 | **OpenCode** | 标准 stdio MCP / CLI | `paperops connect opencode` | [`integrations/opencode/AGENTS.md`](integrations/opencode/AGENTS.md) |
 
-### 内置 9 个标准 MCP 工具（`paperops mcp`）
+### 内置 10 个标准 MCP 工具（`paperops mcp`）
 
-遵循 `protocolVersion: "2024-11-05"`，零外部依赖，涵盖完整论文审阅与改动回执闭环：
+遵循 `protocolVersion: "2024-11-05"`，零外部依赖，涵盖完整论文审阅、深度审稿队列与改动回执闭环：
 
 | MCP 工具名 | 功能说明 |
 | --- | --- |
 | `paperops_list_repos` | 列出已注册论文仓库及当前 `review_language`（`zh` / `en`） |
 | `paperops_audit_repo` | 运行 0-Token LaTeX、BibTeX（可选 `run_dblp`）、双盲与风格审计 |
-| `paperops_get_inbox` | 获取所有待回复的用户评论（附目标 Issue/PR、`review_language` 与 LaTeX 上下文） |
+| `paperops_get_inbox` | 获取待回复的用户评论及 `pending_review_requests`（`✨ 召唤 AI 审稿` 队列），附 `review_language` 与 LaTeX 上下文 |
 | `paperops_get_context` | 读取目标行前后 `.tex` 上下文、对应 PDF 页码及 SyncTeX `highlight_boxes` |
 | `paperops_list_issues` | 按 `status` / `source` / `severity` 筛选审阅 Issues |
 | `paperops_check_blame_lock` | 起草 PR 前检测目标行范围是否命中导师 `git blame` 保护锁 |
 | `paperops_create_pr` | 提交 Plan A / Plan B 最小改动 PR 至 SQLite（绝不直接修改磁盘 `.tex`） |
 | `paperops_reply_comment` | 在 Issue/PR 评论线程发表 Markdown 回复（支持 `resolve_comment_id`、`linked_pr_id` 与 `attachments` 内联图表预览） |
 | `paperops_record_change` | 执行用户批准的改动后记录可验证的 Change Receipt（改动文件、Before/After 对比图、Diff 与一键撤回元数据） |
+| `paperops_complete_review_request` | 完成深度审稿并提交高质量 Threads 后，将排队的 `rev_...` 审稿请求标记为完成（`issues_created`） |
 
 ---
 
@@ -150,7 +151,9 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
    - **批复前**：对论文正文与画图脚本严格只读——Agent 通过 `paperops issue add` 提交问题、通过 `paperops pr create` / `paperops_create_pr` 提交 Plan A/B 补丁，或用 `--attach` 附上图表方案预览，所有提案直接在 **Issue 线程内联审阅**，无需反复切页。
    - **显式批复后**：人工点击 **Approve & Apply**（带冲突检测与 SQLite 快照）或在线程中明确批复（如“用 C 吧”）由 Agent 执行后立即调用 `paperops change record`（`paperops_record_change`），会在线程与 **改动总览（Changes）** 中生成可验证的 **Change Receipt 卡片**（含修改文件、Before/After 图表对比、Diff 与 **一键撤回 / Undo**）。
 2. **导师 `git blame` 保护锁**：自动解析 `git blame --line-porcelain`（针对 `--advisor` 作者）与 `git diff <base_ref>`；一旦 PR 触碰受保护行且词级改写比例 **>35%**，即标记 `guard_blocked: true` 并阻止应用（除非显式 `--force`）。
-3. **0-Token 确定性审计与聚焦分组**：自动解析 `.log` 中的 `Overfull \hbox`、未引用 `\label{fig:|tab:|eq:}`、重复词、括号密度过高（>3.0/百词）、破折号泛滥、术语不统一、BibTeX 重复/缺字段/arXiv 预印本（支持 `--dblp` 查正式发表版）以及双盲 PDF/正文泄露。默认 **聚焦审阅** 视图置顶高价值问题，并将重复的 `Minor`/`Style` 体检项按 `rule_id` 折叠，支持 **一键静音规则**。
+3. **`审阅线索 (Threads)` 与 `投稿体检 (Checks)` 彻底分离 + 一键 `✨ 召唤 AI 审稿`**：
+   - **`审阅线索 (Threads)`**：仅展示高价值的深度讨论（`我的批注` / `AI 深度审稿` / `外部导入`），彻底告别几十条机械规则刷屏！点击顶部 **`✨ 召唤 AI 审稿`** 可自由选择审稿范围（整篇论文或单个 `.tex`）与视角（导师 / PC 审稿人 / 去 AI 味），通过 `event: "review_request"` 瞬间唤醒当前 `paperops watch` 会话。
+   - **`投稿体检 (Checks)`**：统一的投稿前 CI 检查面板，汇聚全部 0-Token 确定性体检（按 `rule_id` 分组并支持 **一键静音规则** 的 **LaTeX & 风格**、**BibTeX 引用** + `--dblp` 查正式版、**双盲匿名** 及 PDF 排版状态）。
 4. **PDF.js 双向 SyncTeX（无需本地 TeX Live）**：纯 Python `.synctex(.gz)` 坐标解析引擎在 Retina PDF.js 画布上精准绘制双栏感知的高亮框，并支持 `点选批注` / `Alt+Click` 反向映射回 `.tex` 精确行号。
 5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
 6. **评论区内联图表预览与全屏放大灯箱**：支持通过 `paperops comment add ... --attach /path/to/preview.png`（可多次传入）或 MCP `paperops_reply_comment(..., attachments=[...])` 附上 matplotlib/实验图表对比预览（亦自动渲染白名单目录内的本地预览图）；图片以纯白底色卡片内联展示，点击即可全屏灯箱放大，透明背景学术图清晰可读。
@@ -163,7 +166,7 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  PaperOps 本地 Web 工作台 (React 19 + PDF.js + Tailwind v4, :8789)         │
-│  [总览 & 章节进度] [聚焦 Issues] [PR Diff A/B] [Bib & 双盲] [品味规则库]    │
+│  [总览] [审阅线索 Threads] [改动总览 Changes] [投稿体检 Checks] [品味规则库]│
 │  + 可拖拽 PDF.js 分屏预览（SyncTeX 行级高亮 & 点选批注反查 TeX）            │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -211,12 +214,16 @@ paperops tex install --engine tectonic|tinytex [--dry-run] [--json]
 paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
 paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
 
-# 结构化 Issues
-paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user] \
+# 结构化 Issues（审阅线索 Threads 与 投稿体检 Checks）
+paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user|external] \
   [--severity critical|major|minor|style] [--status open|pr_ready|resolved|rejected|dismissed] [--json]
 paperops issue add [--repo ID_OR_NAME] --file FILE --line-start N [--line-end M] \
   --source advisor --severity major --title "..." [--rationale "..."] [--snippet "..."] [--json]
 paperops issue dismiss <ISSUE_ID> [--status dismissed|resolved|rejected|open] [--json]
+
+# AI 深度审稿队列（✨ 召唤 AI 审稿）
+paperops review list [REPO] [--repo ID_OR_NAME] [--pending] [--status pending|completed|cancelled] [--json]
+paperops review complete <REQ_ID> [--issues-created N] [--json]
 
 # Plan A / Plan B 最小改动 PR（多行 LaTeX 推荐使用 --original-file / --plan-a-file / --plan-b-file）
 paperops pr list [--repo ID_OR_NAME] [--status open|applied|rejected|reverted] [--json]
