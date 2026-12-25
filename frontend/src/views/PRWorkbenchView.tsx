@@ -91,7 +91,6 @@ export function PRWorkbenchView({
   prs,
   changes,
   loading,
-  pdfPaneOpen = false,
   agentStatus,
   commentsByTarget,
   focusPrId,
@@ -1052,7 +1051,6 @@ export function PRWorkbenchView({
                 originalText={activeOption.original_text}
                 proposedText={activeOption.proposed_text}
                 unifiedFallback={activeOption.unified_diff}
-                defaultViewMode={pdfPaneOpen ? 'unified' : 'split'}
               />
             ) : (
               <div className="rounded-lg border border-[#262c36] bg-[#161b22] p-6 text-center text-xs text-[#8b949e]">

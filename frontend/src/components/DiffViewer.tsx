@@ -1,7 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Columns2, Copy, Rows3, WrapText } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { buildDiff, type DiffToken } from '../utils/diff'
+
+const STORAGE_DIFF_VIEW_MODE_KEY = 'paperops.diff_view_mode'
+
+function readStoredDiffViewMode(fallback: 'split' | 'unified'): 'split' | 'unified' {
+  try {
+    const saved = localStorage.getItem(STORAGE_DIFF_VIEW_MODE_KEY)
+    if (saved === 'split' || saved === 'unified') return saved
+  } catch {
+    // ignore
+  }
+  return fallback
+}
 
 interface DiffViewerProps {
   file: string
@@ -52,13 +64,20 @@ export function DiffViewer({
   defaultViewMode = 'split',
 }: DiffViewerProps) {
   const { lang } = useI18n()
-  const [viewMode, setViewMode] = useState<'split' | 'unified'>(defaultViewMode)
+  const [viewMode, setViewMode] = useState<'split' | 'unified'>(() =>
+    readStoredDiffViewMode(defaultViewMode),
+  )
   const [wrap, setWrap] = useState(true)
   const [copied, setCopied] = useState(false)
 
-  useEffect(() => {
-    setViewMode(defaultViewMode)
-  }, [defaultViewMode])
+  const handleSetViewMode = (next: 'split' | 'unified') => {
+    setViewMode(next)
+    try {
+      localStorage.setItem(STORAGE_DIFF_VIEW_MODE_KEY, next)
+    } catch {
+      // ignore
+    }
+  }
 
   const diff = useMemo(
     () => buildDiff(originalText, proposedText, lineStart, unifiedFallback),
@@ -124,7 +143,9 @@ export function DiffViewer({
           <div className="ml-1 flex items-center rounded border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
             <button
               type="button"
-              onClick={() => setViewMode('split')}
+              data-diff-mode="split"
+              data-active={viewMode === 'split' ? 'true' : 'false'}
+              onClick={() => handleSetViewMode('split')}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
                 viewMode === 'split'
                   ? 'bg-[#262c36] text-[#e6edf3]'
@@ -136,7 +157,9 @@ export function DiffViewer({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('unified')}
+              data-diff-mode="unified"
+              data-active={viewMode === 'unified' ? 'true' : 'false'}
+              onClick={() => handleSetViewMode('unified')}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
                 viewMode === 'unified'
                   ? 'bg-[#262c36] text-[#e6edf3]'

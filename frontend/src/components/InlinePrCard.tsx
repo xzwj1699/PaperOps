@@ -214,7 +214,7 @@ export function InlinePrCard({
           </div>
         )}
 
-        {/* Compact Unified Diff */}
+        {/* Side-by-Side / Unified Diff */}
         {activeOption && (
           <DiffViewer
             file={pr.file}
@@ -223,7 +223,6 @@ export function InlinePrCard({
             originalText={activeOption.original_text}
             proposedText={activeOption.proposed_text}
             unifiedFallback={activeOption.unified_diff}
-            defaultViewMode="unified"
           />
         )}
 
