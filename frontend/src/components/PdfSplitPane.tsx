@@ -62,7 +62,8 @@ interface PdfSplitPaneProps {
 interface PdfPageCanvasProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy
   pageNum: number
-  renderScale: number
+  displayScale: number
+  committedRenderScale: number
   baseWidth: number
   baseHeight: number
   shouldRender: boolean
@@ -79,7 +80,8 @@ interface PdfPageCanvasProps {
 const PdfPageCanvas = memo(function PdfPageCanvas({
   pdfDoc,
   pageNum,
-  renderScale,
+  displayScale,
+  committedRenderScale,
   baseWidth,
   baseHeight,
   shouldRender,
@@ -95,29 +97,30 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
   const lastRenderedKeyRef = useRef<string>('')
-  const [pageDims, setPageDims] = useState<{ width: number; height: number } | null>(null)
-  const [rendering, setRendering] = useState(false)
+  const [pageBaseDims, setPageBaseDims] = useState<{ width: number; height: number } | null>(null)
+  const [hasPainted, setHasPainted] = useState(false)
 
-  const displayWidth = pageDims ? pageDims.width : Math.max(120, Math.round(baseWidth * renderScale))
-  const displayHeight = pageDims
-    ? pageDims.height
-    : Math.max(160, Math.round(baseHeight * renderScale))
+  const effBaseW = pageBaseDims?.width ?? baseWidth
+  const effBaseH = pageBaseDims?.height ?? baseHeight
+  const displayWidth = Math.max(120, Math.round(effBaseW * displayScale))
+  const displayHeight = Math.max(160, Math.round(effBaseH * displayScale))
 
+  // Only reset painted flag when the underlying PDF document itself changes
   useEffect(() => {
-    setPageDims(null)
+    setPageBaseDims(null)
+    setHasPainted(false)
     lastRenderedKeyRef.current = ''
-  }, [pdfDoc, renderScale])
+  }, [pdfDoc])
 
+  // Double-buffered offscreen Retina rasterization (triggered only on debounced committedRenderScale)
   useEffect(() => {
     if (!shouldRender) return
-    const canvas = canvasRef.current
-    if (!canvas) return
+    if (!canvasRef.current) return
 
-    const key = `${pdfDoc.fingerprints?.[0] ?? 'doc'}:${pageNum}:${renderScale.toFixed(4)}`
+    const key = `${pdfDoc.fingerprints?.[0] ?? 'doc'}:${pageNum}:${committedRenderScale.toFixed(4)}`
     if (lastRenderedKeyRef.current === key) return
 
     let cancelled = false
-    setRendering(true)
 
     const run = async () => {
       try {
@@ -133,36 +136,56 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         const page = await pdfDoc.getPage(pageNum)
         if (cancelled) return
 
-        const viewport = page.getViewport({ scale: renderScale })
+        const baseVp = page.getViewport({ scale: 1 })
+        setPageBaseDims((prev) =>
+          prev &&
+          Math.abs(prev.width - baseVp.width) < 0.5 &&
+          Math.abs(prev.height - baseVp.height) < 0.5
+            ? prev
+            : { width: baseVp.width, height: baseVp.height },
+        )
+
+        const viewport = page.getViewport({ scale: committedRenderScale })
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
+        const targetW = Math.max(1, Math.floor(viewport.width * dpr))
+        const targetH = Math.max(1, Math.floor(viewport.height * dpr))
 
-        canvas.width = Math.max(1, Math.floor(viewport.width * dpr))
-        canvas.height = Math.max(1, Math.floor(viewport.height * dpr))
-        canvas.style.width = `${viewport.width}px`
-        canvas.style.height = `${viewport.height}px`
-
-        setPageDims({ width: viewport.width, height: viewport.height })
+        // Render completely into an offscreen buffer so the visible canvas NEVER blanks white
+        const offscreen = document.createElement('canvas')
+        offscreen.width = targetW
+        offscreen.height = targetH
+        const offCtx = offscreen.getContext('2d')
+        if (!offCtx) return
+        offCtx.fillStyle = '#ffffff'
+        offCtx.fillRect(0, 0, targetW, targetH)
 
         const task = page.render({
-          canvas,
-          canvasContext: ctx,
+          canvas: offscreen,
+          canvasContext: offCtx,
           viewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
         })
         renderTaskRef.current = task
         await task.promise
-        if (!cancelled) {
-          lastRenderedKeyRef.current = key
+        if (cancelled) return
+
+        // Atomic synchronous swap: resize visible canvas and immediately blit completed bitmap
+        const visibleCanvas = canvasRef.current
+        if (visibleCanvas) {
+          visibleCanvas.width = targetW
+          visibleCanvas.height = targetH
+          const visCtx = visibleCanvas.getContext('2d')
+          if (visCtx) {
+            visCtx.drawImage(offscreen, 0, 0)
+          }
         }
+        lastRenderedKeyRef.current = key
+        setHasPainted(true)
       } catch (err: unknown) {
         const name = (err as { name?: string })?.name
         if (!cancelled && name !== 'RenderingCancelledException') {
-          // keep placeholder gracefully
+          // keep previously painted bitmap gracefully
         }
-      } finally {
-        if (!cancelled) setRendering(false)
       }
     }
 
@@ -179,7 +202,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         renderTaskRef.current = null
       }
     }
-  }, [pdfDoc, pageNum, renderScale, shouldRender])
+  }, [pdfDoc, pageNum, committedRenderScale, shouldRender])
 
   const draftRect = useMemo(() => {
     if (!draftBox || draftBox.page !== pageNum) return null
@@ -209,27 +232,27 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         className="block h-full w-full"
       />
 
-      {/* Subtle page number watermark while lazy-rendering */}
-      {(!shouldRender || rendering) && !lastRenderedKeyRef.current && (
+      {/* Subtle page number watermark ONLY before first paint (never flickers on resize) */}
+      {!hasPainted && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#11161f] text-xs text-[#6e7681]">
           <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-sky-400" />
           P.{pageNum}
         </div>
       )}
 
-      {/* Forward SyncTeX Amber Highlight Overlays */}
+      {/* Forward SyncTeX Amber Highlight Overlays (live GPU displayScale) */}
       {highlights.map((box, idx) => (
         <div
           key={`${box.page}-${idx}-${box.x}-${box.y}`}
           data-synctex-highlight="true"
           data-synctex-page={pageNum}
           style={{
-            left: `${box.x * renderScale}px`,
-            top: `${box.y * renderScale}px`,
-            width: `${Math.max(14, box.width * renderScale)}px`,
-            height: `${Math.max(11, box.height * renderScale)}px`,
+            left: `${box.x * displayScale}px`,
+            top: `${box.y * displayScale}px`,
+            width: `${Math.max(14, box.width * displayScale)}px`,
+            height: `${Math.max(11, box.height * displayScale)}px`,
           }}
-          className="pointer-events-none absolute rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)] transition-all duration-200"
+          className="pointer-events-none absolute rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)]"
         />
       ))}
 
@@ -238,10 +261,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         <div
           data-synctex-draft-box="true"
           style={{
-            left: `${draftRect.x * renderScale}px`,
-            top: `${draftRect.y * renderScale}px`,
-            width: `${Math.max(2, draftRect.w * renderScale)}px`,
-            height: `${Math.max(2, draftRect.h * renderScale)}px`,
+            left: `${draftRect.x * displayScale}px`,
+            top: `${draftRect.y * displayScale}px`,
+            width: `${Math.max(2, draftRect.w * displayScale)}px`,
+            height: `${Math.max(2, draftRect.h * displayScale)}px`,
           }}
           className="pointer-events-none absolute rounded-sm border-2 border-dashed border-sky-400 bg-sky-400/15"
         />
@@ -252,10 +275,10 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         <div
           data-synctex-inverse-box="true"
           style={{
-            left: `${pinnedBox.x * renderScale}px`,
-            top: `${pinnedBox.y * renderScale}px`,
-            width: `${Math.max(14, pinnedBox.width * renderScale)}px`,
-            height: `${Math.max(11, pinnedBox.height * renderScale)}px`,
+            left: `${pinnedBox.x * displayScale}px`,
+            top: `${pinnedBox.y * displayScale}px`,
+            width: `${Math.max(14, pinnedBox.width * displayScale)}px`,
+            height: `${Math.max(11, pinnedBox.height * displayScale)}px`,
           }}
           className="pointer-events-none absolute rounded-sm border-2 border-sky-400 bg-sky-400/18 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
         />
@@ -265,8 +288,8 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       {clickPt && clickPt.page === pageNum && (
         <div
           style={{
-            left: `${clickPt.x * renderScale - 4}px`,
-            top: `${clickPt.y * renderScale - 4}px`,
+            left: `${clickPt.x * displayScale - 4}px`,
+            top: `${clickPt.y * displayScale - 4}px`,
           }}
           className="pointer-events-none absolute h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
         />
@@ -309,6 +332,8 @@ export function PdfSplitPane({
   const [docLoading, setDocLoading] = useState(false)
   const [pdfError, setPdfError] = useState<string | null>(null)
   const [containerWidth, setContainerWidth] = useState<number>(540)
+  const [committedContainerWidth, setCommittedContainerWidth] = useState<number>(540)
+  const hasInitialWidthRef = useRef(false)
   const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2]))
 
   // Drag-to-draw-box & inverse SyncTeX popover state
@@ -337,12 +362,29 @@ export function PdfSplitPane({
 
   const effectiveTotalPages = docPages ?? totalPages
 
+  // Live GPU scale (updates smoothly on every frame during divider drag)
   const renderScale = useMemo(() => {
     if (zoom === 'fit') {
       return Math.max(0.45, (containerWidth - 32) / basePageSize.width)
     }
     return parseFloat(zoom)
   }, [zoom, containerWidth, basePageSize.width])
+
+  // Debounced rasterization scale (180ms after resize settles; instant on zoom dropdown change)
+  const committedRenderScale = useMemo(() => {
+    if (zoom === 'fit') {
+      return Math.max(0.45, (committedContainerWidth - 32) / basePageSize.width)
+    }
+    return parseFloat(zoom)
+  }, [zoom, committedContainerWidth, basePageSize.width])
+
+  useEffect(() => {
+    if (!hasInitialWidthRef.current || isDragging) return
+    const timer = window.setTimeout(() => {
+      setCommittedContainerWidth(containerWidth)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [containerWidth, isDragging])
 
   useEffect(() => {
     setPageInput(String(pdfPage))
@@ -359,13 +401,19 @@ export function PdfSplitPane({
     setInverseError(null)
   }, [repoId])
 
-  // Track scroll container width for Fit Width scaling
+  // Track scroll container width for Fit Width scaling (instant on first measure, debounced on resize)
   useEffect(() => {
     const el = scrollContainerRef.current
     if (!el) return
     const updateWidth = () => {
       const w = el.clientWidth
-      if (w > 120) setContainerWidth(w)
+      if (w > 120) {
+        setContainerWidth(w)
+        if (!hasInitialWidthRef.current) {
+          hasInitialWidthRef.current = true
+          setCommittedContainerWidth(w)
+        }
+      }
     }
     updateWidth()
     const observer = new ResizeObserver(updateWidth)
@@ -1119,7 +1167,8 @@ export function PdfSplitPane({
                       key={`${repoId}-${pdfNonce}-p${pNum}`}
                       pdfDoc={pdfDoc}
                       pageNum={pNum}
-                      renderScale={renderScale}
+                      displayScale={renderScale}
+                      committedRenderScale={committedRenderScale}
                       baseWidth={basePageSize.width}
                       baseHeight={basePageSize.height}
                       shouldRender={
