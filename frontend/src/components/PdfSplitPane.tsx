@@ -31,7 +31,11 @@ import type {
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
 
-type ZoomSetting = 'fit' | '0.75' | '1' | '1.25' | '1.5'
+type ZoomSetting = 'fit' | number
+
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 3.0
+const ZOOM_PRESETS = [0.75, 1, 1.25, 1.5, 2] as const
 
 interface DraftBox {
   page: number
@@ -388,6 +392,7 @@ export function PdfSplitPane({
   const { t } = useI18n()
 
   const [zoom, setZoom] = useState<ZoomSetting>('fit')
+  const [committedZoom, setCommittedZoom] = useState<ZoomSetting>('fit')
   const [annotateMode, setAnnotateMode] = useState(false)
   const [pageInput, setPageInput] = useState(String(pdfPage))
 
@@ -428,24 +433,33 @@ export function PdfSplitPane({
   const lastScrollReportedPageRef = useRef<number>(pdfPage)
   const programmaticScrollUntilRef = useRef<number>(0)
   const scrollRafRef = useRef<number | null>(null)
+  const renderScaleRef = useRef<number>(1)
+  const pendingPinchScaleRef = useRef<number | null>(null)
+  const gestureBaseScaleRef = useRef<number | null>(null)
 
   const effectiveTotalPages = docPages ?? totalPages
 
-  // Live GPU scale (updates smoothly on every frame during divider drag)
+  // Live GPU scale (updates smoothly at 60fps during divider drag & trackpad pinch)
   const renderScale = useMemo(() => {
     if (zoom === 'fit') {
       return Math.max(0.45, (containerWidth - 32) / basePageSize.width)
     }
-    return parseFloat(zoom)
+    return zoom
   }, [zoom, containerWidth, basePageSize.width])
 
-  // Debounced rasterization scale (180ms after resize settles; instant on zoom dropdown change)
+  renderScaleRef.current = renderScale
+
+  useEffect(() => {
+    pendingPinchScaleRef.current = null
+  }, [renderScale])
+
+  // Debounced rasterization scale (180ms after resize/pinch settles; instant on dropdown preset)
   const committedRenderScale = useMemo(() => {
-    if (zoom === 'fit') {
+    if (committedZoom === 'fit') {
       return Math.max(0.45, (committedContainerWidth - 32) / basePageSize.width)
     }
-    return parseFloat(zoom)
-  }, [zoom, committedContainerWidth, basePageSize.width])
+    return committedZoom
+  }, [committedZoom, committedContainerWidth, basePageSize.width])
 
   useEffect(() => {
     if (!hasInitialWidthRef.current || isDragging) return
@@ -454,6 +468,99 @@ export function PdfSplitPane({
     }, 180)
     return () => window.clearTimeout(timer)
   }, [containerWidth, isDragging])
+
+  useEffect(() => {
+    if (zoom === committedZoom) return
+    const timer = window.setTimeout(() => {
+      setCommittedZoom(zoom)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [zoom, committedZoom])
+
+  const handleSelectZoom = (rawValue: string) => {
+    if (rawValue === 'fit') {
+      pendingPinchScaleRef.current = null
+      setZoom('fit')
+      setCommittedZoom('fit')
+      return
+    }
+    const parsed = parseFloat(rawValue)
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, parsed))
+      pendingPinchScaleRef.current = null
+      setZoom(clamped)
+      setCommittedZoom(clamped)
+    }
+  }
+
+  // Native MacBook Trackpad two-finger pinch-to-zoom (wheel + ctrlKey/metaKey, passive: false)
+  // and Safari gesture events, cursor-anchored with 60fps GPU scaling + 180ms Retina sharpen
+  useEffect(() => {
+    const scroller = scrollContainerRef.current
+    if (!scroller) return
+
+    const applyAnchoredScale = (nextRaw: number, clientX: number, clientY: number) => {
+      const prevScale = pendingPinchScaleRef.current ?? renderScaleRef.current
+      const nextScale = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(nextRaw.toFixed(4))))
+      if (prevScale <= 0 || Math.abs(nextScale - prevScale) < 0.0005) return
+
+      pendingPinchScaleRef.current = nextScale
+      const rect = scroller.getBoundingClientRect()
+      const ptrX = clientX - rect.left
+      const ptrY = clientY - rect.top
+      const relX = scroller.scrollLeft + ptrX
+      const relY = scroller.scrollTop + ptrY
+      const ratio = nextScale / prevScale
+
+      setZoom(nextScale)
+      window.requestAnimationFrame(() => {
+        scroller.scrollLeft = Math.max(0, relX * ratio - ptrX)
+        scroller.scrollTop = Math.max(0, relY * ratio - ptrY)
+      })
+    }
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      const prevScale = pendingPinchScaleRef.current ?? renderScaleRef.current
+      const factor = Math.exp(-e.deltaY * 0.008)
+      applyAnchoredScale(prevScale * factor, e.clientX, e.clientY)
+    }
+
+    const handleGestureStart = (e: Event) => {
+      e.preventDefault()
+      gestureBaseScaleRef.current = pendingPinchScaleRef.current ?? renderScaleRef.current
+    }
+
+    const handleGestureChange = (e: Event) => {
+      e.preventDefault()
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number }
+      const base = gestureBaseScaleRef.current ?? renderScaleRef.current
+      if (typeof ge.scale === 'number' && Number.isFinite(ge.scale)) {
+        const rect = scroller.getBoundingClientRect()
+        const cx = typeof ge.clientX === 'number' ? ge.clientX : rect.left + rect.width / 2
+        const cy = typeof ge.clientY === 'number' ? ge.clientY : rect.top + rect.height / 2
+        applyAnchoredScale(base * ge.scale, cx, cy)
+      }
+    }
+
+    const handleGestureEnd = (e: Event) => {
+      e.preventDefault()
+      gestureBaseScaleRef.current = null
+    }
+
+    scroller.addEventListener('wheel', handleWheel, { passive: false })
+    scroller.addEventListener('gesturestart', handleGestureStart, { passive: false })
+    scroller.addEventListener('gesturechange', handleGestureChange, { passive: false })
+    scroller.addEventListener('gestureend', handleGestureEnd, { passive: false })
+
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel)
+      scroller.removeEventListener('gesturestart', handleGestureStart)
+      scroller.removeEventListener('gesturechange', handleGestureChange)
+      scroller.removeEventListener('gestureend', handleGestureEnd)
+    }
+  }, [pdfAvailable])
 
   useEffect(() => {
     setPageInput(String(pdfPage))
@@ -1073,19 +1180,40 @@ export function PdfSplitPane({
             </button>
           </div>
 
-          {/* Zoom selector */}
-          <select
-            value={zoom}
-            onChange={(e) => setZoom(e.target.value as ZoomSetting)}
-            aria-label="PDF Zoom"
-            className="rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
-          >
-            <option value="fit">{t('pdf.fitWidth')}</option>
-            <option value="0.75">75%</option>
-            <option value="1">100%</option>
-            <option value="1.25">125%</option>
-            <option value="1.5">150%</option>
-          </select>
+          {/* Zoom selector (presets + live custom pinch percentage) */}
+          {(() => {
+            const matchedPreset =
+              zoom !== 'fit'
+                ? ZOOM_PRESETS.find((p) => Math.abs(p - zoom) < 0.005)
+                : undefined
+            const selectValue =
+              zoom === 'fit'
+                ? 'fit'
+                : matchedPreset !== undefined
+                  ? String(matchedPreset)
+                  : String(zoom)
+            const isCustomZoom = zoom !== 'fit' && matchedPreset === undefined
+            return (
+              <select
+                data-pdf-zoom-select="true"
+                data-pdf-zoom={zoom === 'fit' ? 'fit' : String(Math.round(zoom * 100))}
+                value={selectValue}
+                onChange={(e) => handleSelectZoom(e.target.value)}
+                aria-label="PDF Zoom"
+                className="rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
+              >
+                <option value="fit">{t('pdf.fitWidth')}</option>
+                {isCustomZoom && (
+                  <option value={String(zoom)}>{Math.round(zoom * 100)}%</option>
+                )}
+                {ZOOM_PRESETS.map((preset) => (
+                  <option key={preset} value={String(preset)}>
+                    {Math.round(preset * 100)}%
+                  </option>
+                ))}
+              </select>
+            )
+          })()}
 
           {/* Drag-to-Draw-Box Commenting Toggle */}
           {pdfAvailable && (
@@ -1194,6 +1322,7 @@ export function PdfSplitPane({
                 }
               }}
               data-pdf-scroll-container="true"
+              data-pdf-scale={renderScale.toFixed(3)}
               className="relative h-full w-full overflow-auto bg-[#0b0f15] px-3.5 py-3.5 focus:outline-none"
             >
               {pdfError && (
@@ -1220,9 +1349,9 @@ export function PdfSplitPane({
                 </div>
               )}
 
-              {/* Continuous Multi-Page Vertical Stack (1..numPages) */}
+              {/* Continuous Multi-Page Vertical Stack (1..numPages; w-max + min-w-full allows full horizontal panning when zoomed in) */}
               {pdfDoc && (
-                <div className="flex flex-col items-center gap-4 pb-10">
+                <div className="flex min-w-full w-max flex-col items-center gap-4 pb-10">
                   {pageNumbers.map((pNum) => (
                     <PdfPageCanvas
                       key={`${repoId}-${pdfNonce}-p${pNum}`}
