@@ -1301,6 +1301,8 @@ export function PdfSplitPane({
                 )}
               </div>
             )}
+            {/* Drag shield overlay in PDF.js mode too so resize drags stay 60fps */}
+            {isDragging && <div className="absolute inset-0 z-40 cursor-col-resize bg-transparent" />}
           </>
         )}
       </div>

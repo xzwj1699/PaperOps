@@ -11,11 +11,12 @@ import {
   Hammer,
   LayoutDashboard,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Plus,
   RefreshCw,
   ScanSearch,
-  Shield,
   Sliders,
   Sparkles,
   Trash2,
@@ -53,6 +54,34 @@ import { PRWorkbenchView } from './views/PRWorkbenchView'
 import { RulesStudioView } from './views/RulesStudioView'
 
 const STORAGE_REPO_KEY = 'paperops.activeRepoId'
+const STORAGE_SIDEBAR_W_KEY = 'paperops_sidebar_w'
+const STORAGE_SIDEBAR_COLLAPSED_KEY = 'paperops_sidebar_collapsed'
+const STORAGE_PDF_W_PCT_KEY = 'paperops_pdf_w_pct'
+const DEFAULT_SIDEBAR_W = 224
+const DEFAULT_PDF_W_PCT = 48
+
+function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return fallback
+    const val = parseFloat(raw)
+    if (Number.isFinite(val)) return Math.min(max, Math.max(min, val))
+  } catch {
+    // ignore
+  }
+  return fallback
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === '1' || raw === 'true') return true
+    if (raw === '0' || raw === 'false') return false
+  } catch {
+    // ignore
+  }
+  return fallback
+}
 
 const NAV_ITEMS: Array<{
   id: NavTab
@@ -97,6 +126,15 @@ export default function App() {
   const [runningDblp, setRunningDblp] = useState(false)
   const [compiling, setCompiling] = useState(false)
 
+  // Resizable & collapsible Left Sidebar state
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    readStoredNumber(STORAGE_SIDEBAR_W_KEY, DEFAULT_SIDEBAR_W, 180, 320),
+  )
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readStoredBool(STORAGE_SIDEBAR_COLLAPSED_KEY, false),
+  )
+  const [isDraggingSidebar, setIsDraggingSidebar] = useState(false)
+
   // Split-Pane PDF Viewer state
   const [pdfPaneOpen, setPdfPaneOpen] = useState(false)
   const [pdfUserToggled, setPdfUserToggled] = useState(false)
@@ -105,7 +143,9 @@ export default function App() {
   const [pdfNonce, setPdfNonce] = useState(1)
   const [pdfFocusLabel, setPdfFocusLabel] = useState<string | null>(null)
   const [highlightBoxes, setHighlightBoxes] = useState<HighlightBox[]>([])
-  const [pdfWidthPct, setPdfWidthPct] = useState(46)
+  const [pdfWidthPct, setPdfWidthPct] = useState<number>(() =>
+    readStoredNumber(STORAGE_PDF_W_PCT_KEY, DEFAULT_PDF_W_PCT, 25, 72),
+  )
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
   const workspaceSplitRef = useRef<HTMLDivElement | null>(null)
 
@@ -288,7 +328,50 @@ export default function App() {
     }
   }, [pdfAvailable, pdfUserToggled])
 
-  // Draggable split divider handler
+  // Persist sidebar & PDF widths
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SIDEBAR_W_KEY, String(Math.round(sidebarWidth)))
+    } catch {
+      // ignore
+    }
+  }, [sidebarWidth])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PDF_W_PCT_KEY, pdfWidthPct.toFixed(1))
+    } catch {
+      // ignore
+    }
+  }, [pdfWidthPct])
+
+  // Draggable left sidebar resize handler (180px - 320px)
+  useEffect(() => {
+    if (!isDraggingSidebar) return
+    const handleMouseMove = (e: MouseEvent) => {
+      const next = Math.min(320, Math.max(180, e.clientX))
+      setSidebarWidth(next)
+    }
+    const handleMouseUp = () => {
+      setIsDraggingSidebar(false)
+    }
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [isDraggingSidebar])
+
+  // Draggable split PDF divider handler (25% - 72%)
   useEffect(() => {
     if (!isDraggingSplit) return
     const handleMouseMove = (e: MouseEvent) => {
@@ -297,7 +380,7 @@ export default function App() {
       const rect = container.getBoundingClientRect()
       if (rect.width <= 0) return
       const rightPx = rect.right - e.clientX
-      const pct = Math.min(64, Math.max(24, (rightPx / rect.width) * 100))
+      const pct = Math.min(72, Math.max(25, (rightPx / rect.width) * 100))
       setPdfWidthPct(pct)
     }
     const handleMouseUp = () => {
@@ -689,141 +772,246 @@ export default function App() {
     (overview?.stats.anon_issues ?? overview?.anon_issues_count ?? 0)
 
   const showRightPdfPane = Boolean(activeRepoId && pdfPaneOpen && activeTab !== 'rules')
+  const isAnyDragActive = isDraggingSidebar || isDraggingSplit
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#0d1117] text-[#e6edf3]">
-      {/* Left Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-[#262c36] bg-[#0b0f15] xl:w-64">
-        {/* Brand Header */}
-        <div className="flex items-center gap-2.5 border-b border-[#262c36] px-4 py-3.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm">
-            <FileCode2 className="h-4.5 w-4.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-sm font-bold tracking-tight text-[#e6edf3]">PaperOps</span>
-              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
-                PR-WB
-              </span>
-            </div>
-            <div className="truncate text-[10px] text-[#8b949e]">{t('app.subtitle')}</div>
-          </div>
-        </div>
-
-        {/* Repo Switcher */}
-        <div className="space-y-2 border-b border-[#262c36] p-3.5">
-          <div className="flex items-center justify-between text-[11px] font-medium text-[#8b949e]">
-            <span className="flex items-center gap-1.5">
-              <FolderGit2 className="h-3.5 w-3.5" />
-              {t('sidebar.repos')}
-            </span>
-            {activeRepo && (
-              <button
-                type="button"
-                onClick={() => void handleDeleteRepo()}
-                title={t('sidebar.deleteRepoTitle')}
-                className="rounded p-0.5 text-[#6e7681] hover:bg-red-500/15 hover:text-red-300"
+    <div
+      className={`flex h-screen w-screen overflow-hidden bg-[#0d1117] text-[#e6edf3] ${
+        isAnyDragActive ? 'cursor-col-resize select-none' : ''
+      }`}
+    >
+      {/* Left Sidebar (Resizable 180-320px or Collapsed 52px Icon Rail) */}
+      <aside
+        data-sidebar="true"
+        data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
+        style={{ width: sidebarCollapsed ? '52px' : `${sidebarWidth}px` }}
+        className="flex shrink-0 flex-col border-r border-[#262c36] bg-[#0b0f15]"
+      >
+        {sidebarCollapsed ? (
+          /* Sleek 52px Collapsed Icon-Only Rail */
+          <>
+            <div className="flex flex-col items-center gap-2 border-b border-[#262c36] py-3">
+              <div
+                title="PaperOps"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm"
               >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <select
-            value={activeRepoId ?? ''}
-            onChange={(e) => setActiveRepoId(e.target.value || null)}
-            className="w-full rounded-md border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] focus:border-sky-500 focus:outline-none"
-          >
-            {repos.length === 0 ? (
-              <option value="">{t('sidebar.noRepos')}</option>
-            ) : (
-              repos.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.venue})
-                </option>
-              ))
-            )}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setAddRepoOpen(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#30363d] bg-[#161b22]/50 py-1.5 text-xs font-medium text-[#8b949e] transition hover:border-sky-500/50 hover:bg-[#161b22] hover:text-sky-300"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t('sidebar.addRepo')}
-          </button>
-        </div>
-
-        {/* Navigation Tabs */}
-        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon
-            const active = activeTab === item.id
-            let badge: number | null = null
-            let badgeCls = 'bg-[#21262d] text-[#8b949e]'
-
-            if (item.id === 'issues' && openIssuesCount > 0) {
-              badge = openIssuesCount
-              badgeCls = 'bg-amber-500/20 text-amber-300'
-            } else if (item.id === 'prs' && openPrsCount > 0) {
-              badge = openPrsCount
-              badgeCls = 'bg-emerald-500/20 text-emerald-300'
-            } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
-              badge = bibAnonCount
-              badgeCls = 'bg-rose-500/20 text-rose-300'
-            } else if (item.id === 'rules') {
-              badge = rules.length
-            }
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-[#30363d]'
-                    : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className={`h-4 w-4 ${active ? 'text-sky-400' : 'text-[#6e7681]'}`} />
-                  {t(item.labelKey)}
-                </span>
-                {badge !== null && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${badgeCls}`}
-                  >
-                    {badge}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-        </nav>
-
-        {/* Active Repo Meta Footer */}
-        {activeRepo && (
-          <div className="border-t border-[#262c36] bg-[#0d1117]/60 p-3.5 text-[11px] text-[#8b949e]">
-            <div className="truncate font-mono text-[10px] text-[#6e7681]" title={activeRepo.path}>
-              {activeRepo.path}
-            </div>
-            <div className="mt-1.5 flex items-center justify-between">
-              <span>{t('sidebar.entry')}</span>
-              <span className="font-mono text-[#c9d1d9]">{activeRepo.main_tex}</span>
-            </div>
-            {activeRepo.advisor_authors.length > 0 && (
-              <div className="mt-1.5 flex items-start gap-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
-                <Shield className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
-                <span className="line-clamp-2">
-                  {t('sidebar.protectedAuthors')}: {activeRepo.advisor_authors.join(', ')}
-                </span>
+                <FileCode2 className="h-4 w-4" />
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                data-sidebar-toggle="true"
+                onClick={() => setSidebarCollapsed(false)}
+                title={lang === 'en' ? 'Expand Sidebar' : '展开侧边栏'}
+                className="rounded-md p-1.5 text-[#8b949e] transition hover:bg-[#161b22] hover:text-[#e6edf3]"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            </div>
+
+            <nav className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto py-3">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon
+                const active = activeTab === item.id
+                let badge: number | null = null
+                let dotCls = 'bg-zinc-500'
+
+                if (item.id === 'issues' && openIssuesCount > 0) {
+                  badge = openIssuesCount
+                  dotCls = 'bg-amber-400'
+                } else if (item.id === 'prs' && openPrsCount > 0) {
+                  badge = openPrsCount
+                  dotCls = 'bg-emerald-400'
+                } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
+                  badge = bibAnonCount
+                  dotCls = 'bg-rose-400'
+                }
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    title={
+                      badge != null ? `${t(item.labelKey)} (${badge})` : t(item.labelKey)
+                    }
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
+                      active
+                        ? 'bg-[#1c2330] text-sky-400 ring-1 ring-[#30363d]'
+                        : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {badge !== null && (
+                      <span
+                        className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${dotCls}`}
+                      />
+                    )}
+                  </button>
+                )
+              })}
+            </nav>
+
+            <div className="flex flex-col items-center border-t border-[#262c36] py-2.5">
+              <button
+                type="button"
+                onClick={() => setAddRepoOpen(true)}
+                title={t('sidebar.addRepo')}
+                className="flex h-8 w-8 items-center justify-center rounded-md text-[#8b949e] transition hover:bg-[#161b22] hover:text-sky-300"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </div>
+          </>
+        ) : (
+          /* Full Resizable Sidebar (Clean bottom — no raw filesystem path footer!) */
+          <>
+            {/* Brand Header */}
+            <div className="flex items-center justify-between gap-2 border-b border-[#262c36] px-3.5 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm">
+                  <FileCode2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-sm font-bold tracking-tight text-[#e6edf3]">
+                      PaperOps
+                    </span>
+                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                      PR
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-sidebar-toggle="true"
+                onClick={() => setSidebarCollapsed(true)}
+                title={lang === 'en' ? 'Collapse to Icon Rail' : '收起为图标栏'}
+                className="shrink-0 rounded-md p-1 text-[#8b949e] transition hover:bg-[#161b22] hover:text-[#e6edf3]"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Repo Switcher */}
+            <div className="space-y-2 border-b border-[#262c36] p-3">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#8b949e]">
+                <span className="flex items-center gap-1.5">
+                  <FolderGit2 className="h-3.5 w-3.5" />
+                  {t('sidebar.repos')}
+                </span>
+                {activeRepo && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteRepo()}
+                    title={t('sidebar.deleteRepoTitle')}
+                    className="rounded p-0.5 text-[#6e7681] hover:bg-red-500/15 hover:text-red-300"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={activeRepoId ?? ''}
+                onChange={(e) => setActiveRepoId(e.target.value || null)}
+                className="w-full rounded-md border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+              >
+                {repos.length === 0 ? (
+                  <option value="">{t('sidebar.noRepos')}</option>
+                ) : (
+                  repos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.venue})
+                    </option>
+                  ))
+                )}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setAddRepoOpen(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#30363d] bg-[#161b22]/50 py-1.5 text-xs font-medium text-[#8b949e] transition hover:border-sky-500/50 hover:bg-[#161b22] hover:text-sky-300"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t('sidebar.addRepo')}
+              </button>
+            </div>
+
+            {/* Navigation Tabs */}
+            <nav className="flex-1 space-y-1 overflow-y-auto p-2.5">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon
+                const active = activeTab === item.id
+                let badge: number | null = null
+                let badgeCls = 'bg-[#21262d] text-[#8b949e]'
+
+                if (item.id === 'issues' && openIssuesCount > 0) {
+                  badge = openIssuesCount
+                  badgeCls = 'bg-amber-500/20 text-amber-300'
+                } else if (item.id === 'prs' && openPrsCount > 0) {
+                  badge = openPrsCount
+                  badgeCls = 'bg-emerald-500/20 text-emerald-300'
+                } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
+                  badge = bibAnonCount
+                  badgeCls = 'bg-rose-500/20 text-rose-300'
+                } else if (item.id === 'rules') {
+                  badge = rules.length
+                }
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                      active
+                        ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-[#30363d]'
+                        : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-sky-400' : 'text-[#6e7681]'}`}
+                      />
+                      <span className="truncate">{t(item.labelKey)}</span>
+                    </span>
+                    {badge !== null && (
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${badgeCls}`}
+                      >
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </nav>
+          </>
         )}
       </aside>
+
+      {/* Left Sidebar Right-Edge Drag Handle */}
+      {!sidebarCollapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          data-resize-handle="sidebar"
+          title={lang === 'en' ? 'Drag to resize (double-click to reset)' : '拖动调整宽度（双击重置）'}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            setIsDraggingSidebar(true)
+          }}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_W)}
+          className={`group relative w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-sky-500/50 ${
+            isDraggingSidebar ? 'bg-sky-500' : ''
+          }`}
+        >
+          <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-transparent transition-colors group-hover:bg-sky-300/80" />
+        </div>
+      )}
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -1018,7 +1206,7 @@ export default function App() {
                 )}
               </button>
 
-              {compile?.pdf_path && (
+              {!showRightPdfPane && compile?.pdf_path && (
                 <button
                   type="button"
                   onClick={() => void handleOpenPdf()}
@@ -1171,17 +1359,24 @@ export default function App() {
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize PDF split pane"
-                onMouseDown={() => setIsDraggingSplit(true)}
+                data-resize-handle="pdf"
+                title={lang === 'en' ? 'Drag to resize (double-click to reset to 48%)' : '拖动调整分屏比例（双击重置为 48%）'}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  setIsDraggingSplit(true)
+                }}
+                onDoubleClick={() => setPdfWidthPct(DEFAULT_PDF_W_PCT)}
                 className={`group relative w-1.5 shrink-0 cursor-col-resize bg-[#161b22] transition-colors hover:bg-sky-500/60 ${
                   isDraggingSplit ? 'bg-sky-500' : ''
                 }`}
               >
-                <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#30363d] group-hover:bg-sky-200" />
+                <div className="pointer-events-none absolute top-1/2 left-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#30363d] transition-colors group-hover:bg-sky-200" />
               </div>
 
               <div
+                data-pdf-pane-wrapper="true"
                 style={{ width: `${pdfWidthPct}%` }}
-                className="min-w-[320px] shrink-0 overflow-hidden"
+                className="min-w-[280px] shrink-0 overflow-hidden"
               >
                 <PdfSplitPane
                   repoId={activeRepoId}
@@ -1191,7 +1386,7 @@ export default function App() {
                   pdfNonce={pdfNonce}
                   focusLabel={pdfFocusLabel}
                   highlightBoxes={highlightBoxes}
-                  isDragging={isDraggingSplit}
+                  isDragging={isAnyDragActive}
                   compiling={compiling}
                   onPageChange={(p) => setPdfPage(p)}
                   onTotalPagesDetected={(n) => setPdfDetectedTotalPages(n)}

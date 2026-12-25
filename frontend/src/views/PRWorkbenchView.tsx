@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -13,6 +13,8 @@ import {
   Layers,
   Loader2,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   ShieldAlert,
   Sparkles,
   Undo2,
@@ -75,6 +77,10 @@ const PR_FILTERS: Array<{ id: 'all' | PRStatus; label: string }> = [
   { id: 'all', label: '全部' },
 ]
 
+const STORAGE_PR_LIST_W_KEY = 'paperops_pr_list_w'
+const STORAGE_PR_LIST_COLLAPSED_KEY = 'paperops_pr_list_collapsed'
+const DEFAULT_PR_LIST_W = 256
+
 export function PRWorkbenchView({
   repoId,
   prs,
@@ -101,6 +107,64 @@ export function PRWorkbenchView({
   const [activeOptionLabel, setActiveOptionLabel] = useState<string>('A')
   const [forceApply, setForceApply] = useState(false)
   const [actionBusy, setActionBusy] = useState<'apply' | 'reject' | 'revert' | null>(null)
+
+  // Resizable & collapsible PR Queue column
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [prListWidth, setPrListWidth] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_PR_LIST_W_KEY)
+      if (raw) {
+        const val = parseFloat(raw)
+        if (Number.isFinite(val)) return Math.min(380, Math.max(180, val))
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PR_LIST_W
+  })
+  const [prListCollapsed, setPrListCollapsed] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_PR_LIST_COLLAPSED_KEY)
+      return raw === '1' || raw === 'true'
+    } catch {
+      return false
+    }
+  })
+  const [isDraggingPrList, setIsDraggingPrList] = useState(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PR_LIST_W_KEY, String(Math.round(prListWidth)))
+    } catch {
+      // ignore
+    }
+  }, [prListWidth])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PR_LIST_COLLAPSED_KEY, prListCollapsed ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [prListCollapsed])
+
+  useEffect(() => {
+    if (!isDraggingPrList) return
+    const handleMouseMove = (e: MouseEvent) => {
+      const container = containerRef.current
+      if (!container) return
+      const rect = container.getBoundingClientRect()
+      const next = Math.min(380, Math.max(180, e.clientX - rect.left))
+      setPrListWidth(next)
+    }
+    const handleMouseUp = () => setIsDraggingPrList(false)
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [isDraggingPrList])
 
   // Surrounding Context state for selected PR
   const [prContext, setPrContext] = useState<FileContextResponse | null>(null)
@@ -280,39 +344,59 @@ export function PRWorkbenchView({
   const showGuardBanner =
     selectedPr && (selectedPr.guard_blocked || selectedPr.protected_lines_hit > 0)
 
-  const listWidthCls = pdfPaneOpen ? 'w-60 xl:w-68' : 'w-80 xl:w-96'
-
   return (
-    <div className="flex h-full min-h-0">
-      {/* Left PR Queue Column */}
-      <div className={`flex ${listWidthCls} shrink-0 flex-col border-r border-[#262c36] bg-[#11151c]`}>
-        <div className="border-b border-[#262c36] px-3.5 py-3">
-          <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[#e6edf3]">
-              <GitPullRequest className="h-3.5 w-3.5 text-emerald-400" />
-              {t('pr.queueTitle')}
-            </h3>
-            <span className="text-[11px] text-[#8b949e]">{t('pr.count', { n: prs.length })}</span>
-          </div>
+    <div
+      ref={containerRef}
+      className={`flex h-full min-h-0 ${isDraggingPrList ? 'cursor-col-resize select-none' : ''}`}
+    >
+      {/* Left PR Queue Column (Resizable 180-380px or Collapsible) */}
+      {!prListCollapsed && (
+        <>
+          <div
+            data-pr-queue="true"
+            style={{ width: `${prListWidth}px` }}
+            className="flex shrink-0 flex-col border-r border-[#262c36] bg-[#11151c]"
+          >
+            <div className="border-b border-[#262c36] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-[#e6edf3]">
+                  <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span className="truncate">{t('pr.queueTitle')}</span>
+                </h3>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-[11px] text-[#8b949e]">
+                    {t('pr.count', { n: prs.length })}
+                  </span>
+                  <button
+                    type="button"
+                    data-pr-list-toggle="true"
+                    onClick={() => setPrListCollapsed(true)}
+                    title={lang === 'en' ? 'Collapse PR list' : '收起 PR 列表'}
+                    className="rounded p-1 text-[#8b949e] transition hover:bg-[#21262d] hover:text-[#e6edf3]"
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
 
-          <div className="mt-2.5 flex items-center gap-0.5 rounded-lg border border-[#262c36] bg-[#0d1117] p-0.5 text-[11px]">
-            {PR_FILTERS.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setStatusFilter(f.id)}
-                className={`flex-1 rounded-md px-1.5 py-1 font-medium transition ${
-                  statusFilter === f.id
-                    ? 'bg-[#21262d] text-[#e6edf3]'
-                    : 'text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                {f.id === 'all' ? t('pr.all') : f.label}
-                <span className="ml-0.5 text-[10px] text-[#6e7681]">{counts[f.id]}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+              <div className="mt-2 flex items-center gap-0.5 rounded-lg border border-[#262c36] bg-[#0d1117] p-0.5 text-[11px]">
+                {PR_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`flex-1 rounded-md px-1.5 py-1 font-medium transition ${
+                      statusFilter === f.id
+                        ? 'bg-[#21262d] text-[#e6edf3]'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    {f.id === 'all' ? t('pr.all') : f.label}
+                    <span className="ml-0.5 text-[10px] text-[#6e7681]">{counts[f.id]}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
         <div className="min-h-0 flex-1 divide-y divide-[#21262d] overflow-y-auto">
           {loading && prs.length === 0 ? (
@@ -392,8 +476,47 @@ export function PRWorkbenchView({
         </div>
       </div>
 
+      {/* PR Queue ↔ PR Detail Draggable Resize Handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize PR queue"
+        data-resize-handle="pr-list"
+        title={lang === 'en' ? 'Drag to resize (double-click to reset)' : '拖动调整列表宽度（双击重置）'}
+        onMouseDown={(e) => {
+          e.preventDefault()
+          setIsDraggingPrList(true)
+        }}
+        onDoubleClick={() => setPrListWidth(DEFAULT_PR_LIST_W)}
+        className={`group relative w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-sky-500/50 ${
+          isDraggingPrList ? 'bg-sky-500' : ''
+        }`}
+      >
+        <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-transparent transition-colors group-hover:bg-sky-300/80" />
+      </div>
+        </>
+      )}
+
       {/* Right Diff & Decision Studio */}
       <div className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[#0d1117]">
+        {prListCollapsed && (
+          <div className="flex items-center justify-between border-b border-[#262c36] bg-[#161b22]/70 px-4 py-1.5">
+            <button
+              type="button"
+              data-pr-list-toggle="true"
+              onClick={() => setPrListCollapsed(false)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-200"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5 text-sky-400" />
+              {lang === 'en' ? `Show PR Queue (${prs.length})` : `展开 PR 列表 (${prs.length})`}
+            </button>
+            {selectedPr && (
+              <span className="truncate font-mono text-[11px] text-[#8b949e]">
+                {selectedPr.file}:{selectedPr.line_start}
+              </span>
+            )}
+          </div>
+        )}
         {/* Distilled Rule 1-Click Confirmation Card */}
         {proposedRule && (
           <div className="mx-5 mt-5 rounded-xl border border-sky-500/45 bg-gradient-to-br from-sky-950/60 via-[#161b22] to-[#161b22] p-4 shadow-lg">
