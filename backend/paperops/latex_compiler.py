@@ -35,6 +35,9 @@ _LOG_PAGES_RE = re.compile(r"Output written on\s+.+?\((\d+)\s+pages?", re.IGNORE
 _HEADING_LINE_RE = re.compile(
     r"\\(?:chapter|section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^}]{1,200})\}"
 )
+_HEADING_START_RE = re.compile(
+    r"^\s*\\(?:chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{"
+)
 _LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 _AUX_NEWLABEL_RE = re.compile(r"\\newlabel\{([^}]+)\}\{\{[^}]*\}\{(\d+)\}")
 _TOC_CONTENTSLINE_RE = re.compile(
@@ -1178,7 +1181,21 @@ def estimate_pdf_page(
             except OSError:
                 pass
 
-    # (a) SyncTeX (CLI or pure-Python .synctex.gz)
+    # (a) SyncTeX heading-aware boxes first (prevents \par-flush ghost page hits on \section lines)
+    if pdf_path is not None:
+        boxes = tex_to_pdf_boxes(
+            repo_path=repo_dir,
+            rel_file=rel_file,
+            line_start=line_start,
+            line_end=line_start,
+            pdf_path=pdf_path,
+            main_tex=repo.main_tex,
+        )
+        if boxes:
+            page = int(boxes[0]["page"])
+            return max(1, min(total_pages, page)) if total_pages else max(1, page)
+
+    # (a2) SyncTeX CLI / raw node fallback
     page = _lookup_page_via_synctex(repo_dir, rel_file, line_start, pdf_path)
     if page is not None:
         return max(1, min(total_pages, page)) if total_pages else max(1, page)
@@ -1535,6 +1552,26 @@ def _merge_column_boxes(raw_boxes: list[dict[str, Any]]) -> list[dict[str, Any]]
     ]
 
 
+def _is_section_heading_line(repo_dir: Path, rel_file: str, line_no: int) -> bool:
+    """Return True if 1-indexed line_no in rel_file starts a LaTeX section/subsection/paragraph heading."""
+    if line_no < 1:
+        return False
+    target = (repo_dir / rel_file).resolve()
+    try:
+        target.relative_to(repo_dir.resolve())
+    except ValueError:
+        return False
+    if not target.is_file():
+        return False
+    try:
+        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return False
+    if line_no > len(lines):
+        return False
+    return bool(_HEADING_START_RE.match(lines[line_no - 1]))
+
+
 def tex_to_pdf_boxes(
     repo_path: Path | str,
     rel_file: str,
@@ -1585,6 +1622,18 @@ def tex_to_pdf_boxes(
                 for pg, bidx in tag_line_index.get((tag, ln), ()):
                     found.append(pages[pg][bidx])
         return found
+
+    if _is_section_heading_line(repo_dir, rel_file, l_start):
+        heading_raw = _collect_range(l_start, l_start)
+        heading_merged = _merge_column_boxes(heading_raw)
+        if len(heading_merged) > 1:
+            # Drop earlier \par-flushed ghost boxes from previous section; keep the real heading box last in reading order
+            heading_merged = [heading_merged[-1]]
+        if l_end > l_start:
+            rest_raw = _collect_range(l_start + 1, l_end)
+            return _merge_column_boxes(heading_merged + rest_raw)
+        if heading_merged:
+            return heading_merged
 
     raw_boxes = _collect_range(l_start, l_end)
     if not raw_boxes:

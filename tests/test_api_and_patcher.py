@@ -2174,6 +2174,86 @@ def test_reverse_hunk_undo_preserves_manual_edits_and_detects_conflict(
     assert hand_edited_hunk in intro_file.read_text(encoding="utf-8")
 
 
+def test_synctex_filters_section_heading_par_flush_ghost_boxes(
+    paper_git_repo: Path,
+) -> None:
+    import gzip
+    from paperops.latex_compiler import estimate_pdf_page, tex_to_pdf_boxes
+
+    # Add a third section file starting on line 1 with \section{Evaluation}
+    (paper_git_repo / "3-eval.tex").write_text(
+        "\\section{Evaluation}\n"
+        "We evaluate throughput across four synthetic benchmarks.\n",
+        encoding="utf-8",
+    )
+
+    sp = 65782
+    synctex_content = "\n".join(
+        [
+            "SyncTeX Version:1",
+            f"Input:1:{paper_git_repo / 'main.tex'}",
+            f"Input:2:{paper_git_repo / '1-intro.tex'}",
+            f"Input:3:{paper_git_repo / '2-design.tex'}",
+            f"Input:4:{paper_git_repo / '3-eval.tex'}",
+            "Output:main.pdf",
+            "Magnification:1000",
+            "Unit:1",
+            "X Offset:0",
+            "Y Offset:0",
+            "Content:",
+            "{2",
+            # Case A (same-column \par flush on 2-design.tex:1):
+            # Ghost trailing paragraph from previous section at y=420..520 (right col),
+            # real \section{Design} heading below at y=600 (h=10bp)
+            f"h3,1:{318 * sp},{430 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h3,1:{318 * sp},{442 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h3,1:{318 * sp},{454 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h3,1:{318 * sp},{600 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            # Case B (cross-page \par flush on 3-eval.tex:1):
+            # Ghost trailing paragraph flushed at bottom of Page 2 right col,
+            # while real \section{Evaluation} heading lands at top of Page 3 left col!
+            f"h4,1:{318 * sp},{700 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h4,1:{318 * sp},{712 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "}2",
+            "{3",
+            f"h4,1:{54 * sp},{90 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "}3",
+            "Postamble:",
+            "Count:7",
+        ]
+    )
+    (paper_git_repo / "output" / "pdf" / "main.synctex.gz").write_bytes(
+        gzip.compress(synctex_content.encode("utf-8"))
+    )
+
+    # Same-column ghost paragraph MUST be dropped; only the y~590..602 heading remains
+    design_boxes = tex_to_pdf_boxes(paper_git_repo, "2-design.tex", 1, 1)
+    assert len(design_boxes) == 1
+    assert design_boxes[0]["page"] == 2
+    assert design_boxes[0]["y"] > 560
+    assert design_boxes[0]["height"] <= 20
+
+    # Cross-page ghost paragraph on Page 2 MUST be dropped; heading & estimated page MUST be Page 3!
+    eval_boxes = tex_to_pdf_boxes(paper_git_repo, "3-eval.tex", 1, 1)
+    assert len(eval_boxes) == 1
+    assert eval_boxes[0]["page"] == 3
+    assert eval_boxes[0]["x"] < 100 and eval_boxes[0]["y"] < 120
+    assert eval_boxes[0]["height"] <= 20
+
+    from paperops.models import PaperRepo
+
+    repo_obj = PaperRepo(name="TestPaper", path=str(paper_git_repo), main_tex="main.tex")
+    est_page = estimate_pdf_page(
+        repo_obj,
+        "3-eval.tex",
+        1,
+        (paper_git_repo / "3-eval.tex").read_text(encoding="utf-8").splitlines(),
+        pdf_path=paper_git_repo / "output" / "pdf" / "main.pdf",
+    )
+    assert est_page == 3
+
+
+
 
 
 
