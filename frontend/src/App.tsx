@@ -709,7 +709,9 @@ export default function App() {
       pushToast(
         'success',
         `已应用 PR #${prId} (Plan ${option})`,
-        '已自动备份原文件快照，支持随时 Undo',
+        lang === 'en'
+          ? 'Use Undo to cleanly revert this hunk without touching other edits'
+          : '支持随时精确 Undo 撤销本次改动（不影响同文件其他手改）',
       )
     } catch (err) {
       pushToast('error', '应用 PR 失败', err instanceof Error ? err.message : undefined)

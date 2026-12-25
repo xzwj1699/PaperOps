@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import difflib
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 from typing import Any
 
 from .models import ChangeAuthor, ChangeReceipt, PROption, PROptionLabel, PRProposal, PaperRepo
@@ -88,10 +91,33 @@ def _resolve_repo_file(repo: PaperRepo, rel_file: str) -> Path:
     return target
 
 
+def _atomic_write_text(target: Path, content: str) -> None:
+    """Atomically write UTF-8 text via temp file in same directory + os.replace."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    encoded = content.encode("utf-8")
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=str(target.parent), prefix=".paperops_patch_", delete=False
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def _replace_nearest_occurrence(
     content: str, original_text: str, proposed_text: str, hint_line: int
-) -> str:
-    """Replace the occurrence of original_text closest to hint_line (1-indexed)."""
+) -> tuple[str, int]:
+    """Replace the occurrence of original_text closest to hint_line (1-indexed), returning (new_content, actual_line_start)."""
     if not original_text:
         raise PatchConflictError("PR option has empty original_text; cannot patch safely.")
 
@@ -119,7 +145,53 @@ def _replace_nearest_occurrence(
             key=lambda pos: abs((content.count("\n", 0, pos) + 1) - target_line),
         )
 
-    return content[:chosen] + proposed_text + content[chosen + len(original_text) :]
+    actual_line_start = content.count("\n", 0, chosen) + 1
+    new_content = content[:chosen] + proposed_text + content[chosen + len(original_text) :]
+    return new_content, actual_line_start
+
+
+_REVERSE_HUNK_CONFLICT_MSG = (
+    "目标改动行在应用后已被手动修改，为防覆盖你的手改，请通过 git diff 手动回滚"
+)
+
+
+def _reverse_replace_hunk(
+    content: str,
+    new_text: str,
+    original_text: str,
+    expected_line_start: int,
+) -> str:
+    """Safely reverse-replace an applied hunk (new_text -> original_text) while preserving all other manual edits."""
+    if not new_text:
+        raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+
+    positions: list[int] = []
+    start = 0
+    while True:
+        idx = content.find(new_text, start)
+        if idx == -1:
+            break
+        positions.append(idx)
+        start = idx + 1
+
+    if not positions:
+        raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+
+    if len(positions) == 1:
+        chosen = positions[0]
+    else:
+        # Check whether exactly one occurrence sits at the expected line window
+        at_expected = [
+            pos
+            for pos in positions
+            if (content.count("\n", 0, pos) + 1) == max(1, expected_line_start)
+        ]
+        if len(at_expected) == 1:
+            chosen = at_expected[0]
+        else:
+            raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+
+    return content[:chosen] + original_text + content[chosen + len(new_text) :]
 
 
 def _select_option(pr: PRProposal, option_label: PROptionLabel | None) -> PROption:
@@ -139,7 +211,7 @@ def apply_pr(
     option_label: PROptionLabel | None = None,
     force: bool = False,
 ) -> PRProposal:
-    """Apply a PR proposal to disk with conflict check, protection guard, and snapshot backup."""
+    """Apply a PR proposal atomically with conflict check, protection guard, and zero-overhead hunk revert metadata."""
     pr = store.get_pr(pr_id)
     if pr is None:
         raise PatchNotFoundError(f"PR not found: {pr_id}")
@@ -176,24 +248,36 @@ def apply_pr(
         raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
 
     before_content = target.read_text(encoding="utf-8")
-    after_content = _replace_nearest_occurrence(
+    after_content, actual_line_start = _replace_nearest_occurrence(
         content=before_content,
         original_text=chosen.original_text,
         proposed_text=chosen.proposed_text,
         hint_line=pr.line_start,
     )
 
-    # Save backup snapshot in SQLite before mutating file
+    # Store ONLY minimal reverse-hunk metadata (never duplicate full file contents or write disk snapshots!)
+    hunk_meta = json.dumps(
+        {
+            "mode": "reverse_hunk",
+            "option": chosen.label,
+            "line_start": actual_line_start,
+            "new_line_end": actual_line_start + chosen.proposed_text.count("\n"),
+            "original_text": chosen.original_text,
+            "new_text": chosen.proposed_text,
+        },
+        ensure_ascii=False,
+    )
+
+    _atomic_write_text(target, after_content)
     updated = store.update_pr(
         pr.id,
         selected_option=chosen.label,
         protected_lines_hit=effective_hit,
         protected_ratio=effective_ratio,
         guard_blocked=effective_blocked,
-        backup_snapshot=before_content,
+        backup_snapshot=hunk_meta,
         status="applied",
     )
-    target.write_text(after_content, encoding="utf-8")
 
     if pr.issue_id:
         store.update_issue(pr.issue_id, status="resolved")
@@ -203,7 +287,7 @@ def apply_pr(
 
 
 def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
-    """Restore the pre-apply snapshot for an applied PR (1-click Undo)."""
+    """Revert an applied PR using exact reverse-hunk replacement, preserving all other manual edits."""
     pr = store.get_pr(pr_id)
     if pr is None:
         raise PatchNotFoundError(f"PR not found: {pr_id}")
@@ -211,11 +295,38 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
         raise PatchConflictError(
             f"PR {pr_id} cannot be reverted because its status is '{pr.status}'."
         )
-    if pr.backup_snapshot is None:
-        raise PatchConflictError(f"PR {pr_id} has no backup snapshot available.")
 
     target = _resolve_repo_file(repo, pr.file)
-    target.write_text(pr.backup_snapshot, encoding="utf-8")
+    if not target.exists():
+        raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
+
+    original_text: str | None = None
+    new_text: str | None = None
+    expected_line_start = pr.line_start
+
+    if pr.backup_snapshot:
+        try:
+            meta = json.loads(pr.backup_snapshot)
+            if isinstance(meta, dict) and meta.get("mode") == "reverse_hunk":
+                original_text = str(meta["original_text"])
+                new_text = str(meta["new_text"])
+                expected_line_start = int(meta.get("line_start") or pr.line_start)
+        except (ValueError, KeyError, TypeError):
+            pass
+
+    if original_text is None or new_text is None:
+        chosen = _select_option(pr, pr.selected_option)
+        original_text = chosen.original_text
+        new_text = chosen.proposed_text
+
+    current_content = target.read_text(encoding="utf-8")
+    reverted_content = _reverse_replace_hunk(
+        content=current_content,
+        new_text=new_text,
+        original_text=original_text,
+        expected_line_start=expected_line_start,
+    )
+    _atomic_write_text(target, reverted_content)
 
     updated = store.update_pr(pr.id, status="reverted")
     if pr.issue_id:

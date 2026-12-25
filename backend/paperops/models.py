@@ -128,6 +128,7 @@ class PRProposal(BaseModel):
     status: PRStatus = "open"
     reject_reason: str | None = None
     backup_snapshot: str | None = None
+    snapshot_path: str | None = None
     comment_count: int = 0
     pending_comment_count: int = 0
     created_at: str = Field(default_factory=utc_now_iso)

@@ -238,7 +238,7 @@ export function InlinePrCard({
                   <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
                     {pr.file}
                   </code>
-                  — snapshot saved for Undo.
+                  . Use Undo to cleanly revert this hunk without touching other edits.
                 </>
               ) : (
                 <>
@@ -246,7 +246,7 @@ export function InlinePrCard({
                   <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
                     {pr.file}
                   </code>
-                  ，支持一键回滚。
+                  ，支持随时精确撤销本次改动（不影响同文件其他手改）。
                 </>
               )}
             </p>

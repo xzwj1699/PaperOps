@@ -881,7 +881,8 @@ export function PRWorkbenchView({
                       <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
                         {selectedPr.file}
                       </code>
-                      — backup snapshot saved for 1-click Undo.
+                      . Use Undo in the top-right to cleanly revert this hunk without touching
+                      other edits.
                     </>
                   ) : (
                     <>
@@ -889,7 +890,7 @@ export function PRWorkbenchView({
                       <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
                         {selectedPr.file}
                       </code>
-                      ，原文件快照已保存，可随时点击右上角 Undo 回滚。
+                      ，可随时点击右上角 Undo 精确撤销本次改动（不影响同文件其他手改）。
                     </>
                   )}
                 </p>

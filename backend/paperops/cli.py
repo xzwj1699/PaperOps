@@ -678,7 +678,7 @@ def pr_create(
 def pr_apply(
     pr_id: str, option_label: str | None, force: bool, as_json: bool
 ) -> None:
-    """Apply a PR proposal safely with backup snapshot."""
+    """Apply a PR proposal atomically with exact reverse-hunk Undo support."""
     store = PaperOpsStore()
     proposal = store.get_pr(pr_id)
     if proposal is None:
@@ -754,7 +754,7 @@ def pr_reject(
 @click.argument("pr_id")
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def pr_revert(pr_id: str, as_json: bool) -> None:
-    """Revert an applied PR using its stored backup snapshot."""
+    """Revert an applied PR via exact reverse-hunk replacement without touching other manual edits."""
     store = PaperOpsStore()
     proposal = store.get_pr(pr_id)
     if proposal is None:

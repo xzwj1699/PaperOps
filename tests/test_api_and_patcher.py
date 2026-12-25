@@ -2089,6 +2089,92 @@ def test_file_rw_create_and_paper_scaffolder(
     assert (cli_dir / "sections" / "2-method.tex").is_file()
 
 
+def test_reverse_hunk_undo_preserves_manual_edits_and_detects_conflict(
+    tmp_path: Path, paper_git_repo: Path
+) -> None:
+    data_dir = tmp_path / "reverse_hunk_data"
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+    intro_file = paper_git_repo / "1-intro.tex"
+
+    orig_hunk = "Crucially, our novel framework gracefully degrades under heavy load."
+    new_hunk = "Our scheduler keeps P99 latency bounded under saturation."
+
+    pr = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Tighten claim",
+                    "original_text": orig_hunk,
+                    "proposed_text": new_hunk,
+                }
+            ],
+        },
+    ).json()
+
+    applied_resp = tc.post(f"/api/prs/{pr['id']}/apply", json={"option": "A", "force": False})
+    assert applied_resp.status_code == 200, applied_resp.text
+    applied_pr = applied_resp.json()["pr"]
+
+    # 1. Zero full-file snapshot files on disk and no full-file content duplicated in backup metadata
+    assert applied_pr.get("snapshot_path") is None
+    assert not (data_dir / "snapshots").exists()
+    assert "\\label{fig:orphan}" not in (applied_pr.get("backup_snapshot") or "")
+
+    # 2. User manually adds lines ABOVE the hunk (shifting line numbers) and edits BELOW the hunk
+    manual_top = "% Manual user note added above line 1\n% Second shifted line\n"
+    manual_bottom = "\n% Manual user paragraph added at bottom of file\n"
+    mutated = manual_top + intro_file.read_text(encoding="utf-8") + manual_bottom
+    intro_file.write_text(mutated, encoding="utf-8")
+
+    # Reverting PR must restore ONLY the PR hunk while preserving 100% of manual top & bottom edits
+    rev_resp = tc.post(f"/api/prs/{pr['id']}/revert")
+    assert rev_resp.status_code == 200, rev_resp.text
+    after_revert = intro_file.read_text(encoding="utf-8")
+    assert orig_hunk in after_revert
+    assert new_hunk not in after_revert
+    assert manual_top in after_revert
+    assert manual_bottom in after_revert
+
+    # 3. Manually modifying the applied hunk itself must fail safely with HTTP 409 without clobbering
+    pr2 = tc.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 4,
+            "line_end": 4,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Tighten claim again",
+                    "original_text": orig_hunk,
+                    "proposed_text": new_hunk,
+                }
+            ],
+        },
+    ).json()
+    assert tc.post(f"/api/prs/{pr2['id']}/apply", json={"option": "A", "force": False}).status_code == 200
+
+    hand_edited_hunk = "Our scheduler keeps P99 latency under 2ms even at 100k QPS."
+    current_text = intro_file.read_text(encoding="utf-8").replace(new_hunk, hand_edited_hunk)
+    intro_file.write_text(current_text, encoding="utf-8")
+
+    conflict_rev = tc.post(f"/api/prs/{pr2['id']}/revert")
+    assert conflict_rev.status_code == 409, conflict_rev.text
+    assert "手动修改" in conflict_rev.json()["detail"]
+    # User's manual edit MUST remain untouched on disk!
+    assert hand_edited_hunk in intro_file.read_text(encoding="utf-8")
+
+
+
 
 
 
