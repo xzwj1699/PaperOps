@@ -248,7 +248,10 @@ multiple papers:
      its `<PR_ID>`.
    - Post a concise, natural reply in the active `review_language` (`zh` by
      default, or `en` when `review_language == "en"`) back to the workbench and
-     atomically mark the pending comment as `answered`:
+     atomically mark the pending comment as `answered` (pass repeatable
+     `--attach /path/to/preview.png` whenever you generate matplotlib/figure
+     comparison previews so they render inline on a white-backed card with a
+     click-to-zoom fullscreen lightbox!):
      ```bash
      paperops comment add "<Name>" \
        --target-type issue \
@@ -257,6 +260,7 @@ multiple papers:
        --kind reply \
        --resolve-comment-id "<COMMENT_ID>" \
        --linked-pr-id "<PR_ID>" \
+       --attach /tmp/fig_preview.png \
        --body "已按你的方向保留原句主干，并补充了线程数与内存预算说明；详见关联 PR（Plan A 为最小改动，Plan B 为更紧凑版本）。" \
        --json
      ```
@@ -292,6 +296,11 @@ Comment flags reference (`paperops comment add`):
   `answered` (and attaches `--linked-pr-id` if provided)
 - `--linked-pr-id <PR_ID>`: renders a clickable **"查看关联 PR →"** jump link
   in the Web Workbench comment thread
+- `--attach <FILE>` (repeatable): copies local preview images (`.png`, `.jpg`,
+  `.jpeg`, `.webp`, `.gif`, `.svg`) into `~/.paperops/attachments/` and appends
+  `![<stem>](/api/attachments/<filename>)` inline; rendered on a crisp
+  white-backed card with **click-to-zoom fullscreen lightbox** in the Web
+  Workbench (MCP equivalent: `paperops_reply_comment(..., attachments=[...])`)
 
 ### 7. Apply, Revert, or Reject (+ Taste Distillation)
 

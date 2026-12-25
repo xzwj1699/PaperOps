@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import tempfile
 import time
 from typing import Any
 
@@ -86,11 +87,14 @@ from .patcher import (
     revert_pr,
 )
 from .rules import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    IMAGE_MEDIA_TYPES,
     delete_rule,
     get_data_dir,
     load_all_rules,
     load_settings,
     patch_rule,
+    save_attachment,
     save_settings,
     upsert_rule,
 )
@@ -1013,6 +1017,106 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             reason=body.reason,
             snippet=body.snippet,
             scope=body.scope,
+        )
+
+    # --- Safe Image Attachments & Allowlisted Local Image Preview ---
+
+    def _is_within_root(target: Path, root: Path) -> bool:
+        try:
+            target.relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    @app.get("/api/attachments/{filename}")
+    def get_attachment(filename: str) -> FileResponse:
+        if (
+            "/" in filename
+            or "\\" in filename
+            or ".." in filename
+            or Path(filename).name != filename
+        ):
+            raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+        ext = Path(filename).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=403, detail=f"Disallowed file type: {ext or 'none'}"
+            )
+
+        attachments_dir = (_current_data_dir() / "attachments").resolve()
+        target = (attachments_dir / filename).resolve()
+        if not _is_within_root(target, attachments_dir):
+            raise HTTPException(status_code=400, detail="Invalid attachment path.")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+
+        return FileResponse(
+            str(target),
+            media_type=IMAGE_MEDIA_TYPES[ext],
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/api/local-image")
+    def get_local_image(
+        path: str = Query(..., min_length=1),
+        repo_id: str | None = Query(default=None),
+    ) -> FileResponse:
+        raw = path.strip()
+        if raw.startswith("file://"):
+            raw = raw[7:]
+
+        store = _store()
+        raw_path = Path(raw).expanduser()
+        if not raw_path.is_absolute() and repo_id:
+            repo = store.get_repo(repo_id)
+            if repo is not None:
+                raw_path = Path(repo.path).expanduser() / raw_path
+
+        # Reject non-image extensions immediately (before existence check)
+        raw_ext = raw_path.suffix.lower()
+        if raw_ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Disallowed file extension for image preview: {raw_ext or 'none'}",
+            )
+
+        try:
+            target = raw_path.resolve()
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid path: {exc}") from exc
+
+        resolved_ext = target.suffix.lower()
+        if resolved_ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Disallowed resolved file extension: {resolved_ext or 'none'}",
+            )
+
+        allowed_roots: list[Path] = [
+            store.data_dir.resolve(),
+            (Path.home() / ".gemini" / "antigravity" / "brain").resolve(),
+            Path(tempfile.gettempdir()).resolve(),
+            Path("/tmp").resolve(),
+        ]
+        for r in store.list_repos():
+            try:
+                allowed_roots.append(Path(r.path).expanduser().resolve())
+            except OSError:
+                continue
+
+        if not any(_is_within_root(target, root) for root in allowed_roots):
+            raise HTTPException(
+                status_code=403,
+                detail="Image path is outside allowed PaperOps directories.",
+            )
+
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Image file not found.")
+
+        return FileResponse(
+            str(target),
+            media_type=IMAGE_MEDIA_TYPES[resolved_ext],
+            headers={"Cache-Control": "no-cache"},
         )
 
     # --- Settings (Bilingual UI & Review Language) ---

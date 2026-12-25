@@ -19,7 +19,7 @@ from .latex_compiler import (
 )
 from .models import PROption, PRProposal, PaperRepo, ReviewComment
 from .patcher import compute_unified_diff, evaluate_pr_protection
-from .rules import load_all_rules, load_settings
+from .rules import load_all_rules, load_settings, save_attachment
 from .store import PaperOpsStore
 
 
@@ -110,6 +110,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "body": {"type": "string", "description": "Markdown reply body (respect review_language)."},
                 "resolve_comment_id": {"type": "string"},
                 "linked_pr_id": {"type": "string"},
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional local image paths (.png/.jpg/.webp/.gif/.svg) to copy into attachments and embed inline.",
+                },
             },
             "required": ["repo", "target_type", "target_id", "body"],
         },
@@ -367,6 +372,15 @@ def dispatch_tool_call(
         if target is None or target.repo_id != repo.id:
             raise ValueError(f"Target {target_type} not found: {target_id}")
 
+        attachment_urls: list[str] = []
+        for src in args.get("attachments") or []:
+            src_str = str(src).strip()
+            if not src_str:
+                continue
+            url = save_attachment(store.data_dir, src_str)
+            attachment_urls.append(url)
+            body += f"\n\n![{Path(src_str).stem}]({url})"
+
         created = store.create_comment(
             ReviewComment(
                 repo_id=repo.id,
@@ -383,6 +397,7 @@ def dispatch_tool_call(
         return {
             "comment": created.model_dump(mode="json"),
             "resolved_comment_id": args.get("resolve_comment_id"),
+            "attachment_urls": attachment_urls,
         }
 
     if name == "paperops_create_pr":

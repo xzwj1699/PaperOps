@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 from typing import Any, Literal
+import uuid
 
 import yaml
 
@@ -418,3 +420,37 @@ def save_settings(
         encoding="utf-8",
     )
     return updated
+
+
+# --- Safe Comment Image Attachments ---
+
+
+ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+)
+IMAGE_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+}
+
+
+def save_attachment(data_dir: Path | str, src_path: str) -> str:
+    """Validate and copy an image file into {data_dir}/attachments/{uuid12}{ext}, returning its API URL."""
+    src = Path(src_path).expanduser().resolve()
+    if not src.is_file():
+        raise ValueError(f"Attachment file does not exist: {src_path}")
+    ext = src.suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported image extension '{ext}'. Allowed: {sorted(ALLOWED_IMAGE_EXTENSIONS)}"
+        )
+    attachments_dir = get_data_dir(data_dir) / "attachments"
+    attachments_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid.uuid4().hex[:12]}{ext}"
+    dest = attachments_dir / filename
+    shutil.copy2(src, dest)
+    return f"/api/attachments/{filename}"

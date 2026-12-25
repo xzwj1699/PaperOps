@@ -588,7 +588,12 @@ export function IssuesView({
               <div className="text-[11px] font-semibold text-[#8b949e]">
                 {t('issues.rationale')}
               </div>
-              <MarkdownBody content={issue.rationale} compact className="text-[#c9d1d9]" />
+              <MarkdownBody
+                content={issue.rationale}
+                repoId={repoId}
+                compact
+                className="text-[#c9d1d9]"
+              />
             </div>
 
             <ContextSnippetBox

@@ -47,5 +47,8 @@ claude mcp add paperops -- paperops mcp
    `plan_a_title`, `plan_a_summary`, `plan_a_text`, optional `plan_b_*`).
 6. **Reply into the Web Workbench**: Call `paperops_reply_comment` (`repo`,
    `target_type`, `target_id`, `body`, `resolve_comment_id`, optional
-   `linked_pr_id`) so your Markdown reply and clickable PR link appear
-   immediately in the browser.
+   `linked_pr_id`, optional `attachments: list[str]` for local matplotlib /
+   figure preview PNGs/SVGs) so your Markdown reply, inline white-backed figure
+   preview cards (with click-to-zoom fullscreen lightbox), and clickable PR
+   link appear immediately in the browser. (CLI equivalent:
+   `paperops comment add ... --attach /path/to/preview.png`.)

@@ -139,7 +139,7 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 | `paperops_list_issues` | 按 `status` / `source` / `severity` 筛选审阅 Issues |
 | `paperops_check_blame_lock` | 起草 PR 前检测目标行范围是否命中导师 `git blame` 保护锁 |
 | `paperops_create_pr` | 提交 Plan A / Plan B 最小改动 PR 至 SQLite（绝不直接修改磁盘 `.tex`） |
-| `paperops_reply_comment` | 在 Issue/PR 评论线程发表 Markdown 回复（支持 `resolve_comment_id` 与 `linked_pr_id`） |
+| `paperops_reply_comment` | 在 Issue/PR 评论线程发表 Markdown 回复（支持 `resolve_comment_id`、`linked_pr_id` 与 `attachments` 内联图表预览） |
 
 ---
 
@@ -150,7 +150,8 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 3. **0-Token 确定性审计与聚焦分组**：自动解析 `.log` 中的 `Overfull \hbox`、未引用 `\label{fig:|tab:|eq:}`、重复词、括号密度过高（>3.0/百词）、破折号泛滥、术语不统一、BibTeX 重复/缺字段/arXiv 预印本（支持 `--dblp` 查正式发表版）以及双盲 PDF/正文泄露。默认 **聚焦审阅** 视图置顶高价值问题，并将重复的 `Minor`/`Style` 体检项按 `rule_id` 折叠，支持 **一键静音规则**。
 4. **PDF.js 双向 SyncTeX（无需本地 TeX Live）**：纯 Python `.synctex(.gz)` 坐标解析引擎在 Retina PDF.js 画布上精准绘制双栏感知的高亮框，并支持 `点选批注` / `Alt+Click` 反向映射回 `.tex` 精确行号。
 5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
-6. **中英双语工作台**：顶部 **`中 / EN`** 一键切换界面语言与 Agent 回复语言（`review_language`，默认中文），同时始终保持论文原文摘录、LaTeX 宏与 Diff 为英文原貌。
+6. **评论区内联图表预览与全屏放大灯箱**：支持通过 `paperops comment add ... --attach /path/to/preview.png`（可多次传入）或 MCP `paperops_reply_comment(..., attachments=[...])` 附上 matplotlib/实验图表对比预览（亦自动渲染白名单目录内的本地预览图）；图片以纯白底色卡片内联展示，点击即可全屏灯箱放大，透明背景学术图清晰可读。
+7. **中英双语工作台**：顶部 **`中 / EN`** 一键切换界面语言与 Agent 回复语言（`review_language`，默认中文），同时始终保持论文原文摘录、LaTeX 宏与 Diff 为英文原貌。
 
 ---
 
@@ -228,7 +229,7 @@ paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-w
 paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
 paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
 paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
-  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] --body "..." [--json]
+  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] [--attach /path/to/preview.png]... --body "..." [--json]
 
 # 私有品味蒸馏
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

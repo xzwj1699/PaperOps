@@ -1426,6 +1426,146 @@ def test_synctex_inverse_box_and_optional_issue_title(
     assert "1-intro.tex:2-4" in auto_fallback.json()["title"]
 
 
+def test_comment_attachments_and_local_image_allowlist_security(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import json
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+    from paperops.mcp_server import handle_jsonrpc_message
+
+    # Valid minimal 1x1 transparent PNG
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    data_dir = tmp_path / "attach_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+    issue = tc.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "source": "user",
+            "title": "Compare plot palette variants",
+        },
+    ).json()
+
+    fig_dir = paper_git_repo / "figures"
+    fig_dir.mkdir(exist_ok=True)
+    repo_png = fig_dir / "compare_variants.png"
+    repo_png.write_bytes(png_bytes)
+
+    tmp_png = tmp_path / "scratch_preview.png"
+    tmp_png.write_bytes(png_bytes)
+
+    # 1. CLI `paperops comment add --attach <png>` stores under {data_dir}/attachments/ and serves HTTP 200 image/png
+    runner = CliRunner()
+    res = runner.invoke(
+        cli_main,
+        [
+            "comment",
+            "add",
+            repo_id,
+            "--target-type",
+            "issue",
+            "--target-id",
+            issue["id"],
+            "--author",
+            "agent",
+            "--kind",
+            "reply",
+            "--body",
+            "Here are the A/B/C figure candidates:",
+            "--attach",
+            str(repo_png),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    comment_data = json.loads(res.output)
+    assert "![compare_variants](/api/attachments/" in comment_data["body"]
+
+    import re
+
+    m = re.search(r"/api/attachments/([A-Za-z0-9_.-]+\.png)", comment_data["body"])
+    assert m is not None
+    att_filename = m.group(1)
+    assert (data_dir / "attachments" / att_filename).is_file()
+
+    att_resp = tc.get(f"/api/attachments/{att_filename}")
+    assert att_resp.status_code == 200
+    assert att_resp.headers["content-type"].startswith("image/png")
+    assert att_resp.content == png_bytes
+
+    # Path traversal & disallowed extension on /api/attachments/ MUST be rejected
+    for bad_name in ("..%2Fpaperops.db", "evil.txt", "nested%2Ffoo.png"):
+        bad_resp = tc.get(f"/api/attachments/{bad_name}")
+        assert bad_resp.status_code in (400, 403, 404), (bad_name, bad_resp.status_code)
+
+    # 2. MCP `paperops_reply_comment` with `attachments` parameter
+    mcp_resp = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "paperops_reply_comment",
+                "arguments": {
+                    "repo": repo_id,
+                    "target_type": "issue",
+                    "target_id": issue["id"],
+                    "body": "Attached updated figure preview.",
+                    "attachments": [str(tmp_png)],
+                },
+            },
+        },
+        data_dir=data_dir,
+    )
+    assert mcp_resp is not None and mcp_resp["result"]["isError"] is False
+    mcp_payload = json.loads(mcp_resp["result"]["content"][0]["text"])
+    assert len(mcp_payload["attachment_urls"]) == 1
+    assert tc.get(mcp_payload["attachment_urls"][0]).status_code == 200
+
+    # 3. GET /api/local-image allowlist security
+    # Allowed: valid PNG inside registered repo (absolute + repo-relative) and inside tmp_path
+    ok_abs = tc.get("/api/local-image", params={"path": str(repo_png)})
+    assert ok_abs.status_code == 200 and ok_abs.content == png_bytes
+
+    ok_rel = tc.get(
+        "/api/local-image",
+        params={"path": "figures/compare_variants.png", "repo_id": repo_id},
+    )
+    assert ok_rel.status_code == 200 and ok_rel.content == png_bytes
+
+    ok_tmp = tc.get("/api/local-image", params={"path": str(tmp_png)})
+    assert ok_tmp.status_code == 200 and ok_tmp.content == png_bytes
+
+    # Disallowed extensions and sensitive paths MUST return HTTP 403
+    tmp_py = tmp_path / "script.py"
+    tmp_py.write_text("print('nope')\n", encoding="utf-8")
+    symlink_to_tex = tmp_path / "trick.png"
+    symlink_to_tex.symlink_to(paper_git_repo / "1-intro.tex")
+
+    for forbidden_path in (
+        str(paper_git_repo / "1-intro.tex"),
+        str(tmp_py),
+        "/etc/passwd",
+        "~/.ssh/id_rsa",
+        str(symlink_to_tex),
+    ):
+        denied = tc.get("/api/local-image", params={"path": forbidden_path})
+        assert denied.status_code == 403, (forbidden_path, denied.status_code, denied.text)
+
+
+
 
 
 

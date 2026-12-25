@@ -351,7 +351,7 @@ export function CommentThread({
                     </div>
 
                     <div className="px-3.5 py-2.5">
-                      <MarkdownBody content={c.body} />
+                      <MarkdownBody content={c.body} repoId={repoId} />
                     </div>
 
                     {c.linked_pr_id && (

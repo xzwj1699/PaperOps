@@ -37,6 +37,7 @@ from .rules import (
     load_all_rules,
     load_settings,
     merge_profile_rules,
+    save_attachment,
     upsert_rule,
 )
 from .store import PaperOpsStore
@@ -775,6 +776,13 @@ def comment_list(
 )
 @click.option("--linked-pr-id", default=None, help="Optional PR ID created in response to this comment.")
 @click.option("--resolve-comment-id", default=None, help="Mark an existing pending comment ID as answered.")
+@click.option(
+    "--attach",
+    "attachments",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Attach local preview image(s) (.png/.jpg/.webp/.gif/.svg) inline in the comment body.",
+)
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def comment_add(
     repo_arg: str | None,
@@ -786,6 +794,7 @@ def comment_add(
     kind: str,
     linked_pr_id: str | None,
     resolve_comment_id: str | None,
+    attachments: tuple[Path, ...],
     as_json: bool,
 ) -> None:
     """Add a comment or Agent reply to an Issue or PR."""
@@ -799,6 +808,14 @@ def comment_add(
     if target is None or target.repo_id != repo.id:
         raise click.ClickException(f"Target {target_type} not found in {repo.name}: {target_id}")
 
+    final_body = body.strip()
+    for attach_path in attachments:
+        try:
+            url = save_attachment(store.data_dir, str(attach_path))
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        final_body += f"\n\n![{attach_path.stem}]({url})"
+
     status = (
         "pending"
         if author == "user" and kind in ("request_pr", "request_changes")
@@ -811,7 +828,7 @@ def comment_add(
             target_id=target_id,
             author=author,  # type: ignore[arg-type]
             kind=kind,  # type: ignore[arg-type]
-            body=body.strip(),
+            body=final_body,
             status=status,  # type: ignore[arg-type]
             linked_pr_id=linked_pr_id,
         ),

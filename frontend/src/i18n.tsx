@@ -238,6 +238,12 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'tex.copy': '复制',
     'tex.copied': '已复制',
     'tex.doctorHint': '终端诊断命令：',
+
+    // Inline Figure Preview & Lightbox
+    'img.zoom': '放大查看',
+    'img.openTab': '新标签打开',
+    'img.close': '关闭预览',
+    'img.unavailable': '图片预览不可用',
   },
 
   en: {
@@ -470,6 +476,12 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'tex.copy': 'Copy',
     'tex.copied': 'Copied',
     'tex.doctorHint': 'Diagnostics CLI:',
+
+    // Inline Figure Preview & Lightbox
+    'img.zoom': 'Zoom',
+    'img.openTab': 'Open',
+    'img.close': 'Close Preview',
+    'img.unavailable': 'Image preview unavailable',
   },
 }
 

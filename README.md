@@ -139,7 +139,7 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 8 safe revie
 | `paperops_list_issues` | Filter open/resolved issues by `source` or `severity` |
 | `paperops_check_blame_lock` | Check Advisor `git blame` protection on a file/line span before drafting edits |
 | `paperops_create_pr` | Submit Plan A / Plan B minimal-diff PRs into SQLite (never mutates `.tex` on disk) |
-| `paperops_reply_comment` | Post a Markdown reply into an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`) |
+| `paperops_reply_comment` | Post a Markdown reply into an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`, optional `attachments` for inline figure previews) |
 
 ---
 
@@ -150,7 +150,8 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 8 safe revie
 3. **0-Token Deterministic Auditors & Focused Grouping**: Scans `.log` for `Overfull \hbox`, unreferenced `\label{fig:|tab:|eq:}`, repeated words, parenthetical density (>3.0/100 words), em-dash overuse, terminology drift, BibTeX duplicates/missing fields/arXiv preprints (`--dblp` formal-venue lookup), and double-blind PDF/uncommented-`.tex` anonymity leaks. High-signal issues stay on top while repetitive `Minor`/`Style` findings collapse by `rule_id` with **1-click Mute Rule**.
 4. **PDF.js Bidirectional SyncTeX (Zero TeX Live Required)**: Pure-Python `.synctex(.gz)` coordinate engine renders column-aware amber highlight overlays on Retina PDF.js canvases and maps `Annotate` / `Alt+Click` clicks straight back to `.tex` `file:line`.
 5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
-6. **Bilingual `中文 / EN` Workbench**: Toggle the UI and agent `review_language` between Chinese and English (`GET/PATCH /api/settings`) while always preserving quoted paper excerpts and LaTeX diffs verbatim in English.
+6. **Inline Figure Previews & Click-to-Zoom Lightbox**: Attach generated matplotlib/plot comparison images via `paperops comment add ... --attach /path/to/preview.png` (repeatable) or MCP `paperops_reply_comment(..., attachments=[...])` (or reference allowlisted local preview images). Images render inline on crisp white-backed cards inside the comment thread with a click-to-zoom fullscreen lightbox—making transparent academic figures immediately legible.
+7. **Bilingual `中文 / EN` Workbench**: Toggle the UI and agent `review_language` between Chinese and English (`GET/PATCH /api/settings`) while always preserving quoted paper excerpts and LaTeX diffs verbatim in English.
 
 ---
 
@@ -228,7 +229,7 @@ paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-w
 paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
 paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
 paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
-  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] --body "..." [--json]
+  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] [--attach /path/to/preview.png]... --body "..." [--json]
 
 # Private taste distillation
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

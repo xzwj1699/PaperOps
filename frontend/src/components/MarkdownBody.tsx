@@ -1,17 +1,30 @@
-import { isValidElement, useMemo, useState, type ReactNode } from 'react'
-import { Check, Copy, WrapText } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
+import { isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  ImageOff,
+  Maximize2,
+  WrapText,
+  X,
+} from 'lucide-react'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useI18n } from '../i18n'
 import { copyToClipboard } from '../utils/clipboard'
 
 interface MarkdownBodyProps {
   content: string
+  repoId?: string
   className?: string
   compact?: boolean
 }
 
 const PUNCT_RE = /[\p{P}\p{S}]/u
+const LOCAL_IMAGE_PATH_RE =
+  /(?:file:\/\/)?((?:\/|~\/)[^\s`'")\]<>]+?\.(?:png|jpe?g|webp|gif|svg))(?=$|[\s`'")\]<>.,;:，。；：！？）】」』])/gi
+const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 
 /**
  * CommonMark flanking-delimiter rules break `**...**` when CJK punctuation
@@ -80,6 +93,109 @@ export function normalizeCjkEmphasis(markdown: string): string {
       return fixed.replace(/\uE000C(\d+)\uE001/g, (_, idx) => codeTokens[Number(idx)])
     })
     .join('\n')
+}
+
+function getBasename(pathStr: string): string {
+  const cleaned = pathStr.split('?')[0].replace(/\/+$/, '')
+  const parts = cleaned.split('/')
+  return parts[parts.length - 1] || cleaned
+}
+
+/**
+ * Detects bare or backtick-wrapped local image paths (and file:/// image links)
+ * outside fenced code blocks and injects clean Markdown image syntax underneath
+ * so agent-generated plots render inline automatically without duplicating existing `![](...)`.
+ */
+export function expandLocalImagePaths(markdown: string): string {
+  if (!markdown) return markdown
+
+  const lines = markdown.split('\n')
+  const out: string[] = []
+  let inFence = false
+
+  for (const line of lines) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence
+      out.push(line)
+      continue
+    }
+    if (inFence) {
+      out.push(line)
+      continue
+    }
+
+    // Collect paths already explicitly embedded as Markdown images on this line
+    const alreadyEmbedded = new Set<string>()
+    for (const m of line.matchAll(MARKDOWN_IMAGE_RE)) {
+      const target = (m[1] || '').trim().replace(/^file:\/\//i, '')
+      if (target) alreadyEmbedded.add(target)
+    }
+
+    // Find bare / backtick-wrapped / file:// local image paths on this line
+    const discovered: string[] = []
+    const seenOnLine = new Set<string>()
+    for (const m of line.matchAll(LOCAL_IMAGE_PATH_RE)) {
+      const candidate = (m[1] || '').trim()
+      if (!candidate) continue
+      if (candidate.startsWith('/api/attachments/') || candidate.startsWith('/api/local-image')) {
+        continue
+      }
+      if (alreadyEmbedded.has(candidate) || seenOnLine.has(candidate)) continue
+      seenOnLine.add(candidate)
+      discovered.push(candidate)
+    }
+
+    out.push(line)
+
+    if (discovered.length > 0) {
+      // Preserve list item indentation so injecting preview cards never breaks numbered lists
+      const listMatch = line.match(/^(\s*)(?:[-*+]|\d+\.)\s+/)
+      const indent = listMatch ? `${listMatch[1]}  ` : ''
+      for (const imgPath of discovered) {
+        const label = getBasename(imgPath)
+        out.push('')
+        out.push(`${indent}![${label}](<${imgPath}>)`)
+      }
+    }
+  }
+
+  return out.join('\n')
+}
+
+export function resolveImageSrc(rawSrc: string | undefined, repoId?: string): string {
+  if (!rawSrc) return ''
+  const trimmed = rawSrc.trim()
+  if (
+    trimmed.startsWith('/api/attachments/') ||
+    trimmed.startsWith('/api/local-image') ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed
+  }
+
+  let cleanPath = trimmed
+  if (cleanPath.toLowerCase().startsWith('file://')) {
+    cleanPath = cleanPath.replace(/^file:\/\//i, '')
+    try {
+      cleanPath = decodeURIComponent(cleanPath)
+    } catch {
+      // keep raw path if not URI-encoded
+    }
+  }
+
+  if (
+    cleanPath.startsWith('/') ||
+    cleanPath.startsWith('~/') ||
+    (repoId && /\.(?:png|jpe?g|webp|gif|svg)$/i.test(cleanPath))
+  ) {
+    const qs = new URLSearchParams({ path: cleanPath })
+    if (repoId) qs.set('repo_id', repoId)
+    return `/api/local-image?${qs.toString()}`
+  }
+
+  return trimmed
 }
 
 function extractText(node: ReactNode): string {
@@ -165,10 +281,158 @@ function FencedCodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 
-export function MarkdownBody({ content, className = '', compact = false }: MarkdownBodyProps) {
-  const normalized = useMemo(() => normalizeCjkEmphasis(content), [content])
+function FigurePreviewCard({
+  src,
+  alt,
+  repoId,
+}: {
+  src?: string
+  alt?: string
+  repoId?: string
+}) {
+  const { t } = useI18n()
+  const [failed, setFailed] = useState(false)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
 
-  if (!normalized.trim()) return null
+  const resolvedSrc = useMemo(() => resolveImageSrc(src, repoId), [src, repoId])
+  const caption = alt?.trim() || getBasename(src || resolvedSrc || 'figure')
+
+  useEffect(() => {
+    setFailed(false)
+  }, [resolvedSrc])
+
+  useEffect(() => {
+    if (!lightboxOpen) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxOpen(false)
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [lightboxOpen])
+
+  if (!resolvedSrc) return null
+
+  if (failed) {
+    return (
+      <span className="my-1 inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-2.5 py-1 font-mono text-[11px] text-[#8b949e]">
+        <ImageOff className="h-3.5 w-3.5 shrink-0 text-[#6e7681]" />
+        <span className="truncate">{caption}</span>
+        <span className="text-[10px] text-[#6e7681]">({t('img.unavailable')})</span>
+      </span>
+    )
+  }
+
+  return (
+    <>
+      <span
+        data-figure-preview-card="true"
+        className="my-2.5 block overflow-hidden rounded-lg border border-slate-700/80 bg-slate-950/70 p-2"
+      >
+        <span className="block overflow-hidden rounded bg-white p-1.5">
+          <img
+            src={resolvedSrc}
+            alt={caption}
+            loading="lazy"
+            onClick={() => setLightboxOpen(true)}
+            onError={() => setFailed(true)}
+            className="mx-auto max-h-[380px] w-full cursor-zoom-in object-contain"
+          />
+        </span>
+
+        <span className="mt-2 flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-[#8b949e]">
+          <span className="min-w-0 truncate font-mono text-[11px] text-[#c9d1d9]" title={caption}>
+            {caption}
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLightboxOpen(true)}
+              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-2 py-0.5 text-[10px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-200"
+            >
+              <Maximize2 className="h-2.5 w-2.5" />
+              {t('img.zoom')}
+            </button>
+            <a
+              href={resolvedSrc}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-2 py-0.5 text-[10px] font-medium text-sky-300 hover:border-sky-500/50 hover:text-sky-200"
+            >
+              {t('img.openTab')}
+              <ExternalLink className="h-2.5 w-2.5" />
+            </a>
+          </span>
+        </span>
+      </span>
+
+      {lightboxOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={caption}
+            data-figure-lightbox="true"
+            onClick={() => setLightboxOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-5 backdrop-blur-sm"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[92vh] max-w-[94vw] flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-[#262c36] px-4 py-2.5">
+                <span className="truncate font-mono text-xs font-semibold text-[#e6edf3]">
+                  {caption}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <a
+                    href={resolvedSrc}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-[#2a313c]"
+                  >
+                    {t('img.openTab')}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxOpen(false)}
+                    title={t('img.close')}
+                    className="rounded-md border border-[#30363d] bg-[#21262d] p-1 text-[#c9d1d9] hover:bg-[#2a313c] hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto bg-[#0d1117] p-4">
+                <div className="inline-block rounded-lg bg-white p-2 shadow-xl">
+                  <img
+                    src={resolvedSrc}
+                    alt={caption}
+                    className="max-h-[78vh] max-w-[86vw] object-contain"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+}
+
+export function MarkdownBody({
+  content,
+  repoId,
+  className = '',
+  compact = false,
+}: MarkdownBodyProps) {
+  const prepared = useMemo(
+    () => normalizeCjkEmphasis(expandLocalImagePaths(content)),
+    [content],
+  )
+
+  if (!prepared.trim()) return null
 
   return (
     <div
@@ -178,6 +442,17 @@ export function MarkdownBody({ content, className = '', compact = false }: Markd
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(url, key) => {
+          const trimmed = url.trim()
+          if (
+            key === 'src' &&
+            (trimmed.toLowerCase().startsWith('file://') ||
+              trimmed.toLowerCase().startsWith('data:image/'))
+          ) {
+            return trimmed
+          }
+          return defaultUrlTransform(url)
+        }}
         components={{
           p: ({ children }) => <p className="leading-relaxed break-words">{children}</p>,
           strong: ({ children }) => (
@@ -219,6 +494,7 @@ export function MarkdownBody({ content, className = '', compact = false }: Markd
               {children}
             </a>
           ),
+          img: ({ src, alt }) => <FigurePreviewCard src={src} alt={alt} repoId={repoId} />,
           pre: ({ children }) => <FencedCodeBlock>{children}</FencedCodeBlock>,
           code: ({ children }) => (
             <code className="rounded border border-slate-700/70 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[12px] break-words text-emerald-300">
@@ -240,7 +516,7 @@ export function MarkdownBody({ content, className = '', compact = false }: Markd
           td: ({ children }) => <td className="px-2.5 py-1.5 text-slate-300">{children}</td>,
         }}
       >
-        {normalized}
+        {prepared}
       </ReactMarkdown>
     </div>
   )

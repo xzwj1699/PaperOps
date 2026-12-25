@@ -581,6 +581,7 @@ export function PRWorkbenchView({
                 {activeOption?.summary && (
                   <MarkdownBody
                     content={activeOption.summary}
+                    repoId={repoId}
                     compact
                     className="text-[#8b949e]"
                   />
