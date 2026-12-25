@@ -1,4 +1,4 @@
-import { isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { isValidElement, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Check,
@@ -9,10 +9,24 @@ import {
   WrapText,
   X,
 } from 'lucide-react'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useI18n } from '../i18n'
 import { copyToClipboard } from '../utils/clipboard'
+
+const REMARK_PLUGINS = [remarkGfm]
+
+function safeUrlTransform(url: string, key: string): string {
+  const trimmed = url.trim()
+  if (
+    key === 'src' &&
+    (trimmed.toLowerCase().startsWith('file://') ||
+      trimmed.toLowerCase().startsWith('data:image/'))
+  ) {
+    return trimmed
+  }
+  return defaultUrlTransform(url)
+}
 
 interface MarkdownBodyProps {
   content: string
@@ -421,7 +435,7 @@ function FigurePreviewCard({
   )
 }
 
-export function MarkdownBody({
+export const MarkdownBody = memo(function MarkdownBody({
   content,
   repoId,
   className = '',
@@ -430,6 +444,72 @@ export function MarkdownBody({
   const prepared = useMemo(
     () => normalizeCjkEmphasis(expandLocalImagePaths(content)),
     [content],
+  )
+
+  const components = useMemo<Components>(
+    () => ({
+      p: ({ children }) => <p className="leading-relaxed break-words">{children}</p>,
+      strong: ({ children }) => (
+        <strong className="font-semibold text-slate-100">{children}</strong>
+      ),
+      em: ({ children }) => <em className="italic text-slate-200">{children}</em>,
+      del: ({ children }) => <del className="text-slate-400 line-through">{children}</del>,
+      h1: ({ children }) => (
+        <h1 className="mt-2 text-sm font-bold text-slate-100">{children}</h1>
+      ),
+      h2: ({ children }) => (
+        <h2 className="mt-2 text-[13px] font-semibold text-slate-100">{children}</h2>
+      ),
+      h3: ({ children }) => (
+        <h3 className="mt-1.5 text-xs font-semibold text-slate-100">{children}</h3>
+      ),
+      ul: ({ children }) => (
+        <ul className="list-disc space-y-1 pl-5 marker:text-slate-500">{children}</ul>
+      ),
+      ol: ({ children }) => (
+        <ol className="list-decimal space-y-1 pl-5 marker:text-slate-400">{children}</ol>
+      ),
+      li: ({ children }) => (
+        <li className="leading-relaxed [&>ol]:mt-1 [&>p]:inline [&>ul]:mt-1">{children}</li>
+      ),
+      blockquote: ({ children }) => (
+        <blockquote className="rounded-r border-l-2 border-indigo-500/60 bg-indigo-500/[0.06] py-1 pr-2.5 pl-3 text-slate-300">
+          {children}
+        </blockquote>
+      ),
+      hr: () => <hr className="my-2 border-[#262c36]" />,
+      a: ({ href, children }) => (
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
+        >
+          {children}
+        </a>
+      ),
+      img: ({ src, alt }) => <FigurePreviewCard src={src} alt={alt} repoId={repoId} />,
+      pre: ({ children }) => <FencedCodeBlock>{children}</FencedCodeBlock>,
+      code: ({ children }) => (
+        <code className="rounded border border-slate-700/70 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[12px] break-words text-emerald-300">
+          {children}
+        </code>
+      ),
+      table: ({ children }) => (
+        <div className="overflow-x-auto rounded-md border border-[#30363d]">
+          <table className="w-full border-collapse text-left text-[11px]">{children}</table>
+        </div>
+      ),
+      thead: ({ children }) => (
+        <thead className="border-b border-[#30363d] bg-[#161b22] text-slate-200">
+          {children}
+        </thead>
+      ),
+      tbody: ({ children }) => <tbody className="divide-y divide-[#21262d]">{children}</tbody>,
+      th: ({ children }) => <th className="px-2.5 py-1.5 font-semibold">{children}</th>,
+      td: ({ children }) => <td className="px-2.5 py-1.5 text-slate-300">{children}</td>,
+    }),
+    [repoId],
   )
 
   if (!prepared.trim()) return null
@@ -441,83 +521,12 @@ export function MarkdownBody({
       } ${className}`}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={(url, key) => {
-          const trimmed = url.trim()
-          if (
-            key === 'src' &&
-            (trimmed.toLowerCase().startsWith('file://') ||
-              trimmed.toLowerCase().startsWith('data:image/'))
-          ) {
-            return trimmed
-          }
-          return defaultUrlTransform(url)
-        }}
-        components={{
-          p: ({ children }) => <p className="leading-relaxed break-words">{children}</p>,
-          strong: ({ children }) => (
-            <strong className="font-semibold text-slate-100">{children}</strong>
-          ),
-          em: ({ children }) => <em className="italic text-slate-200">{children}</em>,
-          del: ({ children }) => <del className="text-slate-400 line-through">{children}</del>,
-          h1: ({ children }) => (
-            <h1 className="mt-2 text-sm font-bold text-slate-100">{children}</h1>
-          ),
-          h2: ({ children }) => (
-            <h2 className="mt-2 text-[13px] font-semibold text-slate-100">{children}</h2>
-          ),
-          h3: ({ children }) => (
-            <h3 className="mt-1.5 text-xs font-semibold text-slate-100">{children}</h3>
-          ),
-          ul: ({ children }) => (
-            <ul className="list-disc space-y-1 pl-5 marker:text-slate-500">{children}</ul>
-          ),
-          ol: ({ children }) => (
-            <ol className="list-decimal space-y-1 pl-5 marker:text-slate-400">{children}</ol>
-          ),
-          li: ({ children }) => (
-            <li className="leading-relaxed [&>ol]:mt-1 [&>p]:inline [&>ul]:mt-1">{children}</li>
-          ),
-          blockquote: ({ children }) => (
-            <blockquote className="rounded-r border-l-2 border-indigo-500/60 bg-indigo-500/[0.06] py-1 pr-2.5 pl-3 text-slate-300">
-              {children}
-            </blockquote>
-          ),
-          hr: () => <hr className="my-2 border-[#262c36]" />,
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              className="text-sky-400 underline underline-offset-2 hover:text-sky-300"
-            >
-              {children}
-            </a>
-          ),
-          img: ({ src, alt }) => <FigurePreviewCard src={src} alt={alt} repoId={repoId} />,
-          pre: ({ children }) => <FencedCodeBlock>{children}</FencedCodeBlock>,
-          code: ({ children }) => (
-            <code className="rounded border border-slate-700/70 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[12px] break-words text-emerald-300">
-              {children}
-            </code>
-          ),
-          table: ({ children }) => (
-            <div className="overflow-x-auto rounded-md border border-[#30363d]">
-              <table className="w-full border-collapse text-left text-[11px]">{children}</table>
-            </div>
-          ),
-          thead: ({ children }) => (
-            <thead className="border-b border-[#30363d] bg-[#161b22] text-slate-200">
-              {children}
-            </thead>
-          ),
-          tbody: ({ children }) => <tbody className="divide-y divide-[#21262d]">{children}</tbody>,
-          th: ({ children }) => <th className="px-2.5 py-1.5 font-semibold">{children}</th>,
-          td: ({ children }) => <td className="px-2.5 py-1.5 text-slate-300">{children}</td>,
-        }}
+        remarkPlugins={REMARK_PLUGINS}
+        urlTransform={safeUrlTransform}
+        components={components}
       >
         {prepared}
       </ReactMarkdown>
     </div>
   )
-}
+})

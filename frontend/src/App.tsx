@@ -165,9 +165,22 @@ export default function App() {
   const loadAgentStatus = useCallback(async (repoId?: string | null) => {
     try {
       const status = await api.getAgentStatus(repoId)
-      setAgentStatus(status)
+      setAgentStatus((prev) => {
+        if (
+          prev &&
+          prev.watcher_connected === status.watcher_connected &&
+          prev.watcher_state === status.watcher_state &&
+          prev.mode === status.mode &&
+          prev.antigravity_connected === status.antigravity_connected &&
+          prev.llm_configured === status.llm_configured &&
+          prev.review_language === status.review_language
+        ) {
+          return prev
+        }
+        return status
+      })
     } catch {
-      setAgentStatus(null)
+      setAgentStatus((prev) => (prev === null ? prev : null))
     }
   }, [])
 
