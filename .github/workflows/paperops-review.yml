@@ -1,0 +1,261 @@
+name: PaperOps LaTeX Review
+
+on:
+  pull_request:
+    paths:
+      - "**/*.tex"
+      - "**/*.bib"
+  workflow_call:
+    inputs:
+      paper-path:
+        description: "Path to the LaTeX paper root inside the checked-out repository"
+        required: false
+        type: string
+        default: "."
+      main-tex:
+        description: "Main LaTeX file relative to paper-path"
+        required: false
+        type: string
+        default: "main.tex"
+      bib-file:
+        description: "BibTeX file relative to paper-path"
+        required: false
+        type: string
+        default: "references.bib"
+      venue:
+        description: "Target venue name (e.g., OSDI, SOSP, SIGMOD, NeurIPS, generic)"
+        required: false
+        type: string
+        default: "generic"
+      check-dblp:
+        description: "Query DBLP online to check if arXiv entries have formal venue publications"
+        required: false
+        type: boolean
+        default: false
+      fail-on-critical:
+        description: "Fail the workflow if one or more critical findings are detected"
+        required: false
+        type: boolean
+        default: false
+      python-version:
+        description: "Python version to run PaperOps"
+        required: false
+        type: string
+        default: "3.11"
+      paperops-install-spec:
+        description: "pip install spec for PaperOps when called from an external paper repo"
+        required: false
+        type: string
+        default: "paperops"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  paperops-audit:
+    name: PaperOps Deterministic Audit
+    runs-on: ubuntu-latest
+    env:
+      PAPEROPS_DATA_DIR: ${{ runner.temp }}/paperops-ci
+      PAPER_PATH: ${{ inputs.paper-path || '.' }}
+      MAIN_TEX: ${{ inputs.main-tex || 'main.tex' }}
+      BIB_FILE: ${{ inputs.bib-file || 'references.bib' }}
+      VENUE: ${{ inputs.venue || 'generic' }}
+      CHECK_DBLP: ${{ inputs.check-dblp || false }}
+      FAIL_ON_CRITICAL: ${{ inputs.fail-on-critical || false }}
+      PAPEROPS_INSTALL_SPEC: ${{ inputs.paperops-install-spec || 'paperops' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version || '3.11' }}
+
+      - name: Install PaperOps
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f "pyproject.toml" ] && [ -d "backend/paperops" ]; then
+            pip install -e .
+          else
+            pip install "$PAPEROPS_INSTALL_SPEC"
+          fi
+
+      - name: Run PaperOps deterministic audit
+        id: audit
+        run: |
+          set -euo pipefail
+          paperops init --data-dir "$PAPEROPS_DATA_DIR"
+
+          PAPER_NAME="${GITHUB_REPOSITORY##*/}"
+          paperops add-repo \
+            --name "$PAPER_NAME" \
+            --path "$PAPER_PATH" \
+            --main-tex "$MAIN_TEX" \
+            --bib-file "$BIB_FILE" \
+            --venue "$VENUE" \
+            --json > "${RUNNER_TEMP}/repo.json"
+
+          DBLP_FLAG="--no-dblp"
+          if [ "$CHECK_DBLP" = "true" ]; then
+            DBLP_FLAG="--dblp"
+          fi
+
+          paperops audit \
+            --repo "$PAPER_NAME" \
+            "$DBLP_FLAG" \
+            --json > "${RUNNER_TEMP}/audit-summary.json"
+
+          paperops issue list \
+            --repo "$PAPER_NAME" \
+            --status open \
+            --json > "${RUNNER_TEMP}/audit-issues.json"
+
+      - name: Render structured review summary
+        id: report
+        shell: python
+        run: |
+          import json
+          import os
+          from collections import Counter
+          from pathlib import Path
+
+          temp_dir = Path(os.environ["RUNNER_TEMP"])
+          summary = json.loads((temp_dir / "audit-summary.json").read_text(encoding="utf-8"))
+          issues = json.loads((temp_dir / "audit-issues.json").read_text(encoding="utf-8"))
+
+          sev_counts = Counter(i.get("severity", "minor") for i in issues)
+          src_counts = Counter(i.get("source", "audit") for i in issues)
+
+          critical_n = sev_counts.get("critical", 0)
+          major_n = sev_counts.get("major", 0)
+          minor_n = sev_counts.get("minor", 0)
+          style_n = sev_counts.get("style", 0)
+
+          lines = [
+              "<!-- paperops-review-comment -->",
+              "## PaperOps Deterministic Audit Summary",
+              "",
+              f"- **Repository**: `{summary.get('repo_name', 'paper')}` (`venue: {os.environ.get('VENUE', 'generic')}`)",
+              f"- **Total Open Findings**: **{len(issues)}** (DBLP check: `{'enabled' if summary.get('check_dblp') else 'disabled'}`)",
+              "",
+              "| Severity | Count |",
+              "| --- | ---: |",
+              f"| Critical | {critical_n} |",
+              f"| Major | {major_n} |",
+              f"| Minor | {minor_n} |",
+              f"| Style | {style_n} |",
+              "",
+          ]
+
+          if src_counts:
+              src_summary = ", ".join(f"`{k}`: {v}" for k, v in sorted(src_counts.items()))
+              lines.append(f"**By Category**: {src_summary}")
+              lines.append("")
+
+          def format_issue(item: dict) -> str:
+              loc = f"`{item.get('file', '?')}:{item.get('line_start', 1)}`"
+              sev = str(item.get("severity", "minor")).upper()
+              src = item.get("source", "audit")
+              title = item.get("title", "Untitled finding")
+              rationale = (item.get("rationale") or "").strip().replace("\n", " ")
+              rule_id = item.get("rule_id") or ""
+              rule_tag = f" (`{rule_id}`)" if rule_id else ""
+              bullet = f"- **[{sev}]** `{src}` {loc}{rule_tag} — **{title}**"
+              if rationale:
+                  bullet += f"\n  - {rationale[:300]}"
+              return bullet
+
+          high_issues = [i for i in issues if i.get("severity") in ("critical", "major")]
+          low_issues = [i for i in issues if i.get("severity") not in ("critical", "major")]
+
+          if not issues:
+              lines.append("All deterministic LaTeX, BibTeX, anonymity, and style checks passed with 0 findings.")
+          else:
+              if high_issues:
+                  lines.append("### Critical & Major Findings")
+                  lines.append("")
+                  for item in high_issues[:30]:
+                      lines.append(format_issue(item))
+                  if len(high_issues) > 30:
+                      lines.append(f"\n_...and {len(high_issues) - 30} more critical/major findings._")
+                  lines.append("")
+
+              if low_issues:
+                  lines.append(f"<details><summary>Minor & Style Findings ({len(low_issues)})</summary>")
+                  lines.append("")
+                  for item in low_issues[:40]:
+                      lines.append(format_issue(item))
+                  if len(low_issues) > 40:
+                      lines.append(f"\n_...and {len(low_issues) - 40} more minor/style findings._")
+                  lines.append("")
+                  lines.append("</details>")
+                  lines.append("")
+
+          lines.append("_Generated automatically by PaperOps deterministic audit (0 LLM tokens)._")
+          report_md = "\n".join(lines) + "\n"
+
+          report_path = temp_dir / "paperops-review.md"
+          report_path.write_text(report_md, encoding="utf-8")
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(report_md)
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write(f"critical_count={critical_n}\n")
+                  fh.write(f"total_count={len(issues)}\n")
+
+      - name: Post or update PR review comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const path = require("path");
+            const body = fs.readFileSync(
+              path.join(process.env.RUNNER_TEMP, "paperops-review.md"),
+              "utf8"
+            );
+            const marker = "<!-- paperops-review-comment -->";
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c.body && c.body.includes(marker)
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+      - name: Enforce fail-on-critical gate
+        if: env.FAIL_ON_CRITICAL == 'true' && steps.report.outputs.critical_count != '0'
+        run: |
+          echo "::error::PaperOps found ${{ steps.report.outputs.critical_count }} critical finding(s)."
+          exit 1

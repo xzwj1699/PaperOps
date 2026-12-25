@@ -1,0 +1,45 @@
+\section{System Design}
+\label{sec:design}
+
+\textsc{VectorPulse} partitions an ANN graph into a pinned DRAM navigation tier and an NVMe-resident block store, avoiding both full-DRAM replication and scattered page fetches.
+Table~\ref{tab:overview} contrasts \textsc{VectorPulse} with representative in-memory and disk-based vector indexes.
+
+\begin{table}[t]
+\centering
+\caption{Comparison of \textsc{VectorPulse} against representative ANN indexes.}
+\label{tab:overview}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{System} & \textbf{DRAM Tier} & \textbf{NVMe Layout} & \textbf{Async I/O} \\
+\midrule
+HNSW~\cite{malkov2020hnsw} & Full graph & None & No \\
+DiskANN~\cite{subramanya2019diskann} & PQ codes & Per-node 4\,KB & Beam \\
+SPANN~\cite{chen2021spann} & Centroids & Posting lists & Partial \\
+\textsc{VectorPulse} & Upper + PQ & Co-packed 4\,KB & Adaptive \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hybrid Memory and Flash Layout}
+\label{sec:layout}
+
+Each query enters the DRAM navigation tier to prune distant regions using compressed PQ codes before touching flash.
+To keep lower-tier expansion bounded to a handful of SSD reads, \textsc{VectorPulse} runs a greedy spectral-locality pass offline that places frequently co-traversed nodes into shared 4\,KB NVMe blocks.
+Because every 4\,KB page carries both full-precision vectors and compact neighbor headers for its packed cluster, a single SSD read satisfies multiple subsequent hops without re-issuing random I/O.
+
+Our scheduler pipelines asynchronous \texttt{io\_uring} reads directly behind quantized distance evaluation to hide NVMe round-trip latency under concurrent load.
+Each worker thread maintains a bounded per-core submission ring sized to keep flash channels saturated without inflating queueing delay.
+
+\subsection{Adaptive Prefetch Scheduling}
+\label{sec:prefetch}
+
+Fixed beam widths either starve NVMe channels at low concurrency or trigger tail-latency collapse under heavy load.
+\textsc{VectorPulse} tracks exponentially smoothed device queue depth $Q_t$ and adjusts the per-query prefetch budget $B_t$ via:
+\begin{equation}
+\label{eq:prefetch}
+B_t = \mathrm{clip}\!\left(\left\lfloor B_{\max} \cdot \frac{Q_{\mathrm{target}}}{\max(Q_t, 1)} \right\rfloor,\; B_{\min},\; B_{\max}\right),
+\end{equation}
+where $B_{\min}=2$ ensures forward progress and $B_{\max}=16$ caps speculative read amplification.
+As shown in Eq.~(\ref{eq:prefetch}), lightly loaded servers issue wide speculative prefetches to minimize single-query latency, while saturated servers tighten $B_t$ to preserve predictable P99 latency.

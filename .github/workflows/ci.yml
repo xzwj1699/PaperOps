@@ -1,0 +1,96 @@
+name: PaperOps CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-wheel-and-test:
+    name: Build Wheel & Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build frontend and sync into backend/paperops/_web_dist
+        run: |
+          cd frontend
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          cd ..
+          bash scripts/build_dist.sh
+
+      - name: Build Python wheel and verify bundled web UI & demo assets
+        run: |
+          python -m pip install --upgrade pip build wheel
+          mkdir -p /tmp/paperops-dist
+          pip wheel --no-deps --wheel-dir /tmp/paperops-dist .
+          python - <<'PY'
+          import glob, zipfile
+
+          wheels = glob.glob("/tmp/paperops-dist/paperops-*.whl")
+          assert len(wheels) == 1, f"Expected 1 wheel, found: {wheels}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          assert "paperops/_web_dist/index.html" in names, "Missing _web_dist/index.html in wheel"
+          assert any(
+              n.startswith("paperops/_web_dist/assets/pdf.worker") and n.endswith(".mjs")
+              for n in names
+          ), "Missing bundled pdf.worker*.mjs in wheel"
+          assert "paperops/demo_assets/main.pdf" in names, "Missing demo_assets/main.pdf in wheel"
+          assert "paperops/demo_assets/main.synctex.gz" in names, "Missing demo_assets/main.synctex.gz in wheel"
+          print(f"Wheel verified cleanly: {wheels[0]} ({len(names)} files)")
+          PY
+
+      - name: Install built wheel in clean virtualenv and run full verification
+        run: |
+          python -m venv /tmp/paperops-verify-venv
+          /tmp/paperops-verify-venv/bin/pip install --upgrade pip
+          /tmp/paperops-verify-venv/bin/pip install /tmp/paperops-dist/paperops-*.whl pytest pytest-asyncio
+          /tmp/paperops-verify-venv/bin/pytest -v
+          /tmp/paperops-verify-venv/bin/paperops --help
+          /tmp/paperops-verify-venv/bin/paperops connect list
+          /tmp/paperops-verify-venv/bin/python - <<'PY'
+          import json, subprocess
+
+          proc = subprocess.Popen(
+              ["/tmp/paperops-verify-venv/bin/paperops", "mcp"],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          reqs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "ci", "version": "1.0"}}},
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+          ]
+          out, err = proc.communicate("\n".join(json.dumps(r) for r in reqs) + "\n", timeout=10)
+          assert proc.returncode == 0, f"paperops mcp failed: {err}"
+          lines = [json.loads(line) for line in out.strip().splitlines() if line.strip()]
+          tools_resp = next(m for m in lines if m.get("id") == 2)
+          tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
+          assert len(tool_names) == 8 and "paperops_get_inbox" in tool_names, f"Unexpected MCP tools: {tool_names}"
+          print(f"MCP smoke check OK: {len(tool_names)} tools -> {tool_names}")
+          PY

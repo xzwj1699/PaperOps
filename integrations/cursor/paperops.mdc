@@ -1,0 +1,41 @@
+---
+description: PaperOps PR-driven LaTeX paper review, deterministic auditing, and Advisor git-blame protection via MCP
+globs:
+  - "**/*.tex"
+  - "**/*.bib"
+alwaysApply: false
+---
+
+# PaperOps Review Rule (Cursor)
+
+Use the configured `paperops` MCP server (`.cursor/mcp.json`) whenever
+reviewing, auditing, or revising LaTeX papers managed in PaperOps.
+
+## Mandatory Guardrails
+
+1. **Read-only on `.tex` / `.bib` during review**: Never overwrite `.tex` files
+   directly unless the user explicitly asks for an in-place edit. Propose every
+   revision through `paperops_create_pr` (Plan A minimal diff + Plan B
+   alternative) so the author can review diffs and apply with 1-click Undo in
+   `http://127.0.0.1:8789`.
+2. **Check Advisor `git blame` protection locks**: Always call
+   `paperops_check_blame_lock` before drafting prose rewrites. If
+   `guard_blocked` is `true`, tighten Plan A to a minimal surgical edit that
+   preserves advisor-polished wording.
+3. **Respect `review_language`**: Read `review_language` (`"zh"` or `"en"`,
+   default `"zh"`) from `paperops_list_repos` / `paperops_get_inbox`. Write
+   comment replies and PR titles/summaries in that language, keeping quoted
+   paper excerpts and LaTeX diffs verbatim in English.
+4. **Never commit private PaperOps state**: Profiles and `paperops.db` stay
+   strictly inside `~/.paperops/`.
+
+## MCP Tools Workflow
+
+- `paperops_list_repos`: List registered paper repositories and `review_language`.
+- `paperops_audit_repo`: Run 0-token LaTeX, BibTeX (`run_dblp`), anonymity, and style checks.
+- `paperops_get_inbox`: Fetch pending author comments with enriched target metadata and LaTeX context.
+- `paperops_get_context`: Fetch surrounding `.tex` lines, estimated PDF page, and SyncTeX `highlight_boxes`.
+- `paperops_list_issues`: Browse open issues by `status`, `source`, or `severity`.
+- `paperops_check_blame_lock`: Inspect Advisor `git blame` protection on a line span.
+- `paperops_create_pr`: Submit a Plan A / Plan B minimal-diff PR proposal without modifying files on disk.
+- `paperops_reply_comment`: Post a Markdown reply back to an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`).

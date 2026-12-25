@@ -1,0 +1,27 @@
+\documentclass[twocolumn,10pt]{article}
+
+\usepackage[margin=0.72in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage[hidelinks,pdfauthor={},pdftitle={VectorPulse: Low-Latency Hybrid Indexing on NVMe SSDs},pdfcreator={LaTeX},pdfproducer={pdfTeX}]{hyperref}
+
+\title{\textbf{VectorPulse: Low-Latency Hybrid Indexing on NVMe SSDs}}
+\author{Anonymous Submission}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Billion-scale approximate nearest neighbor (ANN) search powers modern retrieval pipelines, yet keeping graph indexes entirely in DRAM is prohibitively expensive. Existing disk-based graph engines reduce memory cost by paging neighbor lists from NVMe SSDs, but suffer severe P99 tail latency spikes whenever multi-hop traversals stall behind irregular 4\,KB random reads. We present \textsc{VectorPulse}, a hybrid DRAM--NVMe vector index that pins upper navigation layers in host memory, packs co-accessed posting neighborhoods into aligned flash pages, and overlaps asynchronous \texttt{io\_uring} prefetching with quantized distance evaluation. Across 10M--100M vector workloads at 95\% recall@10, \textsc{VectorPulse} achieves millisecond-scale tail latency under a 4$\times$ smaller DRAM footprint than in-memory graph baselines.
+\end{abstract}
+
+\input{sections/1-intro}
+\input{sections/2-design}
+\input{sections/3-eval}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

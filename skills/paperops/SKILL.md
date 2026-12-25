@@ -1,0 +1,339 @@
+---
+name: paperops
+description: >-
+  PR-driven academic LaTeX paper review, deterministic auditing, GitHub-style
+  Issue/PR comment threads, single-conversation live review listening
+  (`paperops watch`), and taste distillation via the `paperops` CLI and local
+  Web Workbench. Use whenever auditing a LaTeX paper (`paperops audit`,
+  BibTeX/DBLP checks, double-blind anonymity checks), filing structured
+  Advisor/PC/De-AI issues (`paperops issue add`), drafting Plan A / Plan B
+  minimal-diff PR proposals (`paperops pr create`), starting live comment
+  listening ("开启 PaperOps 监听" / "开启实时监听" via `paperops watch`),
+  handling pending workbench comments (`paperops inbox`, `paperops comment
+  list|add`), checking Advisor `git blame` protection locks, tracking
+  per-section review status (`paperops section set`), or distilling writing
+  preferences into private `~/.paperops/profiles/` rules.
+---
+
+# PaperOps Agent Skill
+
+Use `paperops` to run a disciplined, GitHub-PR-style review loop on academic
+LaTeX manuscripts without silently overwriting human-polished prose.
+
+## Core Guardrails
+
+1. **Bilingual review language convention (`review_language`, default `zh`)**:
+   - Check the `review_language` field (`"zh"` or `"en"`, default `"zh"`, configured via the Web UI **`中 / EN`** toggle / `~/.paperops/settings.json`) returned in `paperops watch --json`, `paperops inbox --json`, or `GET /api/agent/status`.
+   - Write all **Issue titles & rationales**, **PR Plan A/B titles & summaries**, **comment replies**, and **review explanations** in concise, natural **Chinese** when `review_language == "zh"` (or when unset), and in crisp, concise **English** when `review_language == "en"` (or when the user explicitly asks for English).
+   - Always keep **quoted manuscript excerpts (`--snippet`)**, **LaTeX commands / macros**, **BibTeX keys**, and **PR LaTeX diffs (`--original`, `--plan-a`, `--plan-b`)** verbatim in the manuscript's original English.
+2. **Read-only during review and PR drafting**: Do NOT directly edit `.tex` or
+   `.bib` files when reviewing a paper unless the user explicitly asks for
+   direct in-place edits. Instead, file findings with `paperops issue add` and
+   propose patches with `paperops pr create` so the author can inspect diffs in
+   the workbench and apply with 1-click Undo.
+3. **Respect Advisor `git blame` protection locks**: PaperOps automatically
+   checks `git blame` (against `--advisor` authors) and `git diff <base_ref>`
+   on every PR. If a PR touches advisor-authored lines and exceeds a 35%
+   word-level rewrite ratio, PaperOps sets `guard_blocked: true` and refuses
+   `paperops pr apply`.
+   - **Never pass `--force`** unless the user explicitly instructs you to
+     override the protection lock.
+   - When `guard_blocked` is `true`, narrow Plan A into a minimal surgical edit
+     that preserves the advisor's wording and sentence structure.
+4. **Always provide Plan A and Plan B for prose/structural PRs**:
+   - **Plan A (保守最小改动)**: Smallest surgical fix that resolves the issue
+     while keeping surrounding voice intact.
+   - **Plan B (紧凑改写方案)**: Tighter or restructured option when a broader
+     edit may clarify the argument.
+5. **Keep `--original` verbatim**: `original_text` must be an exact substring
+   of the target file so PaperOps conflict checks pass. For multi-line LaTeX
+   blocks or snippets containing quotes/backslashes, write temporary files and
+   pass `--original-file`, `--plan-a-file`, and `--plan-b-file`.
+6. **Preserve Two-Layer Privacy**: Never store personal or advisor taste rules,
+   transcripts, or `paperops.db` inside a paper repository. All private state
+   belongs strictly in `~/.paperops/` (or `$PAPEROPS_DATA_DIR`).
+
+---
+
+## Standard Workflow
+
+### 1. Initialize & Register a Paper Repo
+
+```bash
+paperops init
+
+paperops add-repo \
+  --name "<paper-name>" \
+  --path "/abs/path/to/paper-repo" \
+  --main-tex "main.tex" \
+  --bib-file "references.bib" \
+  --venue "OSDI" \
+  --advisor "Advisor Name" \
+  --json
+```
+
+If the repo is already registered, pass `--repo <name-or-id>` (or the
+positional `<repo>` argument where supported) to subsequent commands.
+
+### 2. Run 0-Token Deterministic Audits & Compile Check
+
+Run deterministic checks first before reading `.tex` sections for deep review:
+
+```bash
+# Offline audit: Overfull \hbox, unreferenced labels, repeated words,
+# parenthetical density, em-dashes, term consistency, BibTeX hygiene,
+# double-blind anonymity leaks, and active StyleRules
+paperops audit --repo "<paper-name>" --json
+
+# Optional online DBLP check to detect arXiv entries with formal venue versions
+paperops audit --repo "<paper-name>" --dblp --json
+
+# Inspect existing PDF/.log without invoking TeX (or omit --check-only to compile)
+paperops compile --repo "<paper-name>" --check-only --json
+```
+
+Inspect open findings:
+
+```bash
+paperops issue list --repo "<paper-name>" --status open --json
+```
+
+Filter flags:
+- `--source`: `audit | advisor | pc | de_ai | bib | anon | user` (`user` marks issues created directly by the author via PDF Click-to-Annotate)
+- `--severity`: `critical | major | minor | style`
+- `--status`: `open | pr_ready | resolved | rejected | dismissed`
+
+**Focused Issue Grouping & One-Click Rule Muting (Web Workbench)**:
+- In the default **Focused Grouped (`聚焦审阅`)** view, high-signal `advisor`, `pc`, `de_ai`, `user`, and `critical`/`major` issues appear at the top, while repetitive deterministic `minor`/`style` findings are collapsed by `rule_id` with a 1-click **Mute Rule (`静音此规则`)** button (`POST /api/repos/{repo_id}/issues/dismiss-by-rule`) that dismisses matching open issues and disables that rule in `~/.paperops/profiles/`.
+- **PDF.js Bidirectional SyncTeX**: Selecting an Issue or PR renders column-aware **amber highlight boxes** (`highlight_boxes` from `GET /api/repos/{repo_id}/context`) directly over the matching PDF lines; clicking the PDF in **Click-to-Annotate (`点选批注` / `Alt+Click`)** mode calls `GET /api/repos/{repo_id}/synctex/inverse` to resolve exact `.tex` `file:line` and file a `user` Issue (optionally waking the live watcher!).
+
+### 3. File Structured Review Issues (`paperops issue add`)
+
+After reading target `.tex` sections (read-only), file only concrete,
+high-signal findings with Chinese titles/rationales, exact file paths, line
+ranges, and verbatim English snippets:
+
+```bash
+paperops issue add \
+  --repo "<paper-name>" \
+  --file "sections/eval.tex" \
+  --line-start 84 --line-end 88 \
+  --source pc \
+  --severity major \
+  --title "缺少基线系统的硬件与并发配置说明" \
+  --rationale "第 5 节将吞吐量与 BaselineX 对比，但未交代两者是否使用相同的线程数与内存上限，易被 PC 质疑对比不公平。" \
+  --snippet "Our system outperforms BaselineX by 3.1x on Workload A." \
+  --json
+```
+
+To dismiss or resolve an issue:
+
+```bash
+paperops issue dismiss <ISSUE_ID> --status dismissed --json
+```
+
+### 4. Draft Minimal-Diff PR Proposals (`paperops pr create`)
+
+Always read the exact target lines first and keep `--original` verbatim.
+Prefer file flags (`--original-file`, `--plan-a-file`, `--plan-b-file`) for
+multi-line LaTeX edits:
+
+```bash
+paperops pr create \
+  --repo "<paper-name>" \
+  --issue-id "<ISSUE_ID>" \
+  --file "sections/eval.tex" \
+  --line-start 84 --line-end 88 \
+  --persona pc \
+  --original-file /tmp/orig.tex \
+  --plan-a-title "Plan A（最小改动：补充线程与内存配置）" \
+  --plan-a-summary "保留原句结构，仅补充相同 32 线程与 64GB 内存预算的公平对比条件。" \
+  --plan-a-file /tmp/plan_a.tex \
+  --plan-b-title "Plan B（更紧凑的定量表述）" \
+  --plan-b-summary "收紧句式并在句首直接给出配置与实测倍率。" \
+  --plan-b-file /tmp/plan_b.tex \
+  --selected A \
+  --json
+```
+
+Check the returned JSON fields:
+- `guard_blocked`: If `true`, inspect `protected_lines_hit` and
+  `protected_ratio`. Inform the user in Chinese and offer a smaller surgical
+  Plan A that stays within the advisor-protection threshold instead of forcing
+  an override.
+
+List existing PRs:
+
+```bash
+paperops pr list --repo "<paper-name>" --status open --json
+```
+
+### 5. Single-Conversation Live Review Loop (`paperops watch`)
+
+When the user says **"开启 PaperOps 监听"** / **"开启实时监听"** (or pastes the
+trigger command from the Web Workbench top bar), run PaperOps in **single-conversation
+live watcher mode** so the user can review side-by-side in the browser and get
+instant replies in the **exact same warm-context conversation** without
+spawning extra conversations. Always execute the **3-step auto-bootstrap** first:
+
+#### Step 0: Ensure the PaperOps Server Is Running
+
+```bash
+curl -sf http://127.0.0.1:8789/api/health
+```
+
+- If `curl` succeeds, the local workbench is already up (e.g., via the macOS
+  `launchd` daemon `com.paperops.daemon`).
+- If `curl` fails, start it cleanly before watching:
+  - On macOS with `com.paperops.daemon` installed:
+    `launchctl kickstart -k "gui/$(id -u)/com.paperops.daemon"`
+  - Otherwise start `paperops serve --host 127.0.0.1 --port 8789` as a
+    background daemon (`IsDaemon: true`, `WaitMsBeforeAsync: 1000`) and verify
+    `curl -sf http://127.0.0.1:8789/api/health` returns OK.
+
+#### Step 1: Ensure the Current Paper Repository Is Registered
+
+Check registered repositories from the live server:
+
+```bash
+curl -sf http://127.0.0.1:8789/api/repos
+```
+
+- If the current paper directory is already registered, note its exact `name`
+  (or `id`) as `<Name>`.
+- If not registered yet, register it automatically:
+  ```bash
+  paperops add-repo \
+    --name "<Name>" \
+    --path "/abs/path/to/paper-repo" \
+    --venue "<Venue>" \
+    --json
+  ```
+
+#### Step 2: Launch Per-Repo `paperops watch` in the Background
+
+Always scope the watcher with `--repo "<Name>"` so each paper's original
+conversation watches **only its own repository** without cross-talk between
+multiple papers:
+
+1. **Start `paperops watch` as a background command**:
+   ```bash
+   paperops watch --repo "<Name>" --json
+   ```
+   - Call `run_command` with `WaitMsBeforeAsync: 500` and **DO NOT** set
+     `NotificationTimeoutSeconds` (nor `IsDaemon: true`), then end your turn
+     with a brief 1-line confirmation so the conversation parks at **0 tokens**.
+   - While `paperops watch` is long-polling (`GET /api/repos/{id}/watch/wait`),
+     the Web Workbench top bar displays **`● 单会话实时监听中`**.
+   - CLI options:
+     `paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-wait 3600] [--timeout 25] [--json]`
+2. **Wake up & handle pending comment(s)** the instant `paperops watch` exits
+   with `event: "pending_comments"`:
+   - Parse the JSON stdout: read top-level `review_language` (`"zh"` or `"en"`,
+     default `"zh"`) and `comments[]` (each enriched with `id`, `repo_id`,
+     `repo_name`, `target_type`, `target_id`, `kind`, `body`, `target_title`,
+     `target_file`, `target_line_start`, `target_line_end`, `target_status`).
+   - Read the target Issue/PR (including `source: "user"` issues created via
+     PDF Click-to-Annotate), full thread history (`paperops comment list`),
+     surrounding `.tex` lines (**read-only**), and `~/.paperops/profiles/` rules.
+   - If `kind` is `request_pr` or `request_changes` (or the user requests a
+     patch revision), draft a Plan A / Plan B minimal-diff PR via
+     `paperops pr create` (**NEVER edit `.tex` files directly!**) and capture
+     its `<PR_ID>`.
+   - Post a concise, natural reply in the active `review_language` (`zh` by
+     default, or `en` when `review_language == "en"`) back to the workbench and
+     atomically mark the pending comment as `answered`:
+     ```bash
+     paperops comment add "<Name>" \
+       --target-type issue \
+       --target-id "<ISSUE_ID>" \
+       --author agent \
+       --kind reply \
+       --resolve-comment-id "<COMMENT_ID>" \
+       --linked-pr-id "<PR_ID>" \
+       --body "已按你的方向保留原句主干，并补充了线程数与内存预算说明；详见关联 PR（Plan A 为最小改动，Plan B 为更紧凑版本）。" \
+       --json
+     ```
+3. **Immediately re-arm `paperops watch --repo "<Name>" --json`** in the
+   background (`WaitMsBeforeAsync: 500`, without `NotificationTimeoutSeconds`)
+   as soon as your reply is posted, then end your turn so you park at 0 tokens
+   ready for the user's next browser comment.
+   - If `paperops watch` exits with `event: "timeout"` after `--max-wait` and
+     the user has not asked to stop, re-arm it once or ask if they are done.
+   - Stop re-arming immediately whenever the user says to stop listening.
+
+### 6. On-Demand GitHub-Style Comment Inbox (`inbox` / `comment`)
+
+When handling pending workbench comments on demand (without an active watcher),
+each JSON item returned by `paperops inbox` includes `review_language`
+(`"zh"` or `"en"`, default `"zh"`), `comment`, and `target` — reply in that
+language:
+
+```bash
+# Inspect all pending user comments enriched with target Issue/PR metadata
+paperops inbox "<paper-name>" --json
+
+# Or filter comments for a specific Issue or PR
+paperops comment list "<paper-name>" --pending --json
+paperops comment list "<paper-name>" --target-type issue --target-id "<ISSUE_ID>" --json
+```
+
+Comment flags reference (`paperops comment add`):
+- `--target-type`: `issue | pr`
+- `--author`: `user | agent | advisor`
+- `--kind`: `comment | reply | request_pr | request_changes | decision`
+- `--resolve-comment-id <COMMENT_ID>`: atomically marks the pending comment as
+  `answered` (and attaches `--linked-pr-id` if provided)
+- `--linked-pr-id <PR_ID>`: renders a clickable **"查看关联 PR →"** jump link
+  in the Web Workbench comment thread
+
+### 7. Apply, Revert, or Reject (+ Taste Distillation)
+
+Only apply PRs after explicit user approval (or let the user click **Approve &
+Apply** in the Web Workbench):
+
+```bash
+# Safe apply (conflict-checked + automatic SQLite backup snapshot)
+paperops pr apply <PR_ID> --option A --json
+
+# 1-click Undo if an applied PR needs rollback
+paperops pr revert <PR_ID> --json
+
+# Reject a PR and optionally distill the user's feedback into a private rule
+paperops pr reject <PR_ID> \
+  --reason "实验段落不要使用破折号 (em-dash)" \
+  --distill --save-rule --scope personal --json
+```
+
+### 8. Track Section Review Status, Distill Taste Rules, Demo & MCP
+
+```bash
+# Mark per-section review progress
+paperops section set \
+  --repo "<paper-name>" \
+  --file "sections/eval.tex" \
+  --status verified \
+  --json
+
+# Distill a standalone preference into ~/.paperops/profiles/{personal,advisor}.yaml
+paperops distill \
+  --reason "避免句首使用 AI 高频连接词 'Crucially'" \
+  --scope personal \
+  --save --json
+
+# Launch local Web Workbench (default http://127.0.0.1:8789)
+paperops serve --host 127.0.0.1 --port 8789
+
+# Launch 30-second interactive demo with bundled synthetic VectorPulse paper
+paperops demo [--port 8789] [--no-browser] [--reset]
+
+# Start built-in JSON-RPC 2.0 stdio MCP server (8 tools: paperops_list_repos,
+# paperops_audit_repo, paperops_get_inbox, paperops_get_context,
+# paperops_list_issues, paperops_reply_comment, paperops_create_pr,
+# paperops_check_blame_lock)
+paperops mcp
+
+# Print ready-to-paste BYOA setup snippets (Claude Code, Cursor, Codex, OpenCode, Antigravity)
+paperops connect list
+paperops connect <client>
+```

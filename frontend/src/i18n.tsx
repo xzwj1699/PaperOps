@@ -1,0 +1,499 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { api } from './api/client'
+
+export type UILanguage = 'zh' | 'en'
+
+const STORAGE_LANG_KEY = 'paperops.ui_language'
+
+const DICT: Record<UILanguage, Record<string, string>> = {
+  zh: {
+    // Brand & Sidebar
+    'app.subtitle': '学术论文 PR 审阅工作台',
+    'sidebar.repos': '论文仓库',
+    'sidebar.noRepos': '(尚未添加论文仓库)',
+    'sidebar.addRepo': '添加论文仓库',
+    'sidebar.deleteRepoTitle': '移除当前论文仓库',
+    'sidebar.entry': '入口:',
+    'sidebar.protectedAuthors': '受保护作者',
+    'nav.overview': '总览 & 章节进度',
+    'nav.issues': 'Issues 队列',
+    'nav.prs': 'PR Diff 审阅台',
+    'nav.bibAnon': 'BibTeX & 双盲体检',
+    'nav.rules': '品味与规则库',
+
+    // Top bar
+    'topbar.noRepo': '未选择论文仓库',
+    'topbar.refresh': '刷新数据',
+    'topbar.audit': '一键审计 (0 Token)',
+    'topbar.compile': '编译 & 检查 PDF',
+    'topbar.openPdf': '打开 PDF',
+    'topbar.splitPdf': '分屏 PDF',
+    'topbar.agentPrompt': '生成 Agent 审稿指令',
+    'topbar.watcherListening': '单会话实时监听中',
+    'topbar.watcherWorking': 'Gemini 正在回复...',
+    'topbar.watcherOffline': '未连接实时监听',
+    'topbar.watcherTooltipLive':
+      '复用同一个 Antigravity Gemini 对话实时响应，不新建额外对话、保留热上下文',
+    'topbar.watcherTooltipOffline':
+      '点击复制开启实时监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复',
+    'topbar.pendingComments': '待处理评论 ({n})',
+    'topbar.pendingCopyCmd': '复制「开启监听」口令（推荐）',
+    'topbar.pendingCopyCmdDesc': '在当前对话开启实时监听，零额外对话',
+    'topbar.pendingAutoArchive': '临时自动归档会话处理',
+    'topbar.pendingAutoArchiveDesc': '后台一次性处理全部待回复评论，完成后自动归档',
+
+    // Empty state
+    'empty.welcome': '欢迎使用 PaperOps 审阅工作台',
+    'empty.desc':
+      '添加一个本地 LaTeX 论文仓库，即可享受 GitHub PR 级别的 Diff 审阅、PDF.js 双向 SyncTeX 高亮批注、Plan A/B 对比、导师手改行 git blame 保护锁，以及 0-Token 全自动体检。',
+    'empty.addFirst': '添加第一个论文仓库',
+
+    // Overview
+    'overview.loading': '正在加载论文总览与章节进度...',
+    'overview.selectRepo': '请先在左侧选择或添加一个论文仓库',
+    'overview.openIssues': '待处理 Issues',
+    'overview.goIssues': '前往 Issues 队列排查 →',
+    'overview.openPrs': '待审 PR Diff',
+    'overview.appliedPrs': '已合并 {n}',
+    'overview.goPrs': '进入 PR 审阅台 (Plan A/B) →',
+    'overview.sectionProgress': '章节定稿进度',
+    'overview.sectionsFraction': '{v} / {t} 节',
+    'overview.pdfLayout': 'PDF 页数 & 排版',
+    'overview.pagesUnit': '{n} 页',
+    'overview.engine': '引擎: {e}',
+    'overview.notCompiled': '尚未编译检查',
+    'overview.bibAnonAlerts': 'BibTeX & 双盲警报',
+    'overview.goBibAnon': '查看参考文献与匿名体检 →',
+    'overview.trackerTitle': '逐章节审校清单 (Section Review Tracker)',
+    'overview.trackerDesc':
+      '记录每个 .tex 章节的审阅状态：点击状态段可在「未审 → 进行中 → 已人工定稿」之间一键切换，点击「定位 PDF」直达对应页码。',
+    'overview.unreviewed': '未审',
+    'overview.inProgress': '进行中',
+    'overview.verified': '已人工定稿',
+    'overview.verifiedShort': '已定稿',
+    'overview.locatePdf': '定位 PDF',
+    'overview.reviewPrompt': '审稿指令',
+    'overview.noSections': '未发现章节文件。点击顶部「一键审计 (0 Token)」扫描仓库中的 .tex 文件。',
+    'overview.compileDiag': '最近编译与排版诊断',
+    'overview.expandLog': '展开日志尾部',
+    'overview.collapseLog': '收起日志',
+
+    // Issues View
+    'issues.searchPlaceholder': '搜索标题、文件、规则 ID 或代码片段...',
+    'issues.bulkPrBtn': '为选中的 {n} 条 Issues 生成 PR 指令',
+    'issues.showingCount': '共显示 {shown} / {total} 条',
+    'issues.viewFocused': '聚焦审阅 (分组)',
+    'issues.viewFlat': '全部平铺',
+    'issues.highSignalHeader': '重点审阅项 ({n})',
+    'issues.highSignalHint': 'Advisor / PC / De-AI / PDF 批注 及 Critical · Major 问题优先呈现',
+    'issues.ruleGroupsHeader': '机械规则分组 ({groups} 组 · {items} 条 Minor/Style)',
+    'issues.ruleGroupLabel': '规则分组',
+    'issues.itemsCount': '{n} 条',
+    'issues.expandGroup': '展开全部',
+    'issues.collapseGroup': '收起分组',
+    'issues.muteRule': '静音此规则',
+    'issues.mutingRule': '静音中...',
+    'issues.allSources': '全部来源',
+    'issues.allSeverities': '全部级别',
+    'issues.allStatuses': '全部状态',
+    'issues.loading': '正在加载 Issues 队列...',
+    'issues.emptyTitle': '当前筛选条件下没有匹配的 Issues',
+    'issues.emptyDesc': '你可以切换状态筛选，点击「一键审计 (0 Token)」，或在右侧 PDF 上点选批注。',
+    'issues.tableHeader': '问题摘要 & 位置（点击展开 ±10 行上下文、高亮 PDF 并参与讨论）',
+    'issues.actions': '操作',
+    'issues.rationale': '审阅依据',
+    'issues.prPrompt': 'PR 指令',
+    'issues.pendingReply': '待回复',
+
+    // PR Workbench
+    'pr.queueTitle': 'PR Diff 提案队列',
+    'pr.count': '{n} 个',
+    'pr.all': '全部',
+    'pr.loading': '加载 PR 提案中...',
+    'pr.empty': '暂无 PR 提案',
+    'pr.emptyDesc': '从 Issues 队列勾选问题，或在评论区点击「评论并要求提 PR」。',
+    'pr.genPrompt': '生成 PR 指令',
+    'pr.selectPrompt': '选择左侧 PR 查看 Diff',
+    'pr.selectDesc': '支持 Plan A / Plan B 方案对比、导师手改行 git blame 保护锁、一键合并与随时 Undo 回滚。',
+    'pr.locatePdfPage': '定位 PDF (第 {p} 页)',
+    'pr.rejectDistill': 'Reject + 提炼规则',
+    'pr.approveApply': 'Approve & Apply',
+    'pr.undoRevert': 'Undo / Revert 回滚原文件',
+    'pr.reverted': '已从快照安全回滚',
+    'pr.fullContext': '查看完整上下文 (±10行)',
+    'pr.protectedBannerTitle': 'Advisor Protected-Lines (git blame) 保护警告',
+    'pr.protectedHit': '命中 {lines} 行 · 占比 {pct}%',
+    'pr.protectedForce': '我已逐行核对 Diff，确认强制覆盖受保护作者段落 (Force Apply)',
+    'pr.activePlan': '当前审阅',
+    'pr.protectedTag': '受保护行',
+
+    // PDF Split Pane
+    'pdf.pageBadge': '第 {page} 页',
+    'pdf.pageBadgeTotal': '第 {page} 页 / 共 {total} 页',
+    'pdf.prev': '上一页',
+    'pdf.next': '下一页',
+    'pdf.fitWidth': '适宽',
+    'pdf.modePdfjs': 'PDF.js 增强',
+    'pdf.modeIframe': '原生 iframe',
+    'pdf.annotate': '点选批注',
+    'pdf.annotateHint': '点击 PDF 任意段落即可反向定位 .tex 并新建 Issue（任意模式下也支持 Alt+点击）',
+    'pdf.refresh': '刷新',
+    'pdf.openTab': '新标签',
+    'pdf.collapse': '收起',
+    'pdf.emptyTitle': '尚未检测到已编译的 PDF',
+    'pdf.emptyDesc': '点击下方按钮编译 LaTeX 或扫描现有输出目录中的 PDF 后，即可在此实时对照预览。',
+    'pdf.rendering': '正在渲染高清 PDF 页面...',
+    'pdf.locating': '正在通过 SyncTeX 反查 .tex 源码位置...',
+    'pdf.notFound': '该位置未映射到仓库内的 .tex 源码（可能点击在页边距或外部宏包区域）。',
+    'pdf.popoverTitle': 'PDF → TeX 反向定位批注',
+    'pdf.titlePlaceholder': 'Issue 标题（可选，留空自动提取首句）',
+    'pdf.bodyPlaceholder': '指出这段的问题或想改的方向（例如：此处论证跳步太快，建议补一句机制解释）...',
+    'pdf.createIssue': '新建 Issue',
+    'pdf.createAndDiscuss': '新建 Issue 并 @Agent 讨论',
+    'pdf.createAndPr': '新建 Issue 并要求提 PR',
+
+    // Comment Thread
+    'comment.header': '讨论与迭代 (Comments)',
+    'comment.pendingBadge': '{n} 条待回复',
+    'comment.loading': '正在加载讨论记录...',
+    'comment.empty':
+      '还没有讨论记录。你可以在下方直接追问、说明偏好，或要求 PaperOps Agent 按你的思路生成/修改最小改动 PR。',
+    'comment.authorUser': '你 (Author)',
+    'comment.authorAgent': 'PaperOps Agent',
+    'comment.authorAdvisor': '导师 (Advisor)',
+    'comment.kindRequestPr': '请求提 PR',
+    'comment.kindRequestChanges': '要求修改 PR',
+    'comment.kindReply': 'Agent 回复',
+    'comment.kindDecision': '审阅决定',
+    'comment.waiting': '等待回复',
+    'comment.answered': '已回复',
+    'comment.linkedPr': '已生成关联 PR #{id}',
+    'comment.viewLinkedPr': '查看关联 PR',
+    'comment.liveBanner': '已实时唤醒当前 Gemini 对话，正在阅读上下文并回复...',
+    'comment.livePolling': '(每 2 秒自动刷新)',
+    'comment.offlineBanner': '评论已入队（尚未开启实时监听）',
+    'comment.offlineHint': '发一次口令给你的 Gemini 对话，后续所有评论将自动实时回复',
+    'comment.copyWatchCmd': '复制「开启监听」口令',
+    'comment.copiedWatchCmd': '已复制口令',
+    'comment.placeholder':
+      '像 GitHub 一样追问或提出修改方向（例如：这里保留 however，但帮我把第二段过渡句改紧凑些）...',
+    'comment.footerHint': '单会话热上下文，不新建额外对话',
+    'comment.onlyComment': '仅留言',
+    'comment.issueReply': '评论并 @Agent 回复',
+    'comment.prReply': '追问 @Agent',
+    'comment.issuePr': '评论并要求提 PR',
+    'comment.prChanges': '要求按评论重改 PR',
+
+    // Bib & Anon
+    'bib.title': 'BibTeX 参考文献 & 双盲匿名体检中心',
+    'bib.desc':
+      '自动检测 arXiv 预印本可升级正式顶会版本、缺失字段/重复引用，以及投稿双盲期的机构/代码库/致谢泄露。',
+    'bib.showResolved': '显示已解决/忽略',
+    'bib.runDblp': '运行 DBLP 联网查正式版',
+    'bib.runningDblp': '正在查询 DBLP...',
+    'bib.anonRisk': '双盲匿名风险 (Anon)',
+    'bib.anonPass': '双盲检查通过',
+    'bib.anonWarn': '投稿前务必清零',
+    'bib.bibIssues': 'BibTeX 规范问题',
+    'bib.arxivUpgrades': 'arXiv / DBLP 升级建议',
+
+    // Rules Studio
+    'rules.title': '品味与规则库 (Taste & Rules Studio)',
+    'rules.addRule': '新增自定义规则',
+    'rules.searchPlaceholder': '搜索正则、说明或来源...',
+    'rules.allRules': '全部规则',
+    'rules.allCategories': '全部分类',
+
+    // Sources
+    'source.audit': 'Audit 审计',
+    'source.advisor': 'Advisor 导师',
+    'source.pc': 'PC 审稿人',
+    'source.de_ai': 'De-AI 去味',
+    'source.bib': 'BibTeX',
+    'source.anon': '双盲 Anon',
+    'source.user': 'PDF 批注',
+  },
+
+  en: {
+    // Brand & Sidebar
+    'app.subtitle': 'Academic Paper PR Workbench',
+    'sidebar.repos': 'Paper Repositories',
+    'sidebar.noRepos': '(No repositories yet)',
+    'sidebar.addRepo': 'Add Paper Repo',
+    'sidebar.deleteRepoTitle': 'Remove current repository',
+    'sidebar.entry': 'Main:',
+    'sidebar.protectedAuthors': 'Protected authors',
+    'nav.overview': 'Overview & Sections',
+    'nav.issues': 'Issues Queue',
+    'nav.prs': 'PR Diff Workbench',
+    'nav.bibAnon': 'BibTeX & Anonymity',
+    'nav.rules': 'Taste & Rules Studio',
+
+    // Top bar
+    'topbar.noRepo': 'No Repository Selected',
+    'topbar.refresh': 'Refresh Data',
+    'topbar.audit': '0-Token Audit',
+    'topbar.compile': 'Compile & Check PDF',
+    'topbar.openPdf': 'Open PDF',
+    'topbar.splitPdf': 'Split PDF',
+    'topbar.agentPrompt': 'Agent Review Prompt',
+    'topbar.watcherListening': 'Live Single-Chat Watch',
+    'topbar.watcherWorking': 'Gemini Replying...',
+    'topbar.watcherOffline': 'Watch Offline',
+    'topbar.watcherTooltipLive':
+      'Reuses one warm-context Antigravity Gemini conversation for instant replies with zero sidebar clutter',
+    'topbar.watcherTooltipOffline':
+      'Click to copy the 1-line watch command and send it to your active Antigravity paper chat',
+    'topbar.pendingComments': 'Pending ({n})',
+    'topbar.pendingCopyCmd': 'Copy Watch Command (Recommended)',
+    'topbar.pendingCopyCmdDesc': 'Start live watch in your current chat with zero new chats',
+    'topbar.pendingAutoArchive': 'Auto-Archive Batch Run',
+    'topbar.pendingAutoArchiveDesc':
+      'Handle all pending comments once in background and auto-archive',
+
+    // Empty state
+    'empty.welcome': 'Welcome to PaperOps Review Workbench',
+    'empty.desc':
+      'Add a local LaTeX repository for GitHub PR-style diffs, bidirectional PDF.js SyncTeX highlights & click-to-annotate, Plan A/B options, Advisor git-blame guards, and 0-token audits.',
+    'empty.addFirst': 'Add Your First Paper Repo',
+
+    // Overview
+    'overview.loading': 'Loading overview & section tracker...',
+    'overview.selectRepo': 'Select or add a paper repository from the sidebar',
+    'overview.openIssues': 'Open Issues',
+    'overview.goIssues': 'Inspect Issues Queue →',
+    'overview.openPrs': 'Open PR Diffs',
+    'overview.appliedPrs': '{n} Applied',
+    'overview.goPrs': 'Open PR Workbench (Plan A/B) →',
+    'overview.sectionProgress': 'Section Sign-Off',
+    'overview.sectionsFraction': '{v} / {t} sections',
+    'overview.pdfLayout': 'PDF Pages & Layout',
+    'overview.pagesUnit': '{n} pp',
+    'overview.engine': 'Engine: {e}',
+    'overview.notCompiled': 'Not compiled yet',
+    'overview.bibAnonAlerts': 'BibTeX & Anon Alerts',
+    'overview.goBibAnon': 'Inspect BibTeX & Double-Blind →',
+    'overview.trackerTitle': 'Section Review Tracker',
+    'overview.trackerDesc':
+      'Track every .tex section status (Unreviewed → In Progress → Verified) and jump straight to its rendered PDF page.',
+    'overview.unreviewed': 'Unreviewed',
+    'overview.inProgress': 'In Progress',
+    'overview.verified': 'Verified',
+    'overview.verifiedShort': 'Verified',
+    'overview.locatePdf': 'Locate PDF',
+    'overview.reviewPrompt': 'Review Prompt',
+    'overview.noSections': 'No sections found yet. Click "0-Token Audit" to scan .tex files.',
+    'overview.compileDiag': 'Latest Compile & Layout Diagnostics',
+    'overview.expandLog': 'Show Log Tail',
+    'overview.collapseLog': 'Hide Log Tail',
+
+    // Issues View
+    'issues.searchPlaceholder': 'Search title, file, rule ID, or snippet...',
+    'issues.bulkPrBtn': 'Generate PR Prompt for {n} Issues',
+    'issues.showingCount': 'Showing {shown} / {total}',
+    'issues.viewFocused': 'Focused (Grouped)',
+    'issues.viewFlat': 'Flat List',
+    'issues.highSignalHeader': 'High-Signal Review Items ({n})',
+    'issues.highSignalHint': 'Advisor, PC, De-AI, PDF Notes, plus Critical & Major findings',
+    'issues.ruleGroupsHeader': 'Rule Groups ({groups} groups · {items} Minor/Style)',
+    'issues.ruleGroupLabel': 'Rule Group',
+    'issues.itemsCount': '{n} items',
+    'issues.expandGroup': 'Expand All',
+    'issues.collapseGroup': 'Collapse',
+    'issues.muteRule': 'Mute Rule',
+    'issues.mutingRule': 'Muting...',
+    'issues.allSources': 'All Sources',
+    'issues.allSeverities': 'All Severities',
+    'issues.allStatuses': 'All Statuses',
+    'issues.loading': 'Loading issues queue...',
+    'issues.emptyTitle': 'No matching issues',
+    'issues.emptyDesc': 'Adjust filters, run 0-Token Audit, or click any paragraph on the PDF to annotate.',
+    'issues.tableHeader': 'Issue & Location (expand for ±10-line context, PDF highlight & comments)',
+    'issues.actions': 'Actions',
+    'issues.rationale': 'Rationale',
+    'issues.prPrompt': 'PR Prompt',
+    'issues.pendingReply': 'Pending',
+
+    // PR Workbench
+    'pr.queueTitle': 'PR Proposals',
+    'pr.count': '{n}',
+    'pr.all': 'All',
+    'pr.loading': 'Loading PR proposals...',
+    'pr.empty': 'No PR proposals yet',
+    'pr.emptyDesc': 'Select issues or click "Comment & Request PR" inside any discussion thread.',
+    'pr.genPrompt': 'Generate PR Prompt',
+    'pr.selectPrompt': 'Select a PR on the left to inspect its Diff',
+    'pr.selectDesc': 'Compare Plan A/B options, check Advisor git-blame protection, apply safely, or undo anytime.',
+    'pr.locatePdfPage': 'Locate PDF (P.{p})',
+    'pr.rejectDistill': 'Reject + Distill Rule',
+    'pr.approveApply': 'Approve & Apply',
+    'pr.undoRevert': 'Undo / Revert File',
+    'pr.reverted': 'Safely reverted from snapshot',
+    'pr.fullContext': 'Full Context (±10 lines)',
+    'pr.protectedBannerTitle': 'Advisor Protected-Lines (git blame) Guard',
+    'pr.protectedHit': '{lines} protected lines · {pct}%',
+    'pr.protectedForce': 'I have reviewed the diff line-by-line and confirm Force Apply',
+    'pr.activePlan': 'Viewing',
+    'pr.protectedTag': 'Protected',
+
+    // PDF Split Pane
+    'pdf.pageBadge': 'Page {page}',
+    'pdf.pageBadgeTotal': 'Page {page} / {total}',
+    'pdf.prev': 'Previous Page',
+    'pdf.next': 'Next Page',
+    'pdf.fitWidth': 'Fit Width',
+    'pdf.modePdfjs': 'PDF.js Enhanced',
+    'pdf.modeIframe': 'Native iframe',
+    'pdf.annotate': 'Annotate',
+    'pdf.annotateHint': 'Click any line on the PDF to locate .tex & file an Issue (Alt+Click also works anytime)',
+    'pdf.refresh': 'Refresh',
+    'pdf.openTab': 'Open Tab',
+    'pdf.collapse': 'Hide',
+    'pdf.emptyTitle': 'No compiled PDF found',
+    'pdf.emptyDesc': 'Run Compile & Check PDF to preview the rendered manuscript alongside your review.',
+    'pdf.rendering': 'Rendering crisp PDF page...',
+    'pdf.locating': 'Resolving .tex source via SyncTeX...',
+    'pdf.notFound': 'No repository .tex line maps to this spot (margin or external package).',
+    'pdf.popoverTitle': 'PDF → TeX Inverse Annotate',
+    'pdf.titlePlaceholder': 'Issue title (optional, auto-filled from note)',
+    'pdf.bodyPlaceholder': 'Describe the issue or desired revision for this passage...',
+    'pdf.createIssue': 'Create Issue',
+    'pdf.createAndDiscuss': 'Create & @Agent',
+    'pdf.createAndPr': 'Create & Request PR',
+
+    // Comment Thread
+    'comment.header': 'Discussion (Comments)',
+    'comment.pendingBadge': '{n} pending',
+    'comment.loading': 'Loading discussion...',
+    'comment.empty': 'No comments yet. Follow up, clarify intent, or request a minimal-diff PR below.',
+    'comment.authorUser': 'You (Author)',
+    'comment.authorAgent': 'PaperOps Agent',
+    'comment.authorAdvisor': 'Advisor',
+    'comment.kindRequestPr': 'Request PR',
+    'comment.kindRequestChanges': 'Request Changes',
+    'comment.kindReply': 'Agent Reply',
+    'comment.kindDecision': 'Decision',
+    'comment.waiting': 'Pending',
+    'comment.answered': 'Answered',
+    'comment.linkedPr': 'Linked PR #{id}',
+    'comment.viewLinkedPr': 'View PR',
+    'comment.liveBanner': 'Woke active Gemini conversation — reading context & replying...',
+    'comment.livePolling': '(auto-refreshing every 2s)',
+    'comment.offlineBanner': 'Comment queued (live watch offline)',
+    'comment.offlineHint': 'Paste the watch command once in your active Gemini chat for instant replies',
+    'comment.copyWatchCmd': 'Copy Watch Command',
+    'comment.copiedWatchCmd': 'Copied',
+    'comment.placeholder': 'Follow up or guide the revision like GitHub (e.g. keep "however", tighten paragraph 2)...',
+    'comment.footerHint': 'Single warm-context session · zero extra chats',
+    'comment.onlyComment': 'Comment',
+    'comment.issueReply': 'Comment & @Agent',
+    'comment.prReply': 'Ask @Agent',
+    'comment.issuePr': 'Comment & Request PR',
+    'comment.prChanges': 'Request PR Changes',
+
+    // Bib & Anon
+    'bib.title': 'BibTeX & Double-Blind Anonymity Inspector',
+    'bib.desc': 'Detect arXiv preprints with formal conference versions, missing fields, duplicates, and anonymity leaks.',
+    'bib.showResolved': 'Show Resolved / Dismissed',
+    'bib.runDblp': 'Run DBLP Formal Version Check',
+    'bib.runningDblp': 'Checking DBLP...',
+    'bib.anonRisk': 'Double-Blind Risks (Anon)',
+    'bib.anonPass': 'Anonymity check passed',
+    'bib.anonWarn': 'Must clear before submission',
+    'bib.bibIssues': 'BibTeX Issues',
+    'bib.arxivUpgrades': 'arXiv / DBLP Upgrades',
+
+    // Rules Studio
+    'rules.title': 'Taste & Rules Studio',
+    'rules.addRule': 'Add Custom Rule',
+    'rules.searchPlaceholder': 'Search regex, description, or source...',
+    'rules.allRules': 'All Rules',
+    'rules.allCategories': 'All Categories',
+
+    // Sources
+    'source.audit': 'Audit',
+    'source.advisor': 'Advisor',
+    'source.pc': 'PC Reviewer',
+    'source.de_ai': 'De-AI',
+    'source.bib': 'BibTeX',
+    'source.anon': 'Anon',
+    'source.user': 'PDF Note',
+  },
+}
+
+interface I18nContextValue {
+  lang: UILanguage
+  setLang: (next: UILanguage) => void
+  t: (key: string, vars?: Record<string, string | number>) => string
+}
+
+const I18nContext = createContext<I18nContextValue>({
+  lang: 'zh',
+  setLang: () => {},
+  t: (k) => k,
+})
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [lang, setLangState] = useState<UILanguage>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_LANG_KEY)
+      if (saved === 'en' || saved === 'zh') return saved
+    } catch {
+      // ignore
+    }
+    return 'zh'
+  })
+
+  // Sync initial language from backend settings if available
+  useEffect(() => {
+    let cancelled = false
+    api
+      .getSettings()
+      .then((settings) => {
+        if (cancelled) return
+        if (settings.ui_language === 'en' || settings.ui_language === 'zh') {
+          setLangState(settings.ui_language)
+          try {
+            localStorage.setItem(STORAGE_LANG_KEY, settings.ui_language)
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {
+        // Fallback to localStorage / default zh
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const setLang = useCallback((next: UILanguage) => {
+    setLangState(next)
+    try {
+      localStorage.setItem(STORAGE_LANG_KEY, next)
+    } catch {
+      // ignore
+    }
+    void api.updateSettings({ ui_language: next, review_language: next }).catch(() => {
+      // ignore network error; local preference already applied
+    })
+  }, [])
+
+  const t = useCallback(
+    (key: string, vars?: Record<string, string | number>) => {
+      const template = DICT[lang][key] ?? DICT.zh[key] ?? key
+      if (!vars) return template
+      return template.replace(/\{(\w+)\}/g, (_, k) =>
+        vars[k] !== undefined ? String(vars[k]) : `{${k}}`,
+      )
+    },
+    [lang],
+  )
+
+  return <I18nContext.Provider value={{ lang, setLang, t }}>{children}</I18nContext.Provider>
+}
+
+export function useI18n() {
+  return useContext(I18nContext)
+}

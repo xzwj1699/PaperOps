@@ -1,0 +1,23 @@
+\begin{thebibliography}{1}
+
+\bibitem{chen2021spann}
+Qi~Chen, Bing Zhao, Haidong Wang, Mingqin Li, Chuanjie Liu, Zengzhong Li, Mao Yang, and Jingdong Wang.
+\newblock {SPANN}: Highly-efficient billion-scale approximate nearest neighbor search.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)}, 2021.
+
+\bibitem{malkov2020hnsw}
+Yu~A. Malkov and Dmitry~A. Yashunin.
+\newblock Efficient and robust approximate nearest neighbor search using hierarchical navigable small world graphs.
+\newblock {\em IEEE Transactions on Pattern Analysis and Machine Intelligence}, 42(4):824--836, 2020.
+
+\bibitem{subramanya2019diskann}
+Suhas~Jayaram Subramanya, Fnu Devvrit, Harsha~Vardhan Simhadri, Ravishankar Krishnaswamy, and Rohan Kadekodi.
+\newblock {DiskANN}: Fast accurate billion-point nearest neighbor search on a single node.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)}, 2019.
+
+\bibitem{zhang2025flashvec}
+Lin Zhang, Wei Chen, and Alex Rivera.
+\newblock {FlashVec}: Asynchronous disk-resident vector search with adaptive prefetching.
+\newblock {\em arXiv preprint arXiv:2502.04118}, 2025.
+
+\end{thebibliography}

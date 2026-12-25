@@ -1,0 +1,1183 @@
+"""Click + Rich CLI entry point for PaperOps."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import time
+from typing import Any
+import uuid
+
+import click
+import httpx
+from rich.console import Console
+from rich.table import Table
+import uvicorn
+
+from . import __version__
+from .latex_compiler import compile_repo
+from .models import Issue, PROption, PRProposal, PaperRepo, ReviewComment
+from .patcher import (
+    GuardBlockedError,
+    PatchConflictError,
+    PatchNotFoundError,
+    apply_pr,
+    compute_unified_diff,
+    evaluate_pr_protection,
+    revert_pr,
+)
+from .rules import (
+    ensure_default_profiles,
+    get_data_dir,
+    load_all_rules,
+    load_settings,
+    merge_profile_rules,
+    upsert_rule,
+)
+from .store import PaperOpsStore
+
+
+console = Console()
+
+
+def _resolve_repo(store: PaperOpsStore, repo_ref: str | None) -> PaperRepo:
+    if repo_ref:
+        repo = store.get_repo_by_name_or_id(repo_ref)
+        if repo is None:
+            raise click.ClickException(f"Repository not found: {repo_ref}")
+        return repo
+
+    cwd = Path.cwd().resolve()
+    repos = store.list_repos()
+    for r in repos:
+        try:
+            cwd.relative_to(Path(r.path).resolve())
+            return r
+        except ValueError:
+            continue
+    if len(repos) == 1:
+        return repos[0]
+    if not repos:
+        raise click.ClickException(
+            "No repositories registered. Run 'paperops add-repo --name ... --path ...' first."
+        )
+    raise click.ClickException(
+        "Multiple repositories registered; specify one with --repo <id-or-name>."
+    )
+
+
+def _emit_json(obj: Any) -> None:
+    if hasattr(obj, "model_dump"):
+        payload = obj.model_dump(mode="json")
+    elif isinstance(obj, list):
+        payload = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else item
+            for item in obj
+        ]
+    else:
+        payload = obj
+    click.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _read_text_arg(inline: str | None, file_path: str | None, name: str) -> str:
+    if file_path:
+        return Path(file_path).read_text(encoding="utf-8")
+    if inline is not None:
+        return inline
+    raise click.ClickException(f"Provide either --{name} or --{name}-file.")
+
+
+@click.group()
+@click.version_option(version=__version__, prog_name="paperops")
+def main() -> None:
+    """PaperOps: PR-driven academic paper review and audit workbench."""
+
+
+@main.command()
+@click.option("--data-dir", type=click.Path(path_type=Path), default=None, help="Override data directory.")
+def init(data_dir: Path | None) -> None:
+    """Initialize PaperOps SQLite store and private personal/advisor rule profiles."""
+    resolved = get_data_dir(data_dir)
+    store = PaperOpsStore(data_dir=resolved)
+    personal_path, advisor_path = ensure_default_profiles(resolved)
+    console.print(f"[green]Initialized PaperOps data directory:[/green] {resolved}")
+    console.print(f"  Database: {store.db_path}")
+    console.print(f"  Personal rules: {personal_path}")
+    console.print(f"  Advisor rules:  {advisor_path}")
+
+
+@main.command("add-repo")
+@click.option("--name", required=True, help="Human-readable paper name.")
+@click.option("--path", "repo_path", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path), help="Path to the LaTeX repository.")
+@click.option("--main-tex", default="main.tex", show_default=True, help="Main LaTeX file relative to repo root.")
+@click.option("--bib-file", default="references.bib", show_default=True, help="BibTeX file relative to repo root.")
+@click.option("--venue", default="generic", show_default=True, help="Target venue (e.g. OSDI, SOSP, SIGMOD, NeurIPS).")
+@click.option("--advisor", "advisor_authors", multiple=True, help="Advisor git author name/email to protect (repeatable).")
+@click.option("--base-ref", default=None, help="Optional git base ref for protection diff.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def add_repo(
+    name: str,
+    repo_path: Path,
+    main_tex: str,
+    bib_file: str,
+    venue: str,
+    advisor_authors: tuple[str, ...],
+    base_ref: str | None,
+    as_json: bool,
+) -> None:
+    """Register a local LaTeX paper repository."""
+    store = PaperOpsStore()
+    repo = PaperRepo(
+        name=name,
+        path=str(repo_path),
+        main_tex=main_tex,
+        bib_file=bib_file,
+        venue=venue,
+        advisor_authors=list(advisor_authors),
+        base_ref=base_ref,
+    )
+    saved = store.create_repo(repo)
+    sections = store.list_sections(saved.id)
+    if as_json:
+        _emit_json(saved)
+        return
+    console.print(
+        f"[green]Registered repo[/green] [bold]{saved.name}[/bold] ({saved.id})"
+    )
+    console.print(
+        f"  Path: {saved.path}\n  Main: {saved.main_tex} | Bib: {saved.bib_file} | Venue: {saved.venue} | Sections: {len(sections)}"
+    )
+
+
+@main.command()
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--dblp/--no-dblp", default=False, help="Query DBLP online to check arXiv entries for published versions.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def audit(repo_ref: str | None, dblp: bool, as_json: bool) -> None:
+    """Run deterministic LaTeX, BibTeX, anonymity, and style-rule audits."""
+    try:
+        from .auditors import run_all_audits
+    except ImportError as exc:
+        raise click.ClickException(f"Auditors module not installed: {exc}") from exc
+
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    rules = load_all_rules()
+    raw_issues = run_all_audits(repo, rules, check_dblp=dblp)
+    created, total_open = store.upsert_audit_issues(repo.id, raw_issues)
+    store.sync_sections(repo)
+
+    summary = {
+        "repo_id": repo.id,
+        "repo_name": repo.name,
+        "scanned_findings": len(raw_issues),
+        "created": created,
+        "total_open": total_open,
+        "check_dblp": dblp,
+    }
+    if as_json:
+        _emit_json(summary)
+        return
+    console.print(
+        f"[bold cyan]Audit complete for {repo.name}[/bold cyan]: "
+        f"{len(raw_issues)} finding(s), [green]{created} new[/green], {total_open} total open."
+    )
+
+
+@main.command("compile")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--check-only", is_flag=True, help="Inspect existing PDF/.log artifacts without invoking TeX.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def compile_cmd(repo_ref: str | None, check_only: bool, as_json: bool) -> None:
+    """Compile paper (or inspect existing PDF/.log) and record page/overfull metrics."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    report = compile_repo(repo, check_only=check_only)
+    store.save_compile_report(report)
+
+    if as_json:
+        _emit_json(report)
+        return
+    status = "[green]OK[/green]" if report.ok else "[red]FAILED[/red]"
+    console.print(
+        f"Compile {repo.name}: {status} (engine={report.engine}, pages={report.pages}, "
+        f"overfull={report.overfull_count}, warnings={report.warnings_count})"
+    )
+    if report.pdf_path:
+        console.print(f"  PDF: {report.pdf_path}")
+
+
+# --- Issue subcommands ---
+
+
+@main.group()
+def issue() -> None:
+    """Manage paper review issues."""
+
+
+@issue.command("list")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--source", default=None, help="Filter by source (audit|advisor|pc|de_ai|bib|anon).")
+@click.option("--severity", default=None, help="Filter by severity (critical|major|minor|style).")
+@click.option("--status", default=None, help="Filter by status (open|pr_ready|resolved|rejected|dismissed).")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def issue_list(
+    repo_ref: str | None,
+    source: str | None,
+    severity: str | None,
+    status: str | None,
+    as_json: bool,
+) -> None:
+    """List issues for a repository."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    issues = store.list_issues(
+        repo.id, source=source, severity=severity, status=status
+    )
+    if as_json:
+        _emit_json(issues)
+        return
+    table = Table(title=f"Issues — {repo.name} ({len(issues)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Sev")
+    table.add_column("Src")
+    table.add_column("Status")
+    table.add_column("Location")
+    table.add_column("Title")
+    for iss in issues:
+        table.add_row(
+            iss.id,
+            iss.severity,
+            iss.source,
+            iss.status,
+            f"{iss.file}:{iss.line_start}",
+            iss.title,
+        )
+    console.print(table)
+
+
+@issue.command("add")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--file", "rel_file", required=True, help="Relative path to file in repo.")
+@click.option("--line-start", type=int, default=1, show_default=True)
+@click.option("--line-end", type=int, default=None)
+@click.option(
+    "--source",
+    type=click.Choice(["audit", "advisor", "pc", "de_ai", "bib", "anon", "user"]),
+    default="advisor",
+    show_default=True,
+)
+@click.option(
+    "--severity",
+    type=click.Choice(["critical", "major", "minor", "style"]),
+    default="major",
+    show_default=True,
+)
+@click.option("--rule-id", default="", help="Optional originating rule ID.")
+@click.option("--title", required=True, help="Short actionable issue title.")
+@click.option("--rationale", default="", help="Detailed rationale.")
+@click.option("--snippet", default="", help="Relevant verbatim LaTeX snippet.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def issue_add(
+    repo_ref: str | None,
+    rel_file: str,
+    line_start: int,
+    line_end: int | None,
+    source: str,
+    severity: str,
+    rule_id: str,
+    title: str,
+    rationale: str,
+    snippet: str,
+    as_json: bool,
+) -> None:
+    """Create a structured review issue."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    created = store.create_issue(
+        Issue(
+            repo_id=repo.id,
+            file=rel_file,
+            line_start=line_start,
+            line_end=line_end or line_start,
+            source=source,  # type: ignore[arg-type]
+            severity=severity,  # type: ignore[arg-type]
+            rule_id=rule_id,
+            title=title,
+            rationale=rationale,
+            snippet=snippet,
+        )
+    )
+    if as_json:
+        _emit_json(created)
+        return
+    console.print(f"[green]Created issue[/green] {created.id}: {created.title}")
+
+
+@issue.command("dismiss")
+@click.argument("issue_id")
+@click.option(
+    "--status",
+    type=click.Choice(["dismissed", "resolved", "rejected", "open"]),
+    default="dismissed",
+    show_default=True,
+)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def issue_dismiss(issue_id: str, status: str, as_json: bool) -> None:
+    """Dismiss (or update status of) an issue."""
+    store = PaperOpsStore()
+    updated = store.update_issue(issue_id, status=status)
+    if updated is None:
+        raise click.ClickException(f"Issue not found: {issue_id}")
+    if as_json:
+        _emit_json(updated)
+        return
+    console.print(f"[yellow]Updated issue[/yellow] {updated.id} -> {updated.status}")
+
+
+# --- PR subcommands ---
+
+
+@main.group()
+def pr() -> None:
+    """Manage minimal-diff PR proposals."""
+
+
+@pr.command("list")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--status", default=None, help="Filter by status (open|applied|rejected|reverted).")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def pr_list(repo_ref: str | None, status: str | None, as_json: bool) -> None:
+    """List PR proposals for a repository."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    prs = store.list_prs(repo.id, status=status)
+    if as_json:
+        _emit_json(prs)
+        return
+    table = Table(title=f"PR Proposals — {repo.name} ({len(prs)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Status")
+    table.add_column("Persona")
+    table.add_column("Location")
+    table.add_column("Options")
+    table.add_column("Guard")
+    for item in prs:
+        guard = (
+            f"BLOCKED ({item.protected_lines_hit}L, {item.protected_ratio:.0%})"
+            if item.guard_blocked
+            else "ok"
+        )
+        table.add_row(
+            item.id,
+            item.status,
+            item.author_persona,
+            f"{item.file}:{item.line_start}-{item.line_end}",
+            ",".join(o.label for o in item.options),
+            guard,
+        )
+    console.print(table)
+
+
+@pr.command("create")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--issue-id", default=None, help="Optional linked issue ID.")
+@click.option("--file", "rel_file", required=True, help="Relative file path in repo.")
+@click.option("--line-start", type=int, default=1, show_default=True)
+@click.option("--line-end", type=int, default=None)
+@click.option("--persona", default="agent", show_default=True, help="Author persona (advisor|pc|de_ai|agent).")
+@click.option("--original", default=None, help="Verbatim original text in target file.")
+@click.option("--original-file", type=click.Path(exists=True), default=None, help="Read original text from file.")
+@click.option("--plan-a", default=None, help="Proposed text for Plan A.")
+@click.option("--plan-a-file", type=click.Path(exists=True), default=None, help="Read Plan A text from file.")
+@click.option("--plan-a-title", default="Plan A (Minimal Diff)", show_default=True)
+@click.option("--plan-a-summary", default="", help="Summary for Plan A.")
+@click.option("--plan-b", default=None, help="Optional proposed text for Plan B.")
+@click.option("--plan-b-file", type=click.Path(exists=True), default=None, help="Read Plan B text from file.")
+@click.option("--plan-b-title", default="Plan B (Alternative)", show_default=True)
+@click.option("--plan-b-summary", default="", help="Summary for Plan B.")
+@click.option("--selected", type=click.Choice(["A", "B"]), default="A", show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def pr_create(
+    repo_ref: str | None,
+    issue_id: str | None,
+    rel_file: str,
+    line_start: int,
+    line_end: int | None,
+    persona: str,
+    original: str | None,
+    original_file: str | None,
+    plan_a: str | None,
+    plan_a_file: str | None,
+    plan_a_title: str,
+    plan_a_summary: str,
+    plan_b: str | None,
+    plan_b_file: str | None,
+    plan_b_title: str,
+    plan_b_summary: str,
+    selected: str,
+    as_json: bool,
+) -> None:
+    """Create a minimal-diff PR proposal (supporting Plan A and optional Plan B)."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    orig_text = _read_text_arg(original, original_file, "original")
+    prop_a = _read_text_arg(plan_a, plan_a_file, "plan-a")
+
+    options = [
+        PROption(
+            label="A",
+            title=plan_a_title,
+            summary=plan_a_summary,
+            original_text=orig_text,
+            proposed_text=prop_a,
+            unified_diff=compute_unified_diff(rel_file, orig_text, prop_a),
+        )
+    ]
+
+    if plan_b is not None or plan_b_file is not None:
+        prop_b = _read_text_arg(plan_b, plan_b_file, "plan-b")
+        options.append(
+            PROption(
+                label="B",
+                title=plan_b_title,
+                summary=plan_b_summary,
+                original_text=orig_text,
+                proposed_text=prop_b,
+                unified_diff=compute_unified_diff(rel_file, orig_text, prop_b),
+            )
+        )
+
+    chosen = next((o for o in options if o.label == selected), options[0])
+    resolved_end = line_end or (line_start + max(0, orig_text.count("\n")))
+    hit, ratio, blocked = evaluate_pr_protection(
+        repo=repo,
+        file=rel_file,
+        line_start=line_start,
+        line_end=resolved_end,
+        original_text=chosen.original_text,
+        proposed_text=chosen.proposed_text,
+    )
+
+    created = store.create_pr(
+        PRProposal(
+            repo_id=repo.id,
+            issue_id=issue_id,
+            file=rel_file,
+            line_start=line_start,
+            line_end=resolved_end,
+            author_persona=persona,
+            options=options,
+            selected_option=chosen.label,
+            protected_lines_hit=hit,
+            protected_ratio=ratio,
+            guard_blocked=blocked,
+        )
+    )
+    if as_json:
+        _emit_json(created)
+        return
+    console.print(
+        f"[green]Created PR[/green] {created.id} ({len(created.options)} option(s), guard_blocked={created.guard_blocked})"
+    )
+
+
+@pr.command("apply")
+@click.argument("pr_id")
+@click.option("--option", "option_label", type=click.Choice(["A", "B"]), default=None)
+@click.option("--force", is_flag=True, help="Override Advisor Protected-Lines guard.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def pr_apply(
+    pr_id: str, option_label: str | None, force: bool, as_json: bool
+) -> None:
+    """Apply a PR proposal safely with backup snapshot."""
+    store = PaperOpsStore()
+    proposal = store.get_pr(pr_id)
+    if proposal is None:
+        raise click.ClickException(f"PR not found: {pr_id}")
+    repo = store.get_repo(proposal.repo_id)
+    if repo is None:
+        raise click.ClickException(f"Repo not found: {proposal.repo_id}")
+
+    try:
+        updated = apply_pr(
+            store=store,
+            repo=repo,
+            pr_id=pr_id,
+            option_label=option_label,  # type: ignore[arg-type]
+            force=force,
+        )
+    except (GuardBlockedError, PatchConflictError, PatchNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        _emit_json(updated)
+        return
+    console.print(
+        f"[green]Applied PR[/green] {updated.id} (option {updated.selected_option}) to {updated.file}"
+    )
+
+
+@pr.command("reject")
+@click.argument("pr_id")
+@click.option("--reason", default="", help="Reason for rejecting this PR.")
+@click.option("--distill/--no-distill", default=False, help="Distill rejection reason into a proposed StyleRule.")
+@click.option("--save-rule", is_flag=True, help="Persist distilled rule directly into private profile.")
+@click.option("--scope", type=click.Choice(["personal", "advisor"]), default="personal", show_default=True)
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def pr_reject(
+    pr_id: str,
+    reason: str,
+    distill: bool,
+    save_rule: bool,
+    scope: str,
+    as_json: bool,
+) -> None:
+    """Reject a PR proposal and optionally distill the feedback into a StyleRule."""
+    store = PaperOpsStore()
+    proposal = store.get_pr(pr_id)
+    if proposal is None:
+        raise click.ClickException(f"PR not found: {pr_id}")
+
+    updated = store.update_pr(pr_id, status="rejected", reject_reason=reason)
+    if proposal.issue_id:
+        store.update_issue(proposal.issue_id, status="open")
+
+    proposed_rule = None
+    if distill and reason.strip():
+        from .distiller import distill_from_rejection
+
+        snippet = proposal.options[0].proposed_text if proposal.options else ""
+        proposed_rule = distill_from_rejection(reason=reason, snippet=snippet, scope=scope)
+        if save_rule:
+            upsert_rule(proposed_rule)
+
+    if as_json:
+        _emit_json({"pr": updated, "proposed_rule": proposed_rule})
+        return
+    console.print(f"[yellow]Rejected PR[/yellow] {pr_id}")
+    if proposed_rule:
+        console.print(
+            f"  Distilled rule [{proposed_rule.scope}/{proposed_rule.category}]: {proposed_rule.pattern}"
+        )
+
+
+@pr.command("revert")
+@click.argument("pr_id")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def pr_revert(pr_id: str, as_json: bool) -> None:
+    """Revert an applied PR using its stored backup snapshot."""
+    store = PaperOpsStore()
+    proposal = store.get_pr(pr_id)
+    if proposal is None:
+        raise click.ClickException(f"PR not found: {pr_id}")
+    repo = store.get_repo(proposal.repo_id)
+    if repo is None:
+        raise click.ClickException(f"Repo not found: {proposal.repo_id}")
+
+    try:
+        updated = revert_pr(store=store, repo=repo, pr_id=pr_id)
+    except (PatchConflictError, PatchNotFoundError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        _emit_json(updated)
+        return
+    console.print(f"[cyan]Reverted PR[/cyan] {updated.id} ({updated.file} restored)")
+
+
+# --- Comment & Inbox subcommands ---
+
+
+@main.group()
+def comment() -> None:
+    """Manage GitHub-style comments on Issues and PR proposals."""
+
+
+@comment.command("list")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option(
+    "--target-type",
+    type=click.Choice(["issue", "pr"]),
+    default=None,
+    help="Filter by target type (issue|pr).",
+)
+@click.option("--target-id", default=None, help="Filter by target Issue/PR ID.")
+@click.option("--pending", "pending_only", is_flag=True, help="Only show pending comments awaiting reply.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def comment_list(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    target_type: str | None,
+    target_id: str | None,
+    pending_only: bool,
+    as_json: bool,
+) -> None:
+    """List comments for a repository."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+    items = store.list_comments(
+        repo_id=repo.id,
+        target_type=target_type,
+        target_id=target_id,
+        status="pending" if pending_only else None,
+    )
+    if as_json:
+        _emit_json(items)
+        return
+    table = Table(title=f"Comments — {repo.name} ({len(items)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Target")
+    table.add_column("Author")
+    table.add_column("Kind")
+    table.add_column("Status")
+    table.add_column("Body")
+    for c in items:
+        table.add_row(
+            c.id,
+            f"{c.target_type}:{c.target_id}",
+            c.author,
+            c.kind,
+            c.status,
+            c.body[:80],
+        )
+    console.print(table)
+
+
+@comment.command("add")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option(
+    "--target-type",
+    required=True,
+    type=click.Choice(["issue", "pr"]),
+    help="Target type (issue|pr).",
+)
+@click.option("--target-id", required=True, help="Target Issue or PR ID.")
+@click.option("--body", required=True, help="Comment body (Chinese recommended for reviews/replies).")
+@click.option(
+    "--author",
+    type=click.Choice(["user", "agent", "advisor"]),
+    default="user",
+    show_default=True,
+)
+@click.option(
+    "--kind",
+    type=click.Choice(["comment", "reply", "request_pr", "request_changes", "decision"]),
+    default="comment",
+    show_default=True,
+)
+@click.option("--linked-pr-id", default=None, help="Optional PR ID created in response to this comment.")
+@click.option("--resolve-comment-id", default=None, help="Mark an existing pending comment ID as answered.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def comment_add(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    target_type: str,
+    target_id: str,
+    body: str,
+    author: str,
+    kind: str,
+    linked_pr_id: str | None,
+    resolve_comment_id: str | None,
+    as_json: bool,
+) -> None:
+    """Add a comment or Agent reply to an Issue or PR."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+
+    if target_type == "issue":
+        target = store.get_issue(target_id)
+    else:
+        target = store.get_pr(target_id)
+    if target is None or target.repo_id != repo.id:
+        raise click.ClickException(f"Target {target_type} not found in {repo.name}: {target_id}")
+
+    status = (
+        "pending"
+        if author == "user" and kind in ("request_pr", "request_changes")
+        else ("answered" if kind == "reply" else "open")
+    )
+    created = store.create_comment(
+        ReviewComment(
+            repo_id=repo.id,
+            target_type=target_type,  # type: ignore[arg-type]
+            target_id=target_id,
+            author=author,  # type: ignore[arg-type]
+            kind=kind,  # type: ignore[arg-type]
+            body=body.strip(),
+            status=status,  # type: ignore[arg-type]
+            linked_pr_id=linked_pr_id,
+        ),
+        resolve_comment_id=resolve_comment_id,
+    )
+    if as_json:
+        _emit_json(created)
+        return
+    resolved_note = f" (resolved {resolve_comment_id})" if resolve_comment_id else ""
+    console.print(
+        f"[green]Added comment[/green] {created.id} on {target_type}:{target_id}{resolved_note}"
+    )
+
+
+@main.command("inbox")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None:
+    """Show all pending user comments enriched with target Issue/PR metadata."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_opt or repo_arg)
+    pending = store.list_comments(repo_id=repo.id, status="pending")
+    settings = load_settings()
+
+    enriched: list[dict[str, Any]] = []
+    for c in pending:
+        item: dict[str, Any] = {
+            "comment": c.model_dump(mode="json"),
+            "target": None,
+            "review_language": settings.review_language,
+        }
+        if c.target_type == "issue":
+            iss = store.get_issue(c.target_id)
+            if iss:
+                item["target"] = iss.model_dump(mode="json")
+        else:
+            proposal = store.get_pr(c.target_id)
+            if proposal:
+                item["target"] = proposal.model_dump(mode="json")
+        enriched.append(item)
+
+    if as_json:
+        _emit_json(enriched)
+        return
+
+    if not enriched:
+        console.print(f"[green]Inbox clean for {repo.name}[/green] — no pending comments.")
+        return
+
+    table = Table(title=f"Pending Inbox — {repo.name} ({len(enriched)})")
+    table.add_column("Comment ID", style="cyan")
+    table.add_column("Target")
+    table.add_column("Kind")
+    table.add_column("File:Line")
+    table.add_column("Comment")
+    for entry in enriched:
+        c = entry["comment"]
+        t = entry["target"] or {}
+        loc = f"{t.get('file', '?')}:{t.get('line_start', '?')}" if t else "-"
+        table.add_row(
+            c["id"],
+            f"{c['target_type']}:{c['target_id']}",
+            c["kind"],
+            loc,
+            c["body"][:80],
+        )
+    console.print(table)
+
+
+@main.command("watch")
+@click.argument("repo_arg", required=False, default=None)
+@click.option("--repo", "repo_opt", default=None, help="Repository ID or name (omit to watch all repos).")
+@click.option("--url", default="http://127.0.0.1:8789", show_default=True, help="PaperOps server base URL.")
+@click.option("--max-wait", type=int, default=3600, show_default=True, help="Maximum total seconds to listen before exiting cleanly.")
+@click.option("--timeout", type=int, default=25, show_default=True, help="Per-request long-poll timeout in seconds (1-60).")
+@click.option("--json", "as_json", is_flag=True, help="Emit pure JSON output.")
+def watch_cmd(
+    repo_arg: str | None,
+    repo_opt: str | None,
+    url: str,
+    max_wait: int,
+    timeout: int,
+    as_json: bool,
+) -> None:
+    """Long-poll PaperOps for pending user comments and exit immediately when one arrives."""
+    base_url = url.rstrip("/")
+    repo_ref = repo_opt or repo_arg
+    watch_key = "*"
+    if repo_ref:
+        store = PaperOpsStore()
+        found = store.get_repo_by_name_or_id(repo_ref)
+        watch_key = found.id if found is not None else repo_ref
+
+    client_id = f"cli_{uuid.uuid4().hex[:8]}"
+    poll_timeout = max(1, min(60, timeout))
+    deadline = time.monotonic() + max(1, max_wait)
+
+    endpoint = (
+        f"{base_url}/api/watch/wait"
+        if watch_key == "*"
+        else f"{base_url}/api/repos/{watch_key}/watch/wait"
+    )
+
+    try:
+        with httpx.Client(timeout=poll_timeout + 10.0) as client:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    payload = {"event": "timeout", "repo_id": watch_key, "comments": []}
+                    _emit_json(payload)
+                    return
+
+                req_timeout = min(float(poll_timeout), max(1.0, remaining))
+                params: dict[str, Any] = {
+                    "timeout": int(round(req_timeout)),
+                    "client_id": client_id,
+                }
+                if watch_key == "*":
+                    params["repo_id"] = "*"
+
+                try:
+                    resp = client.get(endpoint, params=params)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if data.get("event") == "pending_comments" and data.get("comments"):
+                            if as_json:
+                                _emit_json(data)
+                            else:
+                                count = len(data["comments"])
+                                click.echo(
+                                    f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}):"
+                                )
+                                _emit_json(data)
+                            return
+                    else:
+                        time.sleep(2.0)
+                except httpx.HTTPError:
+                    if time.monotonic() + 2.0 >= deadline:
+                        _emit_json({"event": "timeout", "repo_id": watch_key, "comments": []})
+                        return
+                    time.sleep(2.0)
+    except KeyboardInterrupt:
+        try:
+            httpx.post(
+                f"{base_url}/api/watch/heartbeat",
+                json={"repo_id": watch_key, "state": "offline"},
+                timeout=2.0,
+            )
+        except Exception:
+            pass
+        sys.exit(0)
+
+
+# --- Section subcommand ---
+
+
+@main.group()
+def section() -> None:
+    """Track per-section manual review status."""
+
+
+@section.command("set")
+@click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
+@click.option("--file", "rel_file", required=True, help="Relative .tex file path.")
+@click.option(
+    "--status",
+    required=True,
+    type=click.Choice(["unreviewed", "in_progress", "verified"]),
+)
+@click.option("--title", default=None, help="Optional section display title.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def section_set(
+    repo_ref: str | None,
+    rel_file: str,
+    status: str,
+    title: str | None,
+    as_json: bool,
+) -> None:
+    """Set review status for a paper section."""
+    store = PaperOpsStore()
+    repo = _resolve_repo(store, repo_ref)
+    state = store.update_section_status(
+        repo_id=repo.id,
+        file=rel_file,
+        status=status,  # type: ignore[arg-type]
+        title=title,
+    )
+    if as_json:
+        _emit_json(state)
+        return
+    console.print(f"[green]Section updated:[/green] {state.file} -> {state.status}")
+
+
+# --- Distill command ---
+
+
+@main.command("distill")
+@click.option(
+    "--conv-id",
+    "conv_ids",
+    multiple=True,
+    help="Conversation UUID(s) under brain dir (repeatable or comma-separated).",
+)
+@click.option(
+    "--brain-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Path to local AI agent brain directory (defaults to ~/.gemini/antigravity/brain).",
+)
+@click.option(
+    "--skills-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional local skills directory to scan alongside transcripts.",
+)
+@click.option("--reason", default=None, help="Distill a single PR rejection reason into a rule.")
+@click.option("--snippet", default="", help="Optional LaTeX snippet associated with --reason.")
+@click.option(
+    "--scope",
+    type=click.Choice(["personal", "advisor"]),
+    default="personal",
+    show_default=True,
+)
+@click.option("--save/--no-save", default=True, show_default=True, help="Save distilled rules into ~/.paperops/profiles/.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def distill_cmd(
+    conv_ids: tuple[str, ...],
+    brain_dir: Path | None,
+    skills_dir: Path | None,
+    reason: str | None,
+    snippet: str,
+    scope: str,
+    save: bool,
+    as_json: bool,
+) -> None:
+    """Distill personal/advisor taste rules from local transcripts or a rejection comment."""
+    try:
+        from .distiller import distill_from_rejection, distill_from_transcripts
+    except ImportError as exc:
+        raise click.ClickException(f"Distiller module not installed: {exc}") from exc
+
+    if reason:
+        rule = distill_from_rejection(reason=reason, snippet=snippet, scope=scope)
+        if save:
+            upsert_rule(rule)
+        if as_json:
+            _emit_json(rule)
+            return
+        console.print(
+            f"[green]Distilled rule[/green] ({rule.scope}/{rule.category}): `{rule.pattern}` — {rule.description}"
+        )
+        return
+
+    resolved_brain = brain_dir or (Path.home() / ".gemini" / "antigravity" / "brain")
+    resolved_skills = skills_dir
+    if resolved_skills is None:
+        default_skills = Path.home() / ".gemini" / "config" / "skills"
+        if default_skills.is_dir():
+            resolved_skills = default_skills
+
+    flat_conv_ids: list[str] = []
+    for raw in conv_ids:
+        for part in raw.split(","):
+            cleaned = part.strip()
+            if cleaned:
+                flat_conv_ids.append(cleaned)
+
+    personal_rules, advisor_rules = distill_from_transcripts(
+        brain_dir=resolved_brain,
+        conv_ids=flat_conv_ids,
+        skills_dir=resolved_skills,
+    )
+    if save:
+        personal_rules = merge_profile_rules("personal", personal_rules)
+        advisor_rules = merge_profile_rules("advisor", advisor_rules)
+
+    payload = {
+        "personal_count": len(personal_rules),
+        "advisor_count": len(advisor_rules),
+        "personal_rules": [r.model_dump(mode="json") for r in personal_rules],
+        "advisor_rules": [r.model_dump(mode="json") for r in advisor_rules],
+    }
+    if as_json:
+        _emit_json(payload)
+        return
+    console.print(
+        f"[green]Distilled taste profiles:[/green] "
+        f"{len(personal_rules)} personal rule(s), {len(advisor_rules)} advisor rule(s)."
+    )
+
+
+# --- MCP, Connect & Serve commands ---
+
+
+@main.command("mcp")
+@click.option(
+    "--data-dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override PaperOps data directory.",
+)
+def mcp_cmd(data_dir: Path | None) -> None:
+    """Start the standard JSON-RPC 2.0 stdio MCP server for Claude Code, Cursor, Codex, and OpenCode."""
+    from .mcp_server import run_stdio_server
+
+    run_stdio_server(data_dir=data_dir)
+
+
+_CONNECT_SNIPPETS: dict[str, str] = {
+    "claude-code": """# Claude Code — PaperOps MCP Integration
+claude mcp add paperops -- paperops mcp
+
+# Optional: copy integrations/claude-code/CLAUDE.md into your paper repo or ~/.claude/CLAUDE.md
+# Then ask Claude Code:
+#   "Check my PaperOps inbox (paperops_get_inbox) and propose Plan A/B PRs without editing .tex directly."
+""",
+    "cursor": """# Cursor — Add to .cursor/mcp.json (or ~/.cursor/mcp.json):
+{
+  "mcpServers": {
+    "paperops": {
+      "command": "paperops",
+      "args": ["mcp"]
+    }
+  }
+}
+
+# Optional: copy integrations/cursor/paperops.mdc to .cursor/rules/paperops.mdc
+""",
+    "codex": """# OpenAI Codex CLI — PaperOps Integration
+# 1) Add MCP server in ~/.codex/config.toml:
+[mcp_servers.paperops]
+command = "paperops"
+args = ["mcp"]
+
+# 2) Or use direct CLI workflow in AGENTS.md (see integrations/codex/AGENTS.md):
+#    paperops inbox --json
+#    paperops comment add <repo> --target-type issue --target-id <id> --author agent --kind reply --resolve-comment-id <cid> --body "..."
+#    paperops pr create --repo <repo> ...
+""",
+    "opencode": """# OpenCode — Add to opencode.json:
+{
+  "mcp": {
+    "paperops": {
+      "type": "local",
+      "command": ["paperops", "mcp"],
+      "enabled": true
+    }
+  }
+}
+
+# See integrations/opencode/AGENTS.md for full review instructions.
+""",
+    "antigravity": """# Antigravity — Native Single-Conversation Live Watcher + Skill
+# Skill path: ~/.gemini/config/skills/paperops/SKILL.md
+# Install/update skill with:
+#   paperops connect antigravity --install
+#
+# In any paper conversation, simply say:
+#   "开启 PaperOps 监听"  (or "Start PaperOps live watch")
+# Antigravity will auto-check the daemon, register the repo, and run `paperops watch` in the background.
+""",
+}
+
+
+@main.command("connect")
+@click.argument(
+    "client",
+    type=click.Choice(
+        ["list", "claude-code", "cursor", "codex", "opencode", "antigravity"]
+    ),
+    default="list",
+)
+@click.option(
+    "--install",
+    is_flag=True,
+    help="Install the Antigravity skill copy into ~/.gemini/config/skills/paperops/SKILL.md (antigravity only).",
+)
+def connect_cmd(client: str, install: bool) -> None:
+    """Print ready-to-paste BYOA integration snippets for AI coding agents."""
+    if client == "list":
+        table = Table(title="PaperOps BYOA Client Integrations")
+        table.add_column("Client", style="cyan")
+        table.add_column("Transport")
+        table.add_column("Quick Command")
+        table.add_row("claude-code", "MCP stdio", "claude mcp add paperops -- paperops mcp")
+        table.add_row("cursor", "MCP stdio", "Add paperops to .cursor/mcp.json")
+        table.add_row("codex", "MCP / CLI", r"Configure \[mcp_servers.paperops] or AGENTS.md")
+        table.add_row("opencode", "MCP / CLI", "Add paperops local MCP in opencode.json")
+        table.add_row("antigravity", "Live Watch + Skill", "paperops connect antigravity --install")
+        console.print(table)
+        console.print("Run [bold]paperops connect <client>[/bold] for ready-to-paste setup snippets.")
+        return
+
+    click.echo(_CONNECT_SNIPPETS[client])
+    if client == "antigravity" and install:
+        repo_skill = Path(__file__).resolve().parents[2] / "skills" / "paperops" / "SKILL.md"
+        if not repo_skill.is_file():
+            raise click.ClickException(
+                f"Skill template not found at {repo_skill}. Clone the PaperOps repo to install locally."
+            )
+        dest = Path.home() / ".gemini" / "config" / "skills" / "paperops" / "SKILL.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(repo_skill.read_text(encoding="utf-8"), encoding="utf-8")
+        console.print(f"[green]Installed Antigravity skill to[/green] {dest}")
+
+
+@main.command("demo")
+@click.option("--port", type=int, default=8789, show_default=True, help="Workbench port.")
+@click.option(
+    "--dir",
+    "demo_dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Target directory for the synthetic VectorPulse demo paper (defaults to ~/.paperops/demo-paper).",
+)
+@click.option("--no-browser", is_flag=True, help="Do not open the browser automatically.")
+@click.option("--reset", is_flag=True, help="Reset the demo paper directory and seeded DB records.")
+@click.option("--setup-only", is_flag=True, help="Initialize and seed the demo repository without starting uvicorn.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON summary (implies --setup-only).")
+def demo_cmd(
+    port: int,
+    demo_dir: Path | None,
+    no_browser: bool,
+    reset: bool,
+    setup_only: bool,
+    as_json: bool,
+) -> None:
+    """Launch a 30-second zero-config interactive demo with the synthetic VectorPulse paper."""
+    from .demo import launch_demo, setup_demo_workspace
+
+    if setup_only or as_json:
+        info = setup_demo_workspace(demo_dir=demo_dir, reset=reset)
+        repo = info["repo"]
+        payload = {
+            "repo": repo.model_dump(mode="json"),  # type: ignore[union-attr]
+            "demo_dir": str(info["demo_dir"]),
+            "issues_count": info["issues_count"],
+            "prs_count": info["prs_count"],
+        }
+        if as_json:
+            _emit_json(payload)
+            return
+        console.print(
+            f"[green]VectorPulse demo ready[/green] at {info['demo_dir']} "
+            f"({info['issues_count']} issues, {info['prs_count']} PRs)."
+        )
+        return
+
+    console.print(
+        f"[bold green]PaperOps Demo[/bold green] preparing VectorPulse (Demo) on http://127.0.0.1:{port} ..."
+    )
+    launch_demo(port=port, demo_dir=demo_dir, no_browser=no_browser, reset=reset)
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", show_default=True, help="Bind host.")
+@click.option("--port", type=int, default=8789, show_default=True, help="Bind port.")
+@click.option("--reload", is_flag=True, help="Enable auto-reload for development.")
+def serve(host: str, port: int, reload: bool) -> None:
+    """Start the PaperOps local web workbench and REST API server."""
+    console.print(f"[bold green]PaperOps[/bold green] serving at http://{host}:{port}")
+    uvicorn.run(
+        "paperops.api:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level="info",
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,999 @@
+"""SQLite WAL persistence store for PaperOps."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import re
+import sqlite3
+from typing import Any, Iterator
+
+from .models import (
+    CompileReport,
+    Issue,
+    PROption,
+    PRProposal,
+    PaperRepo,
+    ReviewComment,
+    SectionState,
+    SectionStatus,
+    utc_now_iso,
+)
+from .rules import get_data_dir
+
+
+_SECTION_TITLE_RE = re.compile(
+    r"\\(?:section|chapter|subsection|title)\*?\{([^}]{1,120})\}"
+)
+_IGNORED_DIRS = {
+    ".git",
+    ".venv",
+    "node_modules",
+    "build",
+    "output",
+    "out",
+    "dist",
+    "__pycache__",
+}
+
+
+def detect_repo_defaults(repo_path: Path) -> tuple[str, str]:
+    """Auto-detect main .tex and .bib files inside a paper repository."""
+    main_tex = "main.tex"
+    bib_file = "references.bib"
+    if not repo_path.exists():
+        return main_tex, bib_file
+
+    tex_candidates = sorted(
+        p.relative_to(repo_path).as_posix()
+        for p in repo_path.glob("*.tex")
+        if p.is_file()
+    )
+    if tex_candidates:
+        found_doc = None
+        for rel in tex_candidates:
+            try:
+                content = (repo_path / rel).read_text(encoding="utf-8", errors="ignore")
+                if r"\documentclass" in content:
+                    found_doc = rel
+                    break
+            except OSError:
+                continue
+        main_tex = found_doc or ("main.tex" if "main.tex" in tex_candidates else tex_candidates[0])
+
+    bib_candidates = sorted(
+        p.relative_to(repo_path).as_posix()
+        for p in repo_path.rglob("*.bib")
+        if p.is_file() and not any(part in _IGNORED_DIRS for part in p.relative_to(repo_path).parts)
+    )
+    if bib_candidates:
+        bib_file = bib_candidates[0]
+    return main_tex, bib_file
+
+
+def discover_tex_sections(repo_path: Path) -> list[tuple[str, str]]:
+    """Return sorted (relative_path, human_title) pairs for all .tex files in repo."""
+    if not repo_path.exists():
+        return []
+    results: list[tuple[str, str]] = []
+    for path in sorted(repo_path.rglob("*.tex")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(repo_path).parts
+        if any(part.startswith(".") or part in _IGNORED_DIRS for part in rel_parts):
+            continue
+        rel = path.relative_to(repo_path).as_posix()
+        title = path.stem.replace("_", " ").replace("-", " ").title()
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            # Strip % comments before searching for section heading
+            uncommented = "\n".join(
+                line.split("%", 1)[0] for line in text.splitlines()[:120]
+            )
+            match = _SECTION_TITLE_RE.search(uncommented)
+            if match:
+                extracted = re.sub(r"\s+", " ", match.group(1)).strip()
+                if extracted:
+                    title = extracted
+        except OSError:
+            pass
+        results.append((rel, title))
+    return results
+
+
+class PaperOpsStore:
+    """Thread-safe SQLite WAL store for repositories, issues, PRs, sections, and compile reports."""
+
+    def __init__(self, db_path: Path | str | None = None, data_dir: Path | str | None = None):
+        if db_path is not None:
+            self.db_path = Path(db_path).expanduser()
+            self.data_dir = self.db_path.parent
+        else:
+            self.data_dir = get_data_dir(data_dir)
+            self.db_path = self.data_dir / "paperops.db"
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _conn(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS repos (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    main_tex TEXT NOT NULL DEFAULT 'main.tex',
+                    bib_file TEXT NOT NULL DEFAULT 'references.bib',
+                    venue TEXT NOT NULL DEFAULT 'generic',
+                    advisor_authors_json TEXT NOT NULL DEFAULT '[]',
+                    base_ref TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS issues (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    line_start INTEGER NOT NULL DEFAULT 1,
+                    line_end INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL DEFAULT 'audit',
+                    severity TEXT NOT NULL DEFAULT 'minor',
+                    rule_id TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    rationale TEXT NOT NULL DEFAULT '',
+                    snippet TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_issues_repo ON issues(repo_id);
+                CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(repo_id, status);
+
+                CREATE TABLE IF NOT EXISTS prs (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    issue_id TEXT,
+                    file TEXT NOT NULL,
+                    line_start INTEGER NOT NULL DEFAULT 1,
+                    line_end INTEGER NOT NULL DEFAULT 1,
+                    author_persona TEXT NOT NULL DEFAULT 'agent',
+                    options_json TEXT NOT NULL DEFAULT '[]',
+                    selected_option TEXT NOT NULL DEFAULT 'A',
+                    protected_lines_hit INTEGER NOT NULL DEFAULT 0,
+                    protected_ratio REAL NOT NULL DEFAULT 0.0,
+                    guard_blocked INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    reject_reason TEXT,
+                    backup_snapshot TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_prs_repo ON prs(repo_id);
+
+                CREATE TABLE IF NOT EXISTS sections (
+                    repo_id TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'unreviewed',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (repo_id, file),
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS compile_reports (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repo_id TEXT NOT NULL,
+                    ok INTEGER NOT NULL,
+                    engine TEXT NOT NULL,
+                    pdf_path TEXT,
+                    pages INTEGER,
+                    overfull_count INTEGER NOT NULL DEFAULT 0,
+                    overfull_lines_json TEXT NOT NULL DEFAULT '[]',
+                    warnings_count INTEGER NOT NULL DEFAULT 0,
+                    log_tail TEXT NOT NULL DEFAULT '',
+                    compiled_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_compile_repo ON compile_reports(repo_id, id DESC);
+
+                CREATE TABLE IF NOT EXISTS comments (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    target_id TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT 'user',
+                    kind TEXT NOT NULL DEFAULT 'comment',
+                    body TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    linked_pr_id TEXT,
+                    conversation_id TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_comments_target
+                    ON comments(repo_id, target_type, target_id);
+                CREATE INDEX IF NOT EXISTS idx_comments_status
+                    ON comments(repo_id, status);
+                """
+            )
+
+    # --- Repos ---
+
+    @staticmethod
+    def _row_to_repo(row: sqlite3.Row) -> PaperRepo:
+        return PaperRepo(
+            id=row["id"],
+            name=row["name"],
+            path=row["path"],
+            main_tex=row["main_tex"],
+            bib_file=row["bib_file"],
+            venue=row["venue"],
+            advisor_authors=json.loads(row["advisor_authors_json"] or "[]"),
+            base_ref=row["base_ref"],
+            created_at=row["created_at"],
+        )
+
+    def list_repos(self) -> list[PaperRepo]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM repos ORDER BY created_at DESC, name ASC"
+            ).fetchall()
+            return [self._row_to_repo(r) for r in rows]
+
+    def get_repo(self, repo_id: str) -> PaperRepo | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM repos WHERE id = ?", (repo_id,)
+            ).fetchone()
+            return self._row_to_repo(row) if row else None
+
+    def get_repo_by_name_or_id(self, identifier: str) -> PaperRepo | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM repos WHERE id = ? OR LOWER(name) = LOWER(?) OR path = ?",
+                (identifier, identifier, str(Path(identifier).expanduser().resolve()) if "/" in identifier else identifier),
+            ).fetchone()
+            return self._row_to_repo(row) if row else None
+
+    def create_repo(self, repo: PaperRepo) -> PaperRepo:
+        resolved_path = str(Path(repo.path).expanduser().resolve())
+        main_tex = repo.main_tex
+        bib_file = repo.bib_file
+        det_tex, det_bib = detect_repo_defaults(Path(resolved_path))
+        if not main_tex or (main_tex == "main.tex" and not (Path(resolved_path) / main_tex).exists()):
+            main_tex = det_tex
+        if not bib_file or (bib_file == "references.bib" and not (Path(resolved_path) / bib_file).exists()):
+            bib_file = det_bib
+
+        repo = repo.model_copy(
+            update={"path": resolved_path, "main_tex": main_tex, "bib_file": bib_file}
+        )
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT * FROM repos WHERE path = ?", (resolved_path,)
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE repos
+                    SET name = ?, main_tex = ?, bib_file = ?, venue = ?,
+                        advisor_authors_json = ?, base_ref = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        repo.name,
+                        repo.main_tex,
+                        repo.bib_file,
+                        repo.venue,
+                        json.dumps(repo.advisor_authors),
+                        repo.base_ref,
+                        existing["id"],
+                    ),
+                )
+                repo = self._row_to_repo(
+                    conn.execute(
+                        "SELECT * FROM repos WHERE id = ?", (existing["id"],)
+                    ).fetchone()
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO repos (id, name, path, main_tex, bib_file, venue, advisor_authors_json, base_ref, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        repo.id,
+                        repo.name,
+                        repo.path,
+                        repo.main_tex,
+                        repo.bib_file,
+                        repo.venue,
+                        json.dumps(repo.advisor_authors),
+                        repo.base_ref,
+                        repo.created_at,
+                    ),
+                )
+        self.sync_sections(repo)
+        return repo
+
+    def delete_repo(self, repo_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM repos WHERE id = ?", (repo_id,))
+            return cur.rowcount > 0
+
+    # --- Issues ---
+
+    @staticmethod
+    def _row_to_issue(row: sqlite3.Row) -> Issue:
+        return Issue(
+            id=row["id"],
+            repo_id=row["repo_id"],
+            file=row["file"],
+            line_start=row["line_start"],
+            line_end=row["line_end"],
+            source=row["source"],
+            severity=row["severity"],
+            rule_id=row["rule_id"],
+            title=row["title"],
+            rationale=row["rationale"],
+            snippet=row["snippet"],
+            status=row["status"],
+            created_at=row["created_at"],
+        )
+
+    def create_issue(self, issue: Issue) -> Issue:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO issues (
+                    id, repo_id, file, line_start, line_end, source, severity,
+                    rule_id, title, rationale, snippet, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    issue.id,
+                    issue.repo_id,
+                    issue.file,
+                    issue.line_start,
+                    issue.line_end,
+                    issue.source,
+                    issue.severity,
+                    issue.rule_id,
+                    issue.title,
+                    issue.rationale,
+                    issue.snippet,
+                    issue.status,
+                    issue.created_at,
+                ),
+            )
+        return issue
+
+    def get_issue(self, issue_id: str) -> Issue | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM issues WHERE id = ?", (issue_id,)
+            ).fetchone()
+            return self._row_to_issue(row) if row else None
+
+    def dismiss_issues_by_rule(self, repo_id: str, rule_id: str) -> int:
+        """Mark all open/pr_ready issues matching rule_id in repo_id as dismissed."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE issues
+                SET status = 'dismissed'
+                WHERE repo_id = ?
+                  AND rule_id = ?
+                  AND status IN ('open', 'pr_ready')
+                """,
+                (repo_id, rule_id),
+            )
+            return int(cur.rowcount)
+
+    def list_issues(
+        self,
+        repo_id: str,
+        source: str | None = None,
+        severity: str | None = None,
+        status: str | None = None,
+    ) -> list[Issue]:
+        clauses = ["repo_id = ?"]
+        params: list[Any] = [repo_id]
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+
+        query = f"""
+            SELECT * FROM issues
+            WHERE {' AND '.join(clauses)}
+            ORDER BY
+                CASE severity
+                    WHEN 'critical' THEN 0
+                    WHEN 'major' THEN 1
+                    WHEN 'minor' THEN 2
+                    ELSE 3
+                END,
+                file ASC,
+                line_start ASC,
+                created_at DESC
+        """
+        with self._conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+            counts = self._comment_counts_with_conn(conn, repo_id)
+            return [
+                self._row_to_issue(r).model_copy(
+                    update={
+                        "comment_count": counts.get(r["id"], {}).get("total", 0),
+                        "pending_comment_count": counts.get(r["id"], {}).get("pending", 0),
+                    }
+                )
+                for r in rows
+            ]
+
+    def update_issue(self, issue_id: str, **updates: Any) -> Issue | None:
+        allowed = {"status", "severity", "title", "rationale"}
+        fields = {k: v for k, v in updates.items() if k in allowed and v is not None}
+        if not fields:
+            return self.get_issue(issue_id)
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [issue_id]
+        with self._conn() as conn:
+            cur = conn.execute(
+                f"UPDATE issues SET {set_clause} WHERE id = ?", params
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM issues WHERE id = ?", (issue_id,)
+            ).fetchone()
+            return self._row_to_issue(row) if row else None
+
+    def dismiss_issues_by_rule(self, repo_id: str, rule_id: str) -> int:
+        """Mark all open/pr_ready issues matching rule_id in repo_id as dismissed."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE issues
+                SET status = 'dismissed'
+                WHERE repo_id = ?
+                  AND rule_id = ?
+                  AND status IN ('open', 'pr_ready')
+                """,
+                (repo_id, rule_id),
+            )
+            return int(cur.rowcount)
+
+    def upsert_audit_issues(
+        self, repo_id: str, raw_issues: list[dict[str, Any]]
+    ) -> tuple[int, int]:
+        """Insert newly discovered audit findings without duplicating existing issues."""
+        created = 0
+        with self._conn() as conn:
+            existing_rows = conn.execute(
+                "SELECT file, line_start, rule_id, title FROM issues WHERE repo_id = ?",
+                (repo_id,),
+            ).fetchall()
+            existing_keys = {
+                (r["file"], int(r["line_start"]), r["rule_id"], r["title"])
+                for r in existing_rows
+            }
+
+            for item in raw_issues:
+                file_rel = str(item.get("file", ""))
+                line_start = int(item.get("line_start") or 1)
+                line_end = int(item.get("line_end") or line_start)
+                rule_id = str(item.get("rule_id") or "")
+                title = str(item.get("title") or "Audit finding")
+                key = (file_rel, line_start, rule_id, title)
+                if key in existing_keys:
+                    continue
+                existing_keys.add(key)
+                source = item.get("source", "audit")
+                if source not in ("audit", "advisor", "pc", "de_ai", "bib", "anon", "user"):
+                    source = "audit"
+                severity = item.get("severity", "minor")
+                if severity not in ("critical", "major", "minor", "style"):
+                    severity = "minor"
+                issue = Issue(
+                    repo_id=repo_id,
+                    file=file_rel,
+                    line_start=line_start,
+                    line_end=line_end,
+                    source=source,
+                    severity=severity,
+                    rule_id=rule_id,
+                    title=title,
+                    rationale=str(item.get("rationale") or ""),
+                    snippet=str(item.get("snippet") or ""),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO issues (
+                        id, repo_id, file, line_start, line_end, source, severity,
+                        rule_id, title, rationale, snippet, status, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        issue.id,
+                        issue.repo_id,
+                        issue.file,
+                        issue.line_start,
+                        issue.line_end,
+                        issue.source,
+                        issue.severity,
+                        issue.rule_id,
+                        issue.title,
+                        issue.rationale,
+                        issue.snippet,
+                        issue.status,
+                        issue.created_at,
+                    ),
+                )
+                created += 1
+
+            total_open = conn.execute(
+                "SELECT COUNT(*) FROM issues WHERE repo_id = ? AND status IN ('open', 'pr_ready')",
+                (repo_id,),
+            ).fetchone()[0]
+        return created, int(total_open)
+
+    # --- PR Proposals ---
+
+    @staticmethod
+    def _row_to_pr(row: sqlite3.Row) -> PRProposal:
+        options_raw = json.loads(row["options_json"] or "[]")
+        options = [PROption(**o) for o in options_raw]
+        return PRProposal(
+            id=row["id"],
+            repo_id=row["repo_id"],
+            issue_id=row["issue_id"],
+            file=row["file"],
+            line_start=row["line_start"],
+            line_end=row["line_end"],
+            author_persona=row["author_persona"],
+            options=options,
+            selected_option=row["selected_option"],
+            protected_lines_hit=row["protected_lines_hit"],
+            protected_ratio=row["protected_ratio"],
+            guard_blocked=bool(row["guard_blocked"]),
+            status=row["status"],
+            reject_reason=row["reject_reason"],
+            backup_snapshot=row["backup_snapshot"],
+            created_at=row["created_at"],
+        )
+
+    def create_pr(self, pr: PRProposal) -> PRProposal:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO prs (
+                    id, repo_id, issue_id, file, line_start, line_end, author_persona,
+                    options_json, selected_option, protected_lines_hit, protected_ratio,
+                    guard_blocked, status, reject_reason, backup_snapshot, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pr.id,
+                    pr.repo_id,
+                    pr.issue_id,
+                    pr.file,
+                    pr.line_start,
+                    pr.line_end,
+                    pr.author_persona,
+                    json.dumps([o.model_dump(mode="json") for o in pr.options]),
+                    pr.selected_option,
+                    pr.protected_lines_hit,
+                    pr.protected_ratio,
+                    1 if pr.guard_blocked else 0,
+                    pr.status,
+                    pr.reject_reason,
+                    pr.backup_snapshot,
+                    pr.created_at,
+                ),
+            )
+            if pr.issue_id:
+                conn.execute(
+                    "UPDATE issues SET status = 'pr_ready' WHERE id = ? AND status = 'open'",
+                    (pr.issue_id,),
+                )
+        return pr
+
+    def get_pr(self, pr_id: str) -> PRProposal | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM prs WHERE id = ?", (pr_id,)).fetchone()
+            return self._row_to_pr(row) if row else None
+
+    def list_prs(self, repo_id: str, status: str | None = None) -> list[PRProposal]:
+        if status:
+            sql = "SELECT * FROM prs WHERE repo_id = ? AND status = ? ORDER BY created_at DESC"
+            params: tuple[Any, ...] = (repo_id, status)
+        else:
+            sql = "SELECT * FROM prs WHERE repo_id = ? ORDER BY created_at DESC"
+            params = (repo_id,)
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            counts = self._comment_counts_with_conn(conn, repo_id)
+            return [
+                self._row_to_pr(r).model_copy(
+                    update={
+                        "comment_count": counts.get(r["id"], {}).get("total", 0),
+                        "pending_comment_count": counts.get(r["id"], {}).get("pending", 0),
+                    }
+                )
+                for r in rows
+            ]
+
+    def update_pr(self, pr_id: str, **updates: Any) -> PRProposal | None:
+        column_map = {
+            "selected_option": "selected_option",
+            "protected_lines_hit": "protected_lines_hit",
+            "protected_ratio": "protected_ratio",
+            "guard_blocked": "guard_blocked",
+            "status": "status",
+            "reject_reason": "reject_reason",
+            "backup_snapshot": "backup_snapshot",
+        }
+        fields: dict[str, Any] = {}
+        for k, v in updates.items():
+            if k in column_map:
+                col = column_map[k]
+                if k == "guard_blocked":
+                    fields[col] = 1 if v else 0
+                else:
+                    fields[col] = v
+        if not fields:
+            return self.get_pr(pr_id)
+        set_clause = ", ".join(f"{col} = ?" for col in fields)
+        params = list(fields.values()) + [pr_id]
+        with self._conn() as conn:
+            cur = conn.execute(f"UPDATE prs SET {set_clause} WHERE id = ?", params)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM prs WHERE id = ?", (pr_id,)).fetchone()
+            return self._row_to_pr(row) if row else None
+
+    # --- Sections ---
+
+    def sync_sections(self, repo: PaperRepo) -> list[SectionState]:
+        discovered = discover_tex_sections(Path(repo.path))
+        now = utc_now_iso()
+        with self._conn() as conn:
+            for rel, title in discovered:
+                existing = conn.execute(
+                    "SELECT status FROM sections WHERE repo_id = ? AND file = ?",
+                    (repo.id, rel),
+                ).fetchone()
+                if existing is None:
+                    conn.execute(
+                        """
+                        INSERT INTO sections (repo_id, file, title, status, updated_at)
+                        VALUES (?, ?, ?, 'unreviewed', ?)
+                        """,
+                        (repo.id, rel, title, now),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE sections SET title = ? WHERE repo_id = ? AND file = ?",
+                        (title, repo.id, rel),
+                    )
+        return self.list_sections(repo.id)
+
+    def list_sections(self, repo_id: str) -> list[SectionState]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.repo_id, s.file, s.title, s.status, s.updated_at,
+                       (
+                           SELECT COUNT(*)
+                           FROM issues i
+                           WHERE i.repo_id = s.repo_id
+                             AND i.file = s.file
+                             AND i.status IN ('open', 'pr_ready')
+                       ) AS open_issues
+                FROM sections s
+                WHERE s.repo_id = ?
+                ORDER BY s.file ASC
+                """,
+                (repo_id,),
+            ).fetchall()
+            return [
+                SectionState(
+                    repo_id=r["repo_id"],
+                    file=r["file"],
+                    title=r["title"],
+                    status=r["status"],
+                    open_issues=int(r["open_issues"]),
+                    updated_at=r["updated_at"],
+                )
+                for r in rows
+            ]
+
+    def update_section_status(
+        self,
+        repo_id: str,
+        file: str,
+        status: SectionStatus,
+        title: str | None = None,
+    ) -> SectionState:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT title FROM sections WHERE repo_id = ? AND file = ?",
+                (repo_id, file),
+            ).fetchone()
+            resolved_title = (
+                title
+                or (existing["title"] if existing else Path(file).stem.replace("_", " ").title())
+            )
+            conn.execute(
+                """
+                INSERT INTO sections (repo_id, file, title, status, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id, file) DO UPDATE SET
+                    status = excluded.status,
+                    title = excluded.title,
+                    updated_at = excluded.updated_at
+                """,
+                (repo_id, file, resolved_title, status, now),
+            )
+            open_cnt = conn.execute(
+                """
+                SELECT COUNT(*) FROM issues
+                WHERE repo_id = ? AND file = ? AND status IN ('open', 'pr_ready')
+                """,
+                (repo_id, file),
+            ).fetchone()[0]
+        return SectionState(
+            repo_id=repo_id,
+            file=file,
+            title=resolved_title,
+            status=status,
+            open_issues=int(open_cnt),
+            updated_at=now,
+        )
+
+    # --- Compile Reports ---
+
+    def save_compile_report(self, report: CompileReport) -> CompileReport:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO compile_reports (
+                    repo_id, ok, engine, pdf_path, pages, overfull_count,
+                    overfull_lines_json, warnings_count, log_tail, compiled_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report.repo_id,
+                    1 if report.ok else 0,
+                    report.engine,
+                    report.pdf_path,
+                    report.pages,
+                    report.overfull_count,
+                    json.dumps(report.overfull_lines),
+                    report.warnings_count,
+                    report.log_tail,
+                    report.compiled_at,
+                ),
+            )
+        return report
+
+    def get_latest_compile_report(self, repo_id: str) -> CompileReport | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM compile_reports
+                WHERE repo_id = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (repo_id,),
+            ).fetchone()
+            if not row:
+                return None
+            return CompileReport(
+                repo_id=row["repo_id"],
+                ok=bool(row["ok"]),
+                engine=row["engine"],
+                pdf_path=row["pdf_path"],
+                pages=row["pages"],
+                overfull_count=row["overfull_count"],
+                overfull_lines=json.loads(row["overfull_lines_json"] or "[]"),
+                warnings_count=row["warnings_count"],
+                log_tail=row["log_tail"],
+                compiled_at=row["compiled_at"],
+            )
+
+    # --- Comments ---
+
+    @staticmethod
+    def _row_to_comment(row: sqlite3.Row) -> ReviewComment:
+        return ReviewComment(
+            id=row["id"],
+            repo_id=row["repo_id"],
+            target_type=row["target_type"],
+            target_id=row["target_id"],
+            author=row["author"],
+            kind=row["kind"],
+            body=row["body"],
+            status=row["status"],
+            linked_pr_id=row["linked_pr_id"],
+            conversation_id=row["conversation_id"],
+            created_at=row["created_at"],
+        )
+
+    @staticmethod
+    def _comment_counts_with_conn(
+        conn: sqlite3.Connection, repo_id: str
+    ) -> dict[str, dict[str, int]]:
+        rows = conn.execute(
+            """
+            SELECT target_id,
+                   COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending
+            FROM comments
+            WHERE repo_id = ?
+            GROUP BY target_id
+            """,
+            (repo_id,),
+        ).fetchall()
+        return {
+            r["target_id"]: {
+                "total": int(r["total"] or 0),
+                "pending": int(r["pending"] or 0),
+            }
+            for r in rows
+        }
+
+    def comment_counts_by_target(self, repo_id: str) -> dict[str, dict[str, int]]:
+        with self._conn() as conn:
+            return self._comment_counts_with_conn(conn, repo_id)
+
+    def create_comment(
+        self,
+        comment: ReviewComment,
+        resolve_comment_id: str | None = None,
+    ) -> ReviewComment:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO comments (
+                    id, repo_id, target_type, target_id, author, kind, body,
+                    status, linked_pr_id, conversation_id, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    comment.id,
+                    comment.repo_id,
+                    comment.target_type,
+                    comment.target_id,
+                    comment.author,
+                    comment.kind,
+                    comment.body,
+                    comment.status,
+                    comment.linked_pr_id,
+                    comment.conversation_id,
+                    comment.created_at,
+                ),
+            )
+            if resolve_comment_id:
+                if comment.linked_pr_id:
+                    conn.execute(
+                        """
+                        UPDATE comments
+                        SET status = 'answered', linked_pr_id = COALESCE(?, linked_pr_id)
+                        WHERE id = ?
+                        """,
+                        (comment.linked_pr_id, resolve_comment_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE comments SET status = 'answered' WHERE id = ?",
+                        (resolve_comment_id,),
+                    )
+        return comment
+
+    def get_comment(self, comment_id: str) -> ReviewComment | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM comments WHERE id = ?", (comment_id,)
+            ).fetchone()
+            return self._row_to_comment(row) if row else None
+
+    def list_comments(
+        self,
+        repo_id: str,
+        target_type: str | None = None,
+        target_id: str | None = None,
+        status: str | None = None,
+    ) -> list[ReviewComment]:
+        clauses = ["repo_id = ?"]
+        params: list[Any] = [repo_id]
+        if target_type:
+            clauses.append("target_type = ?")
+            params.append(target_type)
+        if target_id:
+            clauses.append("target_id = ?")
+            params.append(target_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+
+        sql = f"""
+            SELECT * FROM comments
+            WHERE {' AND '.join(clauses)}
+            ORDER BY created_at ASC, rowid ASC
+        """
+        with self._conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_comment(r) for r in rows]
+
+    def update_comment(
+        self,
+        comment_id: str,
+        status: str | None = None,
+        linked_pr_id: str | None = None,
+        conversation_id: str | None = None,
+        body: str | None = None,
+    ) -> ReviewComment | None:
+        fields: dict[str, Any] = {}
+        if status is not None:
+            fields["status"] = status
+        if linked_pr_id is not None:
+            fields["linked_pr_id"] = linked_pr_id
+        if conversation_id is not None:
+            fields["conversation_id"] = conversation_id
+        if body is not None:
+            fields["body"] = body
+        if not fields:
+            return self.get_comment(comment_id)
+
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [comment_id]
+        with self._conn() as conn:
+            cur = conn.execute(
+                f"UPDATE comments SET {set_clause} WHERE id = ?", params
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM comments WHERE id = ?", (comment_id,)
+            ).fetchone()
+            return self._row_to_comment(row) if row else None
+
+    def delete_comment(self, comment_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+            return cur.rowcount > 0

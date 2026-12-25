@@ -1,0 +1,1280 @@
+"""FastAPI backend server and SPA host for PaperOps."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import time
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .latex_compiler import (
+    compile_repo,
+    estimate_pdf_page,
+    extract_section_title_for_line,
+    find_existing_pdf,
+    open_local_pdf,
+    pdf_to_tex_location,
+    tex_to_pdf_boxes,
+)
+from .llm_runner import (
+    auto_archive_when_idle,
+    build_agent_prompt,
+    build_batch_inbox_prompt,
+    build_comment_reply_prompt,
+    dispatch_antigravity_conversation,
+    get_agent_mode,
+    is_antigravity_connected,
+    is_llm_configured,
+)
+from .models import (
+    AgentPromptRequest,
+    AgentStatusResponse,
+    CommentCreateRequest,
+    CommentCreateResponse,
+    CommentPatchRequest,
+    CommentSummaryEntry,
+    CompileReport,
+    ContextLine,
+    DismissByRuleRequest,
+    DismissByRuleResponse,
+    DispatchPendingRequest,
+    DistillRejectionRequest,
+    FileContextResponse,
+    HighlightBox,
+    InverseSyncTexResponse,
+    Issue,
+    IssueCreateRequest,
+    IssuePatchRequest,
+    OverviewStats,
+    PROption,
+    PRApplyRequest,
+    PRCreateRequest,
+    PRProposal,
+    PRRejectRequest,
+    PaperOpsSettings,
+    PaperRepo,
+    RepoCreateRequest,
+    RepoOverviewResponse,
+    ReviewComment,
+    RuleCreateRequest,
+    RulePatchRequest,
+    SectionState,
+    SectionUpdateRequest,
+    SettingsPatchRequest,
+    StyleRule,
+    WatcherHeartbeatRequest,
+    WatcherState,
+    new_id,
+)
+from .patcher import (
+    GuardBlockedError,
+    PatchConflictError,
+    PatchNotFoundError,
+    apply_pr,
+    compute_unified_diff,
+    evaluate_pr_protection,
+    revert_pr,
+)
+from .rules import (
+    delete_rule,
+    get_data_dir,
+    load_all_rules,
+    load_settings,
+    patch_rule,
+    save_settings,
+    upsert_rule,
+)
+from .store import PaperOpsStore
+
+
+def _run_audits_safe(
+    repo: PaperRepo, rules: list[StyleRule], check_dblp: bool = False
+) -> list[dict[str, Any]]:
+    try:
+        from .auditors import run_all_audits
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail=f"Auditors module not available: {exc}",
+        ) from exc
+    return run_all_audits(repo, rules, check_dblp=check_dblp)
+
+
+def _distill_rejection_safe(
+    reason: str, snippet: str = "", scope: str = "personal"
+) -> StyleRule:
+    try:
+        from .distiller import distill_from_rejection
+
+        return distill_from_rejection(reason=reason, snippet=snippet, scope=scope)
+    except ImportError:
+        clean_reason = reason.strip() or "Custom writing rule from PR rejection"
+        return StyleRule(
+            id=new_id("rule"),
+            scope="advisor" if scope == "advisor" else "personal",
+            category="custom",
+            pattern=clean_reason[:80],
+            description=clean_reason,
+            severity="minor",
+            enabled=True,
+            source_note="distilled:rejection_fallback",
+        )
+
+
+def create_app(data_dir: Path | str | None = None) -> FastAPI:
+    """Create and configure the PaperOps FastAPI application."""
+    app = FastAPI(
+        title="PaperOps API",
+        version=__version__,
+        description="PR-driven academic paper review, LaTeX/BibTeX/anonymity audit, and taste distillation API.",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8789",
+            "http://127.0.0.1:8789",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    def _current_data_dir() -> Path:
+        return get_data_dir(data_dir)
+
+    def _store() -> PaperOpsStore:
+        return PaperOpsStore(data_dir=_current_data_dir())
+
+    # --- Live Single-Conversation Watcher State (per-repo & global "*") ---
+    _WATCHER_TTL_SECONDS = 180.0
+    _watcher_last_seen: dict[str, float] = {}
+    _watcher_state: dict[str, WatcherState] = {}
+    _watch_waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+    _background_tasks: set[asyncio.Task[Any]] = set()
+
+    def _is_watcher_connected(repo_id: str | None = None) -> tuple[bool, WatcherState]:
+        now = time.time()
+        keys_to_check: list[str] = []
+        if repo_id and repo_id != "*":
+            keys_to_check.append(repo_id)
+        keys_to_check.append("*")
+
+        for key in keys_to_check:
+            ts = _watcher_last_seen.get(key)
+            state = _watcher_state.get(key, "offline")
+            if ts is not None and state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
+                return True, state
+
+        if not repo_id:
+            for key, ts in list(_watcher_last_seen.items()):
+                state = _watcher_state.get(key, "offline")
+                if state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
+                    return True, state
+
+        return False, "offline"
+
+    def _notify_watchers(repo_id: str) -> None:
+        for key in (repo_id, "*"):
+            waiters = list(_watch_waiters.get(key, ()))
+            for loop, ev in waiters:
+                try:
+                    loop.call_soon_threadsafe(ev.set)
+                except RuntimeError:
+                    pass
+
+    def _enrich_pending_comments(
+        store: PaperOpsStore, repo_id: str
+    ) -> list[dict[str, Any]]:
+        if repo_id == "*":
+            repos = store.list_repos()
+        else:
+            single = store.get_repo(repo_id)
+            repos = [single] if single is not None else []
+
+        enriched: list[dict[str, Any]] = []
+        for r in repos:
+            pending = store.list_comments(repo_id=r.id, status="pending")
+            for c in pending:
+                item = c.model_dump(mode="json")
+                item["repo_name"] = r.name
+                item["repo_path"] = r.path
+                item["target_title"] = None
+                item["target_file"] = None
+                item["target_line_start"] = None
+                item["target_line_end"] = None
+                item["target_status"] = None
+                if c.target_type == "issue":
+                    iss = store.get_issue(c.target_id)
+                    if iss:
+                        item["target_title"] = iss.title
+                        item["target_file"] = iss.file
+                        item["target_line_start"] = iss.line_start
+                        item["target_line_end"] = iss.line_end
+                        item["target_status"] = iss.status
+                else:
+                    proposal = store.get_pr(c.target_id)
+                    if proposal:
+                        first_title = (
+                            proposal.options[0].title
+                            if proposal.options
+                            else f"PR {proposal.id}"
+                        )
+                        item["target_title"] = first_title
+                        item["target_file"] = proposal.file
+                        item["target_line_start"] = proposal.line_start
+                        item["target_line_end"] = proposal.line_end
+                        item["target_status"] = proposal.status
+                enriched.append(item)
+        return enriched
+
+    async def _wait_for_pending(
+        watch_key: str, timeout: float
+    ) -> dict[str, Any]:
+        clamped = max(0.05, min(60.0, float(timeout)))
+        _watcher_last_seen[watch_key] = time.time()
+        _watcher_state[watch_key] = "listening"
+
+        store = _store()
+        immediate = _enrich_pending_comments(store, watch_key)
+        if immediate:
+            _watcher_last_seen[watch_key] = time.time()
+            _watcher_state[watch_key] = "working"
+            settings = load_settings(_current_data_dir())
+            return {
+                "event": "pending_comments",
+                "repo_id": immediate[0]["repo_id"] if watch_key == "*" else watch_key,
+                "review_language": settings.review_language,
+                "comments": immediate,
+            }
+
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        entry = (loop, ev)
+        _watch_waiters.setdefault(watch_key, set()).add(entry)
+        try:
+            # Double-check after registering to eliminate lost-wakeup race
+            after_reg = _enrich_pending_comments(_store(), watch_key)
+            if after_reg:
+                _watcher_last_seen[watch_key] = time.time()
+                _watcher_state[watch_key] = "working"
+                settings = load_settings(_current_data_dir())
+                return {
+                    "event": "pending_comments",
+                    "repo_id": after_reg[0]["repo_id"] if watch_key == "*" else watch_key,
+                    "review_language": settings.review_language,
+                    "comments": after_reg,
+                }
+
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=clamped)
+            except asyncio.TimeoutError:
+                _watcher_last_seen[watch_key] = time.time()
+                _watcher_state[watch_key] = "listening"
+                return {
+                    "event": "heartbeat",
+                    "repo_id": watch_key,
+                    "comments": [],
+                }
+
+            woken = _enrich_pending_comments(_store(), watch_key)
+            _watcher_last_seen[watch_key] = time.time()
+            if woken:
+                _watcher_state[watch_key] = "working"
+                settings = load_settings(_current_data_dir())
+                return {
+                    "event": "pending_comments",
+                    "repo_id": woken[0]["repo_id"] if watch_key == "*" else watch_key,
+                    "review_language": settings.review_language,
+                    "comments": woken,
+                }
+            _watcher_state[watch_key] = "listening"
+            return {
+                "event": "heartbeat",
+                "repo_id": watch_key,
+                "comments": [],
+            }
+        finally:
+            waiter_set = _watch_waiters.get(watch_key)
+            if waiter_set is not None:
+                waiter_set.discard(entry)
+                if not waiter_set:
+                    _watch_waiters.pop(watch_key, None)
+
+    # --- Health ---
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": __version__,
+            "llm_configured": is_llm_configured(),
+        }
+
+    # --- Repos ---
+
+    @app.get("/api/repos", response_model=list[PaperRepo])
+    def list_repos() -> list[PaperRepo]:
+        return _store().list_repos()
+
+    @app.post("/api/repos", response_model=PaperRepo)
+    def create_repo(body: RepoCreateRequest) -> PaperRepo:
+        repo_path = Path(body.path).expanduser()
+        if not repo_path.exists():
+            raise HTTPException(
+                status_code=400, detail=f"Repository path does not exist: {body.path}"
+            )
+        repo = PaperRepo(
+            name=body.name.strip(),
+            path=str(repo_path),
+            main_tex=body.main_tex.strip() or "main.tex",
+            bib_file=body.bib_file.strip() or "references.bib",
+            venue=body.venue.strip() or "generic",
+            advisor_authors=[a.strip() for a in body.advisor_authors if a.strip()],
+            base_ref=body.base_ref.strip() if body.base_ref else None,
+        )
+        return _store().create_repo(repo)
+
+    @app.delete("/api/repos/{repo_id}")
+    def remove_repo(repo_id: str) -> dict[str, Any]:
+        deleted = _store().delete_repo(repo_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return {"deleted": True, "repo_id": repo_id}
+
+    @app.get("/api/repos/{repo_id}/overview", response_model=RepoOverviewResponse)
+    def repo_overview(repo_id: str) -> RepoOverviewResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        sections = store.sync_sections(repo)
+        issues = store.list_issues(repo_id)
+        prs = store.list_prs(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+
+        active_issues = [i for i in issues if i.status in ("open", "pr_ready")]
+        critical_issues = [i for i in active_issues if i.severity == "critical"]
+        bib_issues = [i for i in active_issues if i.source == "bib"]
+        anon_issues = [i for i in active_issues if i.source == "anon"]
+        open_prs = [p for p in prs if p.status == "open"]
+        applied_prs = [p for p in prs if p.status == "applied"]
+        verified_sections = [s for s in sections if s.status == "verified"]
+
+        stats = OverviewStats(
+            open_issues=len(active_issues),
+            critical_issues=len(critical_issues),
+            open_prs=len(open_prs),
+            applied_prs=len(applied_prs),
+            verified_sections=len(verified_sections),
+            total_sections=len(sections),
+            bib_issues=len(bib_issues),
+            anon_issues=len(anon_issues),
+        )
+        return RepoOverviewResponse(
+            repo=repo,
+            stats=stats,
+            sections=sections,
+            last_compile=last_compile,
+            bib_issues_count=len(bib_issues),
+            anon_issues_count=len(anon_issues),
+        )
+
+    # --- Audit & Compile ---
+
+    @app.post("/api/repos/{repo_id}/audit")
+    def run_audit(
+        repo_id: str,
+        check_dblp: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        rules = load_all_rules(_current_data_dir())
+        raw_issues = _run_audits_safe(repo, rules, check_dblp=check_dblp)
+        created, total_open = store.upsert_audit_issues(repo_id, raw_issues)
+        store.sync_sections(repo)
+        return {
+            "created": created,
+            "total_open": total_open,
+            "scanned_findings": len(raw_issues),
+        }
+
+    @app.post("/api/repos/{repo_id}/compile", response_model=CompileReport)
+    def run_compile(
+        repo_id: str,
+        check_only: bool = Query(default=False),
+    ) -> CompileReport:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        report = compile_repo(
+            repo, check_only=check_only, data_dir=_current_data_dir()
+        )
+        store.save_compile_report(report)
+        return report
+
+    @app.post("/api/repos/{repo_id}/open-pdf")
+    def open_repo_pdf(repo_id: str) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        if pdf_path_obj is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No compiled PDF found for this repository. Run compile first.",
+            )
+
+        pdf_path = str(pdf_path_obj)
+        opened = open_local_pdf(pdf_path)
+        return {"opened": opened, "pdf_path": pdf_path}
+
+    @app.get("/api/repos/{repo_id}/pdf")
+    def get_repo_pdf(repo_id: str) -> FileResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        if pdf_path_obj is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No compiled PDF found for this repository.",
+            )
+
+        return FileResponse(
+            str(pdf_path_obj),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "no-cache",
+            },
+        )
+
+    @app.get("/api/repos/{repo_id}/context", response_model=FileContextResponse)
+    def get_file_context(
+        repo_id: str,
+        file: str = Query(..., min_length=1),
+        line_start: int = Query(default=1, ge=1),
+        line_end: int | None = Query(default=None, ge=1),
+        radius: int = Query(default=12, ge=0, le=100),
+    ) -> FileContextResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        repo_root = Path(repo.path).expanduser().resolve()
+        candidate = (repo_root / file).resolve()
+        try:
+            rel_clean = candidate.relative_to(repo_root).as_posix()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid file path outside repository root: {file}",
+            ) from exc
+
+        if not candidate.is_file():
+            raise HTTPException(
+                status_code=404, detail=f"File not found in repository: {file}"
+            )
+
+        all_lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+        total_lines = len(all_lines)
+        resolved_start = min(max(1, line_start), max(1, total_lines))
+        resolved_end = min(
+            max(resolved_start, line_end if line_end is not None else resolved_start),
+            max(1, total_lines),
+        )
+
+        ctx_start = max(1, resolved_start - radius)
+        ctx_end = min(total_lines, resolved_end + radius)
+        context_lines = [
+            ContextLine(
+                num=idx,
+                text=all_lines[idx - 1],
+                highlight=(resolved_start <= idx <= resolved_end),
+            )
+            for idx in range(ctx_start, ctx_end + 1)
+        ]
+
+        section_title = extract_section_title_for_line(all_lines, resolved_start)
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        total_pages = last_compile.pages if last_compile else None
+
+        estimated_page = estimate_pdf_page(
+            repo=repo,
+            rel_file=rel_clean,
+            line_start=resolved_start,
+            file_lines=all_lines,
+            section_title=section_title,
+            pdf_path=pdf_path_obj,
+            total_pages=total_pages,
+        )
+
+        raw_boxes = (
+            tex_to_pdf_boxes(
+                repo_path=repo.path,
+                rel_file=rel_clean,
+                line_start=resolved_start,
+                line_end=resolved_end,
+                pdf_path=pdf_path_obj,
+                main_tex=repo.main_tex,
+            )
+            if pdf_path_obj is not None
+            else []
+        )
+        highlight_boxes = [HighlightBox(**b) for b in raw_boxes]
+        if highlight_boxes and estimated_page is None:
+            estimated_page = highlight_boxes[0].page
+
+        return FileContextResponse(
+            file=rel_clean,
+            line_start=resolved_start,
+            line_end=resolved_end,
+            lines=context_lines,
+            estimated_page=estimated_page,
+            section_title=section_title,
+            pdf_available=(pdf_path_obj is not None),
+            highlight_boxes=highlight_boxes,
+        )
+
+    @app.get(
+        "/api/repos/{repo_id}/synctex/inverse",
+        response_model=InverseSyncTexResponse,
+    )
+    def synctex_inverse(
+        repo_id: str,
+        page: int = Query(..., ge=1),
+        x: float = Query(...),
+        y: float = Query(...),
+        radius: int = Query(default=6, ge=0, le=50),
+    ) -> InverseSyncTexResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        result = pdf_to_tex_location(
+            repo_path=repo.path,
+            page=page,
+            x_pt=x,
+            y_pt=y,
+            pdf_path=pdf_path_obj,
+            main_tex=repo.main_tex,
+            context_radius=radius,
+        )
+        return InverseSyncTexResponse(
+            found=bool(result["found"]),
+            file=result["file"],
+            line=result["line"],
+            snippet=result["snippet"],
+            section_title=result["section_title"],
+            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+            box=HighlightBox(**result["box"]) if result["box"] else None,
+        )
+
+    # --- Issues ---
+
+    @app.get("/api/repos/{repo_id}/issues", response_model=list[Issue])
+    def list_issues(
+        repo_id: str,
+        source: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[Issue]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.list_issues(
+            repo_id,
+            source=source or None,
+            severity=severity or None,
+            status=status or None,
+        )
+
+    @app.post("/api/repos/{repo_id}/issues")
+    def create_issue(repo_id: str, body: IssueCreateRequest) -> dict[str, Any]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        resolved_file = (body.file_path or body.file or "").strip()
+        if not resolved_file:
+            raise HTTPException(
+                status_code=400, detail="Either 'file' or 'file_path' is required."
+            )
+        resolved_end = max(
+            body.line_start,
+            body.line_end if body.line_end is not None else body.line_start,
+        )
+        issue = Issue(
+            repo_id=repo_id,
+            file=resolved_file,
+            line_start=body.line_start,
+            line_end=resolved_end,
+            source=body.source,
+            severity=body.severity,
+            rule_id=body.rule_id,
+            title=body.title,
+            rationale=body.rationale,
+            snippet=body.snippet,
+            status=body.status,
+        )
+        created = store.create_issue(issue)
+
+        watcher_connected, _ = _is_watcher_connected(repo_id)
+        created_comment: ReviewComment | None = None
+
+        comment_text = (body.initial_comment or "").strip()
+        if not comment_text and body.trigger_agent:
+            comment_text = body.rationale.strip() or body.title.strip()
+
+        if comment_text or body.trigger_agent:
+            kind = body.comment_kind or "comment"
+            should_trigger = body.trigger_agent or kind in ("request_pr", "request_changes")
+            created_comment = store.create_comment(
+                ReviewComment(
+                    repo_id=repo_id,
+                    target_type="issue",
+                    target_id=created.id,
+                    author="user",
+                    kind=kind,
+                    body=comment_text or created.title,
+                    status="pending" if should_trigger else "open",
+                )
+            )
+            if should_trigger:
+                _notify_watchers(repo_id)
+            created = created.model_copy(
+                update={
+                    "comment_count": 1,
+                    "pending_comment_count": 1 if should_trigger else 0,
+                }
+            )
+
+        issue_dict = created.model_dump(mode="json")
+        return {
+            **issue_dict,
+            "issue": issue_dict,
+            "comment": created_comment.model_dump(mode="json") if created_comment else None,
+            "watcher_connected": watcher_connected,
+        }
+
+    @app.post(
+        "/api/repos/{repo_id}/issues/dismiss-by-rule",
+        response_model=DismissByRuleResponse,
+    )
+    def dismiss_issues_by_rule_endpoint(
+        repo_id: str, body: DismissByRuleRequest
+    ) -> DismissByRuleResponse:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        rule_id = body.rule_id.strip()
+        if not rule_id:
+            raise HTTPException(status_code=400, detail="rule_id must not be empty.")
+
+        dismissed_count = store.dismiss_issues_by_rule(repo_id, rule_id)
+        rule_disabled = False
+        if body.disable_rule:
+            patched = patch_rule(rule_id, {"enabled": False}, _current_data_dir())
+            rule_disabled = patched is not None
+
+        return DismissByRuleResponse(
+            dismissed_count=dismissed_count,
+            rule_disabled=rule_disabled,
+            rule_id=rule_id,
+        )
+
+    @app.patch("/api/issues/{issue_id}", response_model=Issue)
+    def update_issue(issue_id: str, body: IssuePatchRequest) -> Issue:
+        updated = _store().update_issue(
+            issue_id,
+            status=body.status,
+            severity=body.severity,
+            title=body.title,
+            rationale=body.rationale,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Issue not found: {issue_id}")
+        return updated
+
+    # --- PR Proposals ---
+
+    @app.get("/api/repos/{repo_id}/prs", response_model=list[PRProposal])
+    def list_prs(
+        repo_id: str,
+        status: str | None = Query(default=None),
+    ) -> list[PRProposal]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.list_prs(repo_id, status=status or None)
+
+    @app.post("/api/repos/{repo_id}/prs", response_model=PRProposal)
+    def create_pr(repo_id: str, body: PRCreateRequest) -> PRProposal:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        if not body.options:
+            raise HTTPException(
+                status_code=400, detail="PR proposal must include at least one option."
+            )
+
+        options: list[PROption] = []
+        for opt in body.options:
+            diff = opt.unified_diff or compute_unified_diff(
+                body.file, opt.original_text, opt.proposed_text
+            )
+            options.append(
+                PROption(
+                    label=opt.label,
+                    title=opt.title,
+                    summary=opt.summary,
+                    original_text=opt.original_text,
+                    proposed_text=opt.proposed_text,
+                    unified_diff=diff,
+                )
+            )
+
+        selected = next(
+            (o for o in options if o.label == body.selected_option), options[0]
+        )
+        hit, ratio, blocked = evaluate_pr_protection(
+            repo=repo,
+            file=body.file,
+            line_start=body.line_start,
+            line_end=max(body.line_start, body.line_end),
+            original_text=selected.original_text,
+            proposed_text=selected.proposed_text,
+        )
+
+        pr = PRProposal(
+            repo_id=repo_id,
+            issue_id=body.issue_id,
+            file=body.file,
+            line_start=body.line_start,
+            line_end=max(body.line_start, body.line_end),
+            author_persona=body.author_persona,
+            options=options,
+            selected_option=selected.label,
+            protected_lines_hit=hit,
+            protected_ratio=ratio,
+            guard_blocked=blocked,
+        )
+        return store.create_pr(pr)
+
+    @app.post("/api/prs/{pr_id}/apply")
+    def apply_pr_endpoint(pr_id: str, body: PRApplyRequest) -> dict[str, Any]:
+        store = _store()
+        pr = store.get_pr(pr_id)
+        if pr is None:
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+        repo = store.get_repo(pr.repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
+
+        try:
+            updated = apply_pr(
+                store=store,
+                repo=repo,
+                pr_id=pr_id,
+                option_label=body.option,
+                force=body.force,
+            )
+        except GuardBlockedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {"pr": updated}
+
+    @app.post("/api/prs/{pr_id}/reject")
+    def reject_pr_endpoint(pr_id: str, body: PRRejectRequest) -> dict[str, Any]:
+        store = _store()
+        pr = store.get_pr(pr_id)
+        if pr is None:
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+
+        updated = store.update_pr(
+            pr_id,
+            status="rejected",
+            reject_reason=body.reason,
+        )
+        if pr.issue_id:
+            store.update_issue(pr.issue_id, status="open")
+
+        proposed_rule: StyleRule | None = None
+        if body.distill_rule and body.reason.strip():
+            snippet = pr.options[0].proposed_text if pr.options else ""
+            proposed_rule = _distill_rejection_safe(
+                reason=body.reason,
+                snippet=snippet,
+                scope=body.scope,
+            )
+
+        return {"pr": updated, "proposed_rule": proposed_rule}
+
+    @app.post("/api/prs/{pr_id}/revert")
+    def revert_pr_endpoint(pr_id: str) -> dict[str, Any]:
+        store = _store()
+        pr = store.get_pr(pr_id)
+        if pr is None:
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+        repo = store.get_repo(pr.repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
+
+        try:
+            updated = revert_pr(store=store, repo=repo, pr_id=pr_id)
+        except PatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {"pr": updated}
+
+    # --- Sections ---
+
+    @app.patch("/api/repos/{repo_id}/sections", response_model=SectionState)
+    def update_section(repo_id: str, body: SectionUpdateRequest) -> SectionState:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.update_section_status(
+            repo_id=repo_id,
+            file=body.file,
+            status=body.status,
+            title=body.title,
+        )
+
+    # --- Rules ---
+
+    @app.get("/api/rules", response_model=list[StyleRule])
+    def list_rules(scope: str | None = Query(default=None)) -> list[StyleRule]:
+        rules = load_all_rules(_current_data_dir())
+        if scope:
+            return [r for r in rules if r.scope == scope]
+        return rules
+
+    @app.post("/api/rules", response_model=StyleRule)
+    def create_rule(body: RuleCreateRequest) -> StyleRule:
+        rule = StyleRule(
+            id=body.id or new_id("rule"),
+            scope=body.scope,
+            category=body.category,
+            pattern=body.pattern,
+            description=body.description,
+            severity=body.severity,
+            enabled=body.enabled,
+            source_note=body.source_note,
+        )
+        return upsert_rule(rule, _current_data_dir())
+
+    @app.patch("/api/rules/{rule_id}", response_model=StyleRule)
+    def update_rule(rule_id: str, body: RulePatchRequest) -> StyleRule:
+        updated = patch_rule(
+            rule_id,
+            body.model_dump(exclude_none=True),
+            _current_data_dir(),
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Rule not found: {rule_id}")
+        return updated
+
+    @app.delete("/api/rules/{rule_id}")
+    def remove_rule(rule_id: str) -> dict[str, Any]:
+        deleted = delete_rule(rule_id, _current_data_dir())
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Rule not found: {rule_id}")
+        return {"deleted": True, "rule_id": rule_id}
+
+    # --- Taste Distillation ---
+
+    @app.post("/api/distill/rejection", response_model=StyleRule)
+    def distill_rejection(body: DistillRejectionRequest) -> StyleRule:
+        if not body.reason.strip():
+            raise HTTPException(
+                status_code=400, detail="Rejection reason must not be empty."
+            )
+        return _distill_rejection_safe(
+            reason=body.reason,
+            snippet=body.snippet,
+            scope=body.scope,
+        )
+
+    # --- Settings (Bilingual UI & Review Language) ---
+
+    @app.get("/api/settings", response_model=PaperOpsSettings)
+    def get_settings() -> PaperOpsSettings:
+        return load_settings(_current_data_dir())
+
+    @app.patch("/api/settings", response_model=PaperOpsSettings)
+    def update_settings(body: SettingsPatchRequest) -> PaperOpsSettings:
+        return save_settings(body.model_dump(exclude_none=True), _current_data_dir())
+
+    # --- Agent-Native Status, Live Watcher Long-Poll & Prompt ---
+
+    @app.get("/api/agent/status", response_model=AgentStatusResponse)
+    def agent_status(
+        repo_id: str | None = Query(default=None),
+    ) -> AgentStatusResponse:
+        connected, state = _is_watcher_connected(repo_id)
+        settings = load_settings(_current_data_dir())
+        return AgentStatusResponse(
+            watcher_connected=connected,
+            watcher_state=state,
+            antigravity_connected=is_antigravity_connected(),
+            llm_configured=is_llm_configured(),
+            mode=get_agent_mode(watcher_connected=connected),
+            review_language=settings.review_language,
+        )
+
+    @app.get("/api/repos/{repo_id}/watch/wait")
+    async def watch_repo_wait(
+        repo_id: str,
+        timeout: float = Query(default=25.0, ge=0.05, le=60.0),
+        client_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        del client_id
+        if _store().get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return await _wait_for_pending(repo_id, timeout=timeout)
+
+    @app.get("/api/watch/wait")
+    async def watch_global_wait(
+        repo_id: str = Query(default="*"),
+        timeout: float = Query(default=25.0, ge=0.05, le=60.0),
+        client_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        del client_id
+        if repo_id != "*" and _store().get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return await _wait_for_pending(repo_id or "*", timeout=timeout)
+
+    @app.post("/api/watch/heartbeat")
+    def watch_heartbeat(body: WatcherHeartbeatRequest) -> dict[str, Any]:
+        key = body.repo_id.strip() or "*"
+        if body.state == "offline":
+            _watcher_last_seen.pop(key, None)
+            _watcher_state.pop(key, None)
+            return {"repo_id": key, "watcher_connected": False, "watcher_state": "offline"}
+        _watcher_last_seen[key] = time.time()
+        _watcher_state[key] = body.state
+        return {"repo_id": key, "watcher_connected": True, "watcher_state": body.state}
+
+    @app.post("/api/agent/prompt")
+    def generate_agent_prompt(body: AgentPromptRequest) -> dict[str, str]:
+        store = _store()
+        repo = store.get_repo(body.repo_id)
+        if repo is None:
+            raise HTTPException(
+                status_code=404, detail=f"Repo not found: {body.repo_id}"
+            )
+        rules = load_all_rules(_current_data_dir())
+        selected_issues: list[Issue] = []
+        if body.issue_ids:
+            for iid in body.issue_ids:
+                found = store.get_issue(iid)
+                if found and found.repo_id == repo.id:
+                    selected_issues.append(found)
+        elif body.mode == "pr":
+            all_open = store.list_issues(repo.id, status="open")
+            if body.section_file:
+                all_open = [i for i in all_open if i.file == body.section_file]
+            selected_issues = all_open[:5]
+
+        prompt = build_agent_prompt(
+            repo=repo,
+            mode=body.mode,
+            personas=body.personas,
+            rules=rules,
+            section_file=body.section_file,
+            issues=selected_issues,
+        )
+        return {"prompt": prompt}
+
+    # --- GitHub-Style Comment Threads & Live Antigravity Auto-Reply ---
+
+    @app.get(
+        "/api/repos/{repo_id}/comments",
+        response_model=list[ReviewComment],
+    )
+    def list_comments(
+        repo_id: str,
+        target_type: str | None = Query(default=None),
+        target_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[ReviewComment]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store.list_comments(
+            repo_id=repo_id,
+            target_type=target_type or None,
+            target_id=target_id or None,
+            status=status or None,
+        )
+
+    @app.get(
+        "/api/repos/{repo_id}/comments/summary",
+        response_model=dict[str, CommentSummaryEntry],
+    )
+    def comments_summary(repo_id: str) -> dict[str, CommentSummaryEntry]:
+        store = _store()
+        if store.get_repo(repo_id) is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        raw = store.comment_counts_by_target(repo_id)
+        return {k: CommentSummaryEntry(**v) for k, v in raw.items()}
+
+    @app.post(
+        "/api/repos/{repo_id}/comments",
+        response_model=CommentCreateResponse,
+    )
+    def create_comment_endpoint(
+        repo_id: str, body: CommentCreateRequest
+    ) -> CommentCreateResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        if not body.body.strip():
+            raise HTTPException(status_code=400, detail="Comment body must not be empty.")
+
+        target_obj: Issue | PRProposal | None
+        if body.target_type == "issue":
+            target_obj = store.get_issue(body.target_id)
+        else:
+            target_obj = store.get_pr(body.target_id)
+        if target_obj is None or target_obj.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Target {body.target_type} not found: {body.target_id}",
+            )
+
+        should_trigger = (
+            body.author == "user"
+            and (body.trigger_agent or body.kind in ("request_pr", "request_changes"))
+        )
+        initial_status = (
+            "pending"
+            if should_trigger
+            else ("answered" if body.kind == "reply" else "open")
+        )
+
+        comment = ReviewComment(
+            repo_id=repo_id,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            author=body.author,
+            kind=body.kind,
+            body=body.body.strip(),
+            status=initial_status,
+            linked_pr_id=body.linked_pr_id,
+        )
+        saved = store.create_comment(
+            comment, resolve_comment_id=body.resolve_comment_id
+        )
+
+        watcher_connected, _ = _is_watcher_connected(repo_id)
+        if not should_trigger:
+            return CommentCreateResponse(
+                comment=saved,
+                dispatched=False,
+                mode=get_agent_mode(watcher_connected=watcher_connected),
+                watcher_connected=watcher_connected,
+                conversation_id=None,
+                fallback_prompt=None,
+            )
+
+        # Wake any live `paperops watch` listener in <50ms; NEVER spawn a new conversation per comment.
+        _notify_watchers(repo_id)
+
+        return CommentCreateResponse(
+            comment=saved,
+            dispatched=watcher_connected,
+            mode="watcher" if watcher_connected else "manual",
+            watcher_connected=watcher_connected,
+            conversation_id=None,
+            fallback_prompt=None if watcher_connected else "开启 PaperOps 实时监听",
+        )
+
+    @app.patch(
+        "/api/repos/{repo_id}/comments/{comment_id}",
+        response_model=ReviewComment,
+    )
+    def update_comment_endpoint(
+        repo_id: str, comment_id: str, body: CommentPatchRequest
+    ) -> ReviewComment:
+        store = _store()
+        existing = store.get_comment(comment_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        updated = store.update_comment(
+            comment_id,
+            status=body.status,
+            linked_pr_id=body.linked_pr_id,
+            conversation_id=body.conversation_id,
+            body=body.body,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        return updated
+
+    @app.delete("/api/repos/{repo_id}/comments/{comment_id}")
+    def delete_comment_endpoint(repo_id: str, comment_id: str) -> dict[str, Any]:
+        store = _store()
+        existing = store.get_comment(comment_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        store.delete_comment(comment_id)
+        return {"deleted": True, "comment_id": comment_id}
+
+    @app.post("/api/repos/{repo_id}/comments/dispatch-pending")
+    async def dispatch_pending_comments(
+        repo_id: str,
+        body: DispatchPendingRequest | None = None,
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        watcher_connected, _ = _is_watcher_connected(repo_id)
+        pending = store.list_comments(repo_id=repo_id, status="pending")
+        if not pending:
+            return {
+                "dispatched": False,
+                "count": 0,
+                "mode": get_agent_mode(watcher_connected=watcher_connected),
+                "watcher_connected": watcher_connected,
+                "conversation_id": None,
+                "fallback_prompt": None,
+            }
+
+        # Prefer waking the active single-conversation watcher if connected
+        if watcher_connected:
+            _notify_watchers(repo_id)
+            return {
+                "dispatched": True,
+                "count": len(pending),
+                "mode": "watcher",
+                "watcher_connected": True,
+                "conversation_id": None,
+                "fallback_prompt": None,
+            }
+
+        rules = load_all_rules(_current_data_dir())
+        prompt = build_batch_inbox_prompt(repo, pending, rules)
+        model = body.model if body else "pro"
+
+        # Explicit opt-in fallback when no watcher is running: spawn 1 conversation and auto-archive when idle
+        if is_antigravity_connected():
+            conv_id = dispatch_antigravity_conversation(
+                title=f"PaperOps: 批量回复 {len(pending)} 条评论 ({repo.name})",
+                prompt_text=prompt,
+                model=model or "pro",
+                tags=["paperops"],
+            )
+            if conv_id:
+                for c in pending:
+                    store.update_comment(c.id, conversation_id=conv_id)
+                task = asyncio.create_task(auto_archive_when_idle(conv_id))
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
+                return {
+                    "dispatched": True,
+                    "count": len(pending),
+                    "mode": "antigravity",
+                    "watcher_connected": False,
+                    "auto_archive": True,
+                    "conversation_id": conv_id,
+                    "fallback_prompt": prompt,
+                }
+
+        return {
+            "dispatched": False,
+            "count": len(pending),
+            "mode": "manual",
+            "watcher_connected": False,
+            "conversation_id": None,
+            "fallback_prompt": prompt,
+        }
+
+    # --- Static Frontend SPA (dev frontend/dist -> packaged _web_dist) ---
+
+    dev_frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    pkg_frontend_dist = Path(__file__).resolve().parent / "_web_dist"
+    frontend_dist = (
+        dev_frontend_dist
+        if (dev_frontend_dist / "index.html").is_file()
+        else pkg_frontend_dist
+    )
+    assets_dir = frontend_dist / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> Any:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        if frontend_dist.is_dir():
+            candidate = (frontend_dist / full_path).resolve()
+            try:
+                candidate.relative_to(frontend_dist.resolve())
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            except ValueError:
+                pass
+            index_html = frontend_dist / "index.html"
+            if index_html.is_file():
+                return FileResponse(str(index_html))
+        return {
+            "service": "PaperOps",
+            "version": __version__,
+            "message": "Frontend build not found. Run 'cd frontend && npm run build' or access /api/health.",
+        }
+
+    return app
+
+
+app = create_app()

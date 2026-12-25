@@ -1,0 +1,20 @@
+\section{Introduction}
+\label{sec:intro}
+
+Approximate nearest neighbor (ANN) search over dense embeddings is a foundational building block for semantic retrieval, recommendation, and multimodal analytics.
+In-memory graph indexes such as HNSW~\cite{malkov2020hnsw} deliver sub-millisecond median latency by traversing proximity links directly in DRAM.
+However, storing full-precision vectors alongside multi-layer adjacency lists requires hundreds of gigabytes of DRAM at billion scale, inflating cluster hardware cost.
+However, off-the-shelf disk-based engines such as DiskANN~\cite{subramanya2019diskann} and SPANN~\cite{chen2021spann} issue serialized synchronous reads along each hop of beam search, directly shaping tail latency.
+
+Crucially, modern NVMe SSDs expose high internal parallelism (up to 64 queues), low single-page transfer overhead (under 45\,$\mu$s per 4\,KB read), and predictable bandwidth (over 6.5\,GB/s sequential) when fed deep asynchronous batches (32--128 outstanding requests).
+Existing hybrid indexes fail to exploit this hardware concurrency --- they serialize candidate expansion around narrow beam widths --- leaving SSD channels underutilized while queries wait on synchronous I/O stalls.
+Recent asynchronous prototypes~\cite{zhang2025flashvec} overlap distance scoring with I/O, yet still suffer severe read amplification when graph neighbors scatter across unrelated flash pages.
+
+We design \textsc{VectorPulse}, a hybrid DRAM--NVMe indexing engine tailored for predictable tail latency under tight memory budgets.
+Our key insight is that upper-tier routing hops account for fewer than 8\% of index bytes yet absorb over 70\% of repeated page visits, whereas lower-tier refinements exhibit strong spatial locality once co-accessed neighbors are packed into contiguous flash blocks.
+\textsc{VectorPulse} reduces P99 query latency by up to 3.4x--6.8x over disk-based baselines while sustaining high recall.
+Our prototype builds on three tightly coupled mechanisms:
+(1) a DRAM-resident upper navigation cache paired with compact product-quantized (PQ) routing codes;
+(2) locality-preserving block packing that aligns high-degree neighbor clusters onto 4\,KB NVMe pages; and
+(3) an adaptive \texttt{io\_uring} prefetch scheduler that dynamically widens beam concurrency when queue depth drops.
+Section~\ref{sec:design} details these components, and Section~\ref{sec:eval} evaluates \textsc{VectorPulse} against state-of-the-art baselines.

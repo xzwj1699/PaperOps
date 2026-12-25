@@ -1,0 +1,1231 @@
+"""End-to-end integration tests for PaperOps FastAPI endpoints and Minimal-Diff Patcher."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import subprocess
+
+from fastapi.testclient import TestClient
+import pytest
+
+from paperops.api import create_app
+
+
+def _git(cwd: Path, args: list[str], author_name: str, author_email: str) -> None:
+    env = {
+        "GIT_AUTHOR_NAME": author_name,
+        "GIT_AUTHOR_EMAIL": author_email,
+        "GIT_COMMITTER_NAME": author_name,
+        "GIT_COMMITTER_EMAIL": author_email,
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    }
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"git {' '.join(args)} failed: {proc.stderr}"
+
+
+def _build_minimal_pdf_bytes(num_pages: int = 3) -> bytes:
+    """Create a tiny valid-structure PDF blob with /Type /Pages /Count N for page counting."""
+    return (
+        b"%PDF-1.4\n"
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        + f"2 0 obj << /Type /Pages /Count {num_pages} /Kids [] >> endobj\n".encode("ascii")
+        + b"%%EOF\n"
+    )
+
+
+@pytest.fixture()
+def paper_git_repo(tmp_path: Path) -> Path:
+    """Create a synthetic LaTeX git repository with both student- and advisor-authored commits."""
+    repo_dir = tmp_path / "sample_paper"
+    repo_dir.mkdir()
+
+    (repo_dir / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "\\input{1-intro}\n"
+        "\\input{2-design}\n"
+        "\\bibliography{references}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    (repo_dir / "1-intro.tex").write_text(
+        "\\section{Introduction}\n"
+        "Crucially, our novel framework gracefully degrades under heavy load.\n"
+        "The system achieves significant speedup over the the baseline.\n"
+        "See Figure~\\ref{fig:arch} for an overview.\n"
+        "\\label{fig:arch}\n"
+        "\\label{fig:orphan}\n",
+        encoding="utf-8",
+    )
+
+    (repo_dir / "2-design.tex").write_text(
+        "\\section{Design}\n"
+        "Draft placeholder line before advisor revision.\n",
+        encoding="utf-8",
+    )
+
+    (repo_dir / "references.bib").write_text(
+        "@article{smith2024preprint,\n"
+        "  author = {Alex Smith},\n"
+        "  title = {Fast Storage Engines},\n"
+        "  journal = {arXiv preprint arXiv:2401.00001},\n"
+        "  year = {2024}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    # Synthetic build artifacts for read-only compile inspection
+    build_dir = repo_dir / "output" / "pdf"
+    build_dir.mkdir(parents=True)
+    (build_dir / "main.pdf").write_bytes(_build_minimal_pdf_bytes(num_pages=12))
+    (build_dir / "main.log").write_text(
+        "(./main.tex\n"
+        "(./1-intro.tex\n"
+        "Overfull \\hbox (14.2pt too wide) in paragraph at lines 2--3\n"
+        "LaTeX Warning: Reference `sec:missing' on page 1 undefined on input line 4.\n"
+        ")\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    _git(repo_dir, ["init"], "Student Author", "student@example.edu")
+    _git(repo_dir, ["add", "."], "Student Author", "student@example.edu")
+    _git(
+        repo_dir,
+        ["commit", "-m", "Initial student draft"],
+        "Student Author",
+        "student@example.edu",
+    )
+
+    # Second commit by advisor polishing 2-design.tex
+    (repo_dir / "2-design.tex").write_text(
+        "\\section{Design}\n"
+        "Our scheduler pipelines asynchronous reads directly behind tile execution to hide tail latency.\n"
+        "Each worker maintains a bounded per-core hash table sized to remain resident in private L2 cache.\n",
+        encoding="utf-8",
+    )
+    _git(repo_dir, ["add", "2-design.tex"], "Prof. Advisor", "advisor@example.edu")
+    _git(
+        repo_dir,
+        ["commit", "-m", "Advisor prose polish on Design"],
+        "Prof. Advisor",
+        "advisor@example.edu",
+    )
+
+    return repo_dir
+
+
+@pytest.fixture()
+def client(tmp_path: Path) -> TestClient:
+    """Create an isolated FastAPI TestClient backed by a temp data directory."""
+    data_dir = tmp_path / "paperops_data"
+    app = create_app(data_dir=data_dir)
+    return TestClient(app)
+
+
+def _register_repo(client: TestClient, repo_dir: Path) -> dict:
+    resp = client.post(
+        "/api/repos",
+        json={
+            "name": "SampleSys",
+            "path": str(repo_dir),
+            "main_tex": "main.tex",
+            "bib_file": "references.bib",
+            "venue": "OSDI",
+            "advisor_authors": ["Prof. Advisor", "advisor@example.edu"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_health_and_repo_lifecycle(client: TestClient, paper_git_repo: Path) -> None:
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    repos = client.get("/api/repos").json()
+    assert len(repos) == 1
+    assert repos[0]["id"] == repo_id
+
+    overview = client.get(f"/api/repos/{repo_id}/overview")
+    assert overview.status_code == 200
+    data = overview.json()
+    assert data["repo"]["name"] == "SampleSys"
+    assert data["stats"]["total_sections"] >= 2
+    assert any(s["file"] == "1-intro.tex" for s in data["sections"])
+
+    deleted = client.delete(f"/api/repos/{repo_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert client.get("/api/repos").json() == []
+
+
+def test_audit_issues_and_section_states(client: TestClient, paper_git_repo: Path) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    audit_resp = client.post(f"/api/repos/{repo_id}/audit?check_dblp=false")
+    assert audit_resp.status_code == 200, audit_resp.text
+    audit_data = audit_resp.json()
+    assert audit_data["created"] >= 3
+    assert audit_data["total_open"] >= 3
+
+    issues = client.get(f"/api/repos/{repo_id}/issues").json()
+    assert len(issues) >= 3
+    sources = {i["source"] for i in issues}
+    assert "bib" in sources or "audit" in sources or "de_ai" in sources
+
+    # Create a manual Advisor issue and patch its status
+    created_issue = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "source": "advisor",
+            "severity": "major",
+            "title": "Remove AI filler 'Crucially' and quantify claim",
+            "rationale": "State measured tail latency instead of generic phrasing.",
+            "snippet": "Crucially, our novel framework gracefully degrades under heavy load.",
+        },
+    )
+    assert created_issue.status_code == 200
+    issue_id = created_issue.json()["id"]
+
+    filtered = client.get(f"/api/repos/{repo_id}/issues?source=advisor&severity=major").json()
+    assert any(i["id"] == issue_id for i in filtered)
+
+    patched = client.patch(f"/api/issues/{issue_id}", json={"status": "dismissed"})
+    assert patched.status_code == 200
+    assert patched.json()["status"] == "dismissed"
+
+    # Section state transitions reflected in overview
+    sec_resp = client.patch(
+        f"/api/repos/{repo_id}/sections",
+        json={"file": "1-intro.tex", "status": "verified"},
+    )
+    assert sec_resp.status_code == 200
+    assert sec_resp.json()["status"] == "verified"
+
+    overview = client.get(f"/api/repos/{repo_id}/overview").json()
+    assert overview["stats"]["verified_sections"] == 1
+
+
+def test_pr_plan_ab_apply_revert_and_conflict(client: TestClient, paper_git_repo: Path) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+    intro_file = paper_git_repo / "1-intro.tex"
+    original_content = intro_file.read_text(encoding="utf-8")
+
+    issue = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "source": "de_ai",
+            "severity": "major",
+            "title": "Tighten AI-sounding sentence in Introduction",
+        },
+    ).json()
+
+    orig_line = "Crucially, our novel framework gracefully degrades under heavy load."
+    plan_a = "Our prototype bounds tail latency under heavy load."
+    plan_b = "Under saturation, our scheduler keeps P99 latency within 1.2x of unloaded execution."
+
+    pr_resp = client.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "issue_id": issue["id"],
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "author_persona": "de_ai",
+            "selected_option": "A",
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Plan A (Conservative)",
+                    "summary": "Minimal word-level tightening",
+                    "original_text": orig_line,
+                    "proposed_text": plan_a,
+                },
+                {
+                    "label": "B",
+                    "title": "Plan B (Quantified)",
+                    "summary": "Replace vague claim with concrete bound",
+                    "original_text": orig_line,
+                    "proposed_text": plan_b,
+                },
+            ],
+        },
+    )
+    assert pr_resp.status_code == 200, pr_resp.text
+    pr = pr_resp.json()
+    pr_id = pr["id"]
+    assert len(pr["options"]) == 2
+    assert "--- a/1-intro.tex" in pr["options"][0]["unified_diff"]
+    assert "+++ b/1-intro.tex" in pr["options"][1]["unified_diff"]
+    assert pr["guard_blocked"] is False
+
+    # Apply Plan B explicitly
+    apply_resp = client.post(
+        f"/api/prs/{pr_id}/apply",
+        json={"option": "B", "force": False},
+    )
+    assert apply_resp.status_code == 200, apply_resp.text
+    applied_pr = apply_resp.json()["pr"]
+    assert applied_pr["status"] == "applied"
+    assert applied_pr["selected_option"] == "B"
+    assert plan_b in intro_file.read_text(encoding="utf-8")
+    assert orig_line not in intro_file.read_text(encoding="utf-8")
+
+    # Linked issue should be marked resolved
+    issues_after = client.get(f"/api/repos/{repo_id}/issues").json()
+    linked = next(i for i in issues_after if i["id"] == issue["id"])
+    assert linked["status"] == "resolved"
+
+    # Revert PR and confirm file restored byte-for-byte
+    revert_resp = client.post(f"/api/prs/{pr_id}/revert")
+    assert revert_resp.status_code == 200, revert_resp.text
+    assert revert_resp.json()["pr"]["status"] == "reverted"
+    assert intro_file.read_text(encoding="utf-8") == original_content
+
+    # Linked issue should reopen on revert
+    issues_reverted = client.get(f"/api/repos/{repo_id}/issues").json()
+    linked_reverted = next(i for i in issues_reverted if i["id"] == issue["id"])
+    assert linked_reverted["status"] == "open"
+
+    # Conflict check: modify target text externally, then attempting to apply a new PR must return 409
+    stale_pr = client.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 3,
+            "line_end": 3,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Fix typo",
+                    "original_text": "Non-existent verbatim line that drifted.",
+                    "proposed_text": "Updated line.",
+                }
+            ],
+        },
+    ).json()
+    conflict = client.post(
+        f"/api/prs/{stale_pr['id']}/apply",
+        json={"option": "A", "force": False},
+    )
+    assert conflict.status_code == 409
+
+
+def test_advisor_blame_guard_blocks_high_rewrite_and_allows_force(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+    design_file = paper_git_repo / "2-design.tex"
+    orig_advisor_line = (
+        "Our scheduler pipelines asynchronous reads directly behind tile execution to hide tail latency."
+    )
+    heavy_rewrite = (
+        "Crucially, this completely redesigned novel subsystem seamlessly orchestrates storage operations."
+    )
+
+    pr_resp = client.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "2-design.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "author_persona": "agent",
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Heavy rewrite of advisor prose",
+                    "original_text": orig_advisor_line,
+                    "proposed_text": heavy_rewrite,
+                }
+            ],
+        },
+    )
+    assert pr_resp.status_code == 200, pr_resp.text
+    pr = pr_resp.json()
+    assert pr["protected_lines_hit"] >= 1
+    assert pr["protected_ratio"] > 0.35
+    assert pr["guard_blocked"] is True
+
+    # Normal apply MUST be blocked with HTTP 409 and file must stay untouched
+    blocked = client.post(
+        f"/api/prs/{pr['id']}/apply",
+        json={"option": "A", "force": False},
+    )
+    assert blocked.status_code == 409
+    assert orig_advisor_line in design_file.read_text(encoding="utf-8")
+
+    # Explicit force=True overrides the guard and allows revert cleanly
+    forced = client.post(
+        f"/api/prs/{pr['id']}/apply",
+        json={"option": "A", "force": True},
+    )
+    assert forced.status_code == 200
+    assert heavy_rewrite in design_file.read_text(encoding="utf-8")
+
+    reverted = client.post(f"/api/prs/{pr['id']}/revert")
+    assert reverted.status_code == 200
+    assert orig_advisor_line in design_file.read_text(encoding="utf-8")
+
+
+def test_reject_pr_with_distill_rule_and_rules_crud(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    pr = client.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Alternative wording",
+                    "original_text": "Crucially, our novel framework gracefully degrades under heavy load.",
+                    "proposed_text": "Latency is governed by queue depth under heavy load.",
+                }
+            ],
+        },
+    ).json()
+
+    reject_resp = client.post(
+        f"/api/prs/{pr['id']}/reject",
+        json={
+            "reason": "don't use govern in systems prose",
+            "distill_rule": True,
+            "scope": "personal",
+        },
+    )
+    assert reject_resp.status_code == 200, reject_resp.text
+    payload = reject_resp.json()
+    assert payload["pr"]["status"] == "rejected"
+    assert payload["pr"]["reject_reason"] == "don't use govern in systems prose"
+    proposed = payload["proposed_rule"]
+    assert proposed is not None
+    assert "govern" in proposed["pattern"].lower()
+
+    # Save the distilled rule via Rules CRUD API
+    created_rule = client.post(
+        "/api/rules",
+        json={
+            "scope": proposed["scope"],
+            "category": proposed["category"],
+            "pattern": proposed["pattern"],
+            "description": proposed["description"],
+            "severity": proposed["severity"],
+            "enabled": True,
+            "source_note": proposed["source_note"],
+        },
+    )
+    assert created_rule.status_code == 200
+    rule_id = created_rule.json()["id"]
+
+    all_rules = client.get("/api/rules").json()
+    assert any(r["id"] == rule_id for r in all_rules)
+    assert any(r["scope"] == "builtin" for r in all_rules)
+
+    # Toggle personal rule off, then delete it
+    patched = client.patch(f"/api/rules/{rule_id}", json={"enabled": False})
+    assert patched.status_code == 200
+    assert patched.json()["enabled"] is False
+
+    deleted = client.delete(f"/api/rules/{rule_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert not any(r["id"] == rule_id for r in client.get("/api/rules").json())
+
+    # Direct distill endpoint also works
+    direct = client.post(
+        "/api/distill/rejection",
+        json={"reason": "不要用 em-dash", "snippet": "A---B", "scope": "advisor"},
+    )
+    assert direct.status_code == 200
+    assert direct.json()["scope"] == "advisor"
+
+
+def test_compile_report_and_agent_prompt(client: TestClient, paper_git_repo: Path) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    compile_resp = client.post(f"/api/repos/{repo_id}/compile?check_only=true")
+    assert compile_resp.status_code == 200, compile_resp.text
+    report = compile_resp.json()
+    assert report["ok"] is True
+    assert report["engine"] == "existing-artifacts"
+    assert report["pages"] == 12
+    assert report["overfull_count"] == 1
+    assert report["warnings_count"] == 1
+    assert report["pdf_path"].endswith("main.pdf")
+
+    overview = client.get(f"/api/repos/{repo_id}/overview").json()
+    assert overview["last_compile"] is not None
+    assert overview["last_compile"]["pages"] == 12
+
+    prompt_resp = client.post(
+        "/api/agent/prompt",
+        json={
+            "repo_id": repo_id,
+            "mode": "review",
+            "personas": ["advisor", "pc", "de_ai"],
+            "section_file": "1-intro.tex",
+        },
+    )
+    assert prompt_resp.status_code == 200
+    prompt_text = prompt_resp.json()["prompt"]
+    assert "SampleSys" in prompt_text
+    assert "1-intro.tex" in prompt_text
+    assert "paperops issue add" in prompt_text
+
+
+def test_pdf_stream_and_context_with_traversal_guard(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    # Add a synthetic .aux file so page estimation resolves via .aux labels cleanly
+    (paper_git_repo / "output" / "pdf" / "main.aux").write_text(
+        "\\newlabel{sec:intro}{{1}{2}}\n"
+        "\\newlabel{sec:design}{{2}{5}}\n",
+        encoding="utf-8",
+    )
+    (paper_git_repo / "1-intro.tex").write_text(
+        "\\section{Introduction}\n"
+        "\\label{sec:intro}\n"
+        "Crucially, our novel framework gracefully degrades under heavy load.\n"
+        "The system achieves significant speedup over the baseline.\n"
+        "See Figure~\\ref{fig:arch} for an overview.\n",
+        encoding="utf-8",
+    )
+
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    # Inline PDF streaming endpoint returns application/pdf with inline Content-Disposition
+    pdf_resp = client.get(f"/api/repos/{repo_id}/pdf")
+    assert pdf_resp.status_code == 200, pdf_resp.text
+    assert pdf_resp.headers["content-type"].startswith("application/pdf")
+    assert "inline" in pdf_resp.headers.get("content-disposition", "").lower()
+    assert pdf_resp.content.startswith(b"%PDF-1.4")
+
+    # Context endpoint returns surrounding lines, highlighted target range, section title, and estimated page
+    ctx_resp = client.get(
+        f"/api/repos/{repo_id}/context",
+        params={"file": "1-intro.tex", "line_start": 3, "line_end": 4, "radius": 10},
+    )
+    assert ctx_resp.status_code == 200, ctx_resp.text
+    ctx = ctx_resp.json()
+    assert ctx["file"] == "1-intro.tex"
+    assert ctx["line_start"] == 3
+    assert ctx["line_end"] == 4
+    assert ctx["section_title"] == "Introduction"
+    assert ctx["pdf_available"] is True
+    assert ctx["estimated_page"] == 2
+    highlighted_nums = [ln["num"] for ln in ctx["lines"] if ln["highlight"]]
+    assert highlighted_nums == [3, 4]
+    assert any("Crucially" in ln["text"] for ln in ctx["lines"])
+
+    # Path-traversal attempts MUST be rejected with 400/403
+    for bad_path in ("../etc/passwd", "../../outside.tex", "/etc/passwd"):
+        traversal = client.get(
+            f"/api/repos/{repo_id}/context",
+            params={"file": bad_path, "line_start": 1, "line_end": 1},
+        )
+        assert traversal.status_code in (400, 403), (bad_path, traversal.status_code)
+
+    # Missing file inside repo returns 404
+    missing = client.get(
+        f"/api/repos/{repo_id}/context",
+        params={"file": "does-not-exist.tex", "line_start": 1, "line_end": 1},
+    )
+    assert missing.status_code == 404
+
+
+def test_agent_status_never_leaks_secrets(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret_token = "super-secret-csrf-token-999"
+    secret_addr = "127.0.0.1:59123"
+    secret_llm = "sk-never-leak-this-key"
+
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", secret_addr)
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", secret_token)
+    monkeypatch.setenv("PAPEROPS_LLM_API_KEY", secret_llm)
+
+    resp = client.get("/api/agent/status")
+    assert resp.status_code == 200, resp.text
+    raw_body = resp.text
+    assert secret_token not in raw_body
+    assert secret_addr not in raw_body
+    assert secret_llm not in raw_body
+
+    data = resp.json()
+    assert data["antigravity_connected"] is True
+    assert data["llm_configured"] is True
+    assert data["watcher_connected"] is False
+    assert data["watcher_state"] == "offline"
+    # Priority: watcher > llm > manual (never defaults to spawning Antigravity conversations)
+    assert data["mode"] == "llm"
+
+    # Watcher heartbeat elevates mode to "watcher"
+    hb = client.post("/api/watch/heartbeat", json={"repo_id": "*", "state": "listening"})
+    assert hb.status_code == 200
+    connected = client.get("/api/agent/status").json()
+    assert connected["watcher_connected"] is True
+    assert connected["watcher_state"] == "listening"
+    assert connected["mode"] == "watcher"
+
+    # Mark offline again and clear LLM env -> falls back to "manual"
+    client.post("/api/watch/heartbeat", json={"repo_id": "*", "state": "offline"})
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.delenv("PAPEROPS_LLM_API_KEY", raising=False)
+
+    offline = client.get("/api/agent/status").json()
+    assert offline["watcher_connected"] is False
+    assert offline["antigravity_connected"] is False
+    assert offline["llm_configured"] is False
+    assert offline["mode"] == "manual"
+
+
+def test_comments_crud_never_spawns_conversations_and_cli_inbox(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+
+    data_dir = tmp_path / "comments_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    client = TestClient(app)
+
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+    issue = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 2,
+            "source": "advisor",
+            "severity": "major",
+            "title": "精简引言中的冗余表达",
+            "rationale": "第一段表达偏模板化，建议改写为更直接的系统表述。",
+        },
+    ).json()
+    issue_id = issue["id"]
+
+    # 1. Basic CRUD (manual note, no agent trigger)
+    created = client.post(
+        f"/api/repos/{repo_id}/comments",
+        json={
+            "target_type": "issue",
+            "target_id": issue_id,
+            "body": "先记个备忘：这里保留原始数字。",
+            "kind": "comment",
+            "author": "user",
+            "trigger_agent": False,
+        },
+    )
+    assert created.status_code == 200, created.text
+    c1 = created.json()["comment"]
+    assert created.json()["dispatched"] is False
+    assert c1["status"] == "open"
+
+    listed = client.get(
+        f"/api/repos/{repo_id}/comments",
+        params={"target_type": "issue", "target_id": issue_id},
+    ).json()
+    assert len(listed) == 1 and listed[0]["id"] == c1["id"]
+
+    summary = client.get(f"/api/repos/{repo_id}/comments/summary").json()
+    assert summary[issue_id]["total"] == 1
+    assert summary[issue_id]["pending"] == 0
+
+    patched = client.patch(
+        f"/api/repos/{repo_id}/comments/{c1['id']}",
+        json={"body": "更新备忘：保留原始数字并缩短从句。"},
+    )
+    assert patched.status_code == 200
+    assert "缩短从句" in patched.json()["body"]
+
+    deleted = client.delete(f"/api/repos/{repo_id}/comments/{c1['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+    # 2. POST /comments with trigger_agent=True MUST NEVER call CreateConversation!
+    captured_calls: list[dict] = []
+
+    def _forbid_create_conversation(*args, **kwargs):
+        captured_calls.append({"args": args, "kwargs": kwargs})
+        raise AssertionError("POST /comments must NEVER spawn CreateConversation!")
+
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:49999")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "mock-csrf-secret")
+    monkeypatch.setenv("ANTIGRAVITY_PROJECT_ID", "proj_mock_01")
+    monkeypatch.setattr(
+        "paperops.llm_runner.dispatch_antigravity_conversation",
+        _forbid_create_conversation,
+    )
+    monkeypatch.setattr("paperops.llm_runner.httpx.post", _forbid_create_conversation)
+
+    queued_resp = client.post(
+        f"/api/repos/{repo_id}/comments",
+        json={
+            "target_type": "issue",
+            "target_id": issue_id,
+            "body": "帮我按这个方向提一个 Plan A/B 的最小修改 PR。",
+            "kind": "request_pr",
+            "author": "user",
+            "trigger_agent": True,
+            "model": "pro",
+        },
+    )
+    assert queued_resp.status_code == 200, queued_resp.text
+    assert captured_calls == []
+    payload = queued_resp.json()
+    assert payload["dispatched"] is False
+    assert payload["watcher_connected"] is False
+    assert payload["mode"] == "manual"
+    assert payload["conversation_id"] is None
+    pending_cid = payload["comment"]["id"]
+    assert payload["comment"]["status"] == "pending"
+
+    # 3. CLI: `paperops inbox`, `paperops comment list --pending`, and `paperops comment add --resolve-comment-id`
+    runner = CliRunner()
+    inbox_res = runner.invoke(cli_main, ["inbox", repo_id, "--json"])
+    assert inbox_res.exit_code == 0, inbox_res.output
+    inbox_items = json.loads(inbox_res.output)
+    assert len(inbox_items) == 1
+    assert inbox_items[0]["comment"]["id"] == pending_cid
+
+    list_res = runner.invoke(cli_main, ["comment", "list", repo_id, "--pending", "--json"])
+    assert list_res.exit_code == 0, list_res.output
+    pending_list = json.loads(list_res.output)
+    assert len(pending_list) == 1 and pending_list[0]["id"] == pending_cid
+
+    reply_res = runner.invoke(
+        cli_main,
+        [
+            "comment",
+            "add",
+            repo_id,
+            "--target-type",
+            "issue",
+            "--target-id",
+            issue_id,
+            "--author",
+            "agent",
+            "--kind",
+            "reply",
+            "--resolve-comment-id",
+            pending_cid,
+            "--body",
+            "已根据你的建议生成最小改动方案，请审阅。",
+            "--json",
+        ],
+    )
+    assert reply_res.exit_code == 0, reply_res.output
+
+    # Verify original pending comment is now marked answered
+    thread = client.get(
+        f"/api/repos/{repo_id}/comments",
+        params={"target_type": "issue", "target_id": issue_id},
+    ).json()
+    assert len(thread) == 2
+    by_id = {c["id"]: c for c in thread}
+    assert by_id[pending_cid]["status"] == "answered"
+
+
+@pytest.mark.asyncio
+async def test_watch_wait_instant_wakeup_and_status(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import time
+    import httpx
+
+    data_dir = tmp_path / "watch_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        repo = (
+            await ac.post(
+                "/api/repos",
+                json={
+                    "name": "WatchSys",
+                    "path": str(paper_git_repo),
+                    "main_tex": "main.tex",
+                    "bib_file": "references.bib",
+                    "venue": "OSDI",
+                },
+            )
+        ).json()
+        repo_id = repo["id"]
+
+        issue = (
+            await ac.post(
+                f"/api/repos/{repo_id}/issues",
+                json={
+                    "file": "1-intro.tex",
+                    "line_start": 3,
+                    "line_end": 4,
+                    "source": "advisor",
+                    "severity": "major",
+                    "title": "引言首段建议量化加速比",
+                    "rationale": "避免模糊表达，直接给出实测吞吐提升。",
+                },
+            )
+        ).json()
+        issue_id = issue["id"]
+
+        # Start long-poll watcher in background
+        t0 = time.monotonic()
+        wait_task = asyncio.create_task(
+            ac.get(f"/api/repos/{repo_id}/watch/wait", params={"timeout": 5})
+        )
+        await asyncio.sleep(0.1)
+
+        # While watcher is awaiting, /api/agent/status must report watcher_connected=True, state=listening
+        status = (await ac.get("/api/agent/status", params={"repo_id": repo_id})).json()
+        assert status["watcher_connected"] is True
+        assert status["watcher_state"] == "listening"
+        assert status["mode"] == "watcher"
+
+        # Posting a trigger_agent=True comment must wake the watcher immediately
+        comment_resp = await ac.post(
+            f"/api/repos/{repo_id}/comments",
+            json={
+                "target_type": "issue",
+                "target_id": issue_id,
+                "body": "帮我把这句话改成主动语态并给出方案 A/B。",
+                "kind": "request_pr",
+                "author": "user",
+                "trigger_agent": True,
+            },
+        )
+        assert comment_resp.status_code == 200
+        cdata = comment_resp.json()
+        assert cdata["watcher_connected"] is True
+        assert cdata["dispatched"] is True
+        assert cdata["mode"] == "watcher"
+        assert cdata["conversation_id"] is None
+
+        watch_resp = await asyncio.wait_for(wait_task, timeout=2.0)
+        elapsed = time.monotonic() - t0
+        assert watch_resp.status_code == 200
+        assert elapsed < 2.0, f"Watcher did not wake immediately (elapsed={elapsed:.2f}s)"
+
+        wdata = watch_resp.json()
+        assert wdata["event"] == "pending_comments"
+        assert wdata["repo_id"] == repo_id
+        assert len(wdata["comments"]) == 1
+        enriched = wdata["comments"][0]
+        assert enriched["id"] == cdata["comment"]["id"]
+        assert enriched["repo_name"] == "WatchSys"
+        assert enriched["target_title"] == "引言首段建议量化加速比"
+        assert enriched["target_file"] == "1-intro.tex"
+        assert enriched["target_line_start"] == 3
+        assert enriched["target_line_end"] == 4
+
+        # After waking on pending comments, status reflects working state
+        working_status = (
+            await ac.get("/api/agent/status", params={"repo_id": repo_id})
+        ).json()
+        assert working_status["watcher_connected"] is True
+        assert working_status["watcher_state"] == "working"
+
+
+def test_synctex_forward_boxes_and_inverse_lookup(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    import gzip
+    from paperops.latex_compiler import tex_to_pdf_boxes
+
+    # Scale: unit=1, mag=1000 => 1 pt = 65536 sp (1 bp = 65781.76 sp)
+    sp = 65782
+    synctex_content = "\n".join(
+        [
+            "SyncTeX Version:1",
+            f"Input:1:{paper_git_repo / 'main.tex'}",
+            f"Input:2:{paper_git_repo / '1-intro.tex'}",
+            f"Input:3:{paper_git_repo / '2-design.tex'}",
+            "Output:main.pdf",
+            "Magnification:1000",
+            "Unit:1",
+            "X Offset:0",
+            "Y Offset:0",
+            "Content:",
+            "{1",
+            # Left column line 2 at x=54bp, y=500bp, w=240bp, h=10bp, d=2bp
+            f"[2,2:{54 * sp},{500 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h2,2:{54 * sp},{500 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            # Right column line 3 at x=318bp, y=180bp, w=240bp, h=10bp, d=2bp
+            f"[2,3:{318 * sp},{180 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h2,3:{318 * sp},{180 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            "}1",
+            "{2",
+            f"[3,2:{54 * sp},{140 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h3,2:{54 * sp},{140 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            "}2",
+            "Postamble:",
+            "Count:6",
+        ]
+    )
+    synctex_path = paper_git_repo / "output" / "pdf" / "main.synctex.gz"
+    synctex_path.write_bytes(gzip.compress(synctex_content.encode("utf-8")))
+
+    # Direct helper check: two-column lines 2..3 must NOT merge across the gutter
+    boxes = tex_to_pdf_boxes(paper_git_repo, "1-intro.tex", 2, 3)
+    assert len(boxes) == 2
+    assert boxes[0]["page"] == 1
+    assert boxes[1]["page"] == 1
+    assert boxes[0]["x"] < 100 and boxes[0]["x"] + boxes[0]["width"] < 305
+    assert boxes[1]["x"] > 305
+
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    # Forward SyncTeX highlight boxes embedded inside /context response
+    ctx_resp = client.get(
+        f"/api/repos/{repo_id}/context",
+        params={"file": "1-intro.tex", "line_start": 2, "line_end": 3, "radius": 6},
+    )
+    assert ctx_resp.status_code == 200, ctx_resp.text
+    ctx = ctx_resp.json()
+    assert ctx["estimated_page"] == 1
+    assert len(ctx["highlight_boxes"]) == 2
+
+    # Inverse SyncTeX click on Page 1 left column -> 1-intro.tex line 2
+    inv_resp = client.get(
+        f"/api/repos/{repo_id}/synctex/inverse",
+        params={"page": 1, "x": 120.0, "y": 495.0, "radius": 6},
+    )
+    assert inv_resp.status_code == 200, inv_resp.text
+    inv = inv_resp.json()
+    assert inv["found"] is True
+    assert inv["file"] == "1-intro.tex"
+    assert inv["line"] == 2
+    assert inv["section_title"] == "Introduction"
+    assert "Crucially" in (inv["snippet"] or "")
+    assert inv["box"] is not None and inv["box"]["page"] == 1
+    assert len(inv["context_lines"]) >= 3
+
+    # Inverse SyncTeX click on Page 2 -> 2-design.tex line 2
+    inv2 = client.get(
+        f"/api/repos/{repo_id}/synctex/inverse",
+        params={"page": 2, "x": 100.0, "y": 136.0},
+    ).json()
+    assert inv2["found"] is True
+    assert inv2["file"] == "2-design.tex"
+    assert inv2["line"] == 2
+
+
+@pytest.mark.asyncio
+async def test_user_issue_creation_wakes_watcher_without_create_conversation(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import time
+    import httpx
+
+    data_dir = tmp_path / "user_issue_watch_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:49999")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "mock-csrf-secret")
+
+    def _forbid_create(*args, **kwargs):
+        raise AssertionError("POST /issues with trigger_agent must NEVER call CreateConversation!")
+
+    monkeypatch.setattr("paperops.llm_runner.dispatch_antigravity_conversation", _forbid_create)
+    monkeypatch.setattr("paperops.llm_runner.httpx.post", _forbid_create)
+
+    app = create_app(data_dir=data_dir)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        repo = (
+            await ac.post(
+                "/api/repos",
+                json={
+                    "name": "PdfAnnotateSys",
+                    "path": str(paper_git_repo),
+                    "main_tex": "main.tex",
+                    "bib_file": "references.bib",
+                    "venue": "SOSP",
+                },
+            )
+        ).json()
+        repo_id = repo["id"]
+
+        t0 = time.monotonic()
+        wait_task = asyncio.create_task(
+            ac.get(f"/api/repos/{repo_id}/watch/wait", params={"timeout": 5})
+        )
+        await asyncio.sleep(0.1)
+
+        create_resp = await ac.post(
+            f"/api/repos/{repo_id}/issues",
+            json={
+                "file_path": "1-intro.tex",
+                "line_start": 2,
+                "line_end": 2,
+                "source": "user",
+                "severity": "major",
+                "title": "PDF 批注：此处过渡太像模板句",
+                "rationale": "从 PDF 直接点击定位，希望改为更克制的系统论文写法。",
+                "initial_comment": "帮我按这个方向提一个 Plan A/B 的最小改动 PR。",
+                "comment_kind": "request_pr",
+                "trigger_agent": True,
+            },
+        )
+        assert create_resp.status_code == 200, create_resp.text
+        created = create_resp.json()
+        assert created["source"] == "user"
+        assert created["issue"]["file"] == "1-intro.tex"
+        assert created["comment"] is not None
+        assert created["comment"]["status"] == "pending"
+        assert created["watcher_connected"] is True
+
+        watch_resp = await asyncio.wait_for(wait_task, timeout=2.0)
+        assert time.monotonic() - t0 < 2.0
+        wdata = watch_resp.json()
+        assert wdata["event"] == "pending_comments"
+        assert wdata["review_language"] == "zh"
+        assert len(wdata["comments"]) == 1
+        assert wdata["comments"][0]["id"] == created["comment"]["id"]
+
+
+def test_dismiss_by_rule_and_bilingual_settings(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    audit = client.post(f"/api/repos/{repo_id}/audit?check_dblp=false")
+    assert audit.status_code == 200
+    issues = client.get(f"/api/repos/{repo_id}/issues?status=open").json()
+    target_issue = next((i for i in issues if i["rule_id"] == "builtin_crucially"), None)
+    assert target_issue is not None, f"Expected builtin_crucially in {[i['rule_id'] for i in issues]}"
+
+    mute_resp = client.post(
+        f"/api/repos/{repo_id}/issues/dismiss-by-rule",
+        json={"rule_id": "builtin_crucially", "disable_rule": True},
+    )
+    assert mute_resp.status_code == 200, mute_resp.text
+    mdata = mute_resp.json()
+    assert mdata["dismissed_count"] >= 1
+    assert mdata["rule_disabled"] is True
+    assert mdata["rule_id"] == "builtin_crucially"
+
+    # Open issues must no longer contain builtin_crucially, and the rule is disabled
+    remaining_open = client.get(f"/api/repos/{repo_id}/issues?status=open").json()
+    assert not any(i["rule_id"] == "builtin_crucially" for i in remaining_open)
+    rules = client.get("/api/rules").json()
+    crucially_rule = next(r for r in rules if r["id"] == "builtin_crucially")
+    assert crucially_rule["enabled"] is False
+
+    # Settings default & persistence + propagation into /api/agent/status
+    default_settings = client.get("/api/settings")
+    assert default_settings.status_code == 200
+    assert default_settings.json() == {"ui_language": "zh", "review_language": "zh"}
+
+    updated = client.patch(
+        "/api/settings",
+        json={"ui_language": "en", "review_language": "en"},
+    )
+    assert updated.status_code == 200
+    assert updated.json() == {"ui_language": "en", "review_language": "en"}
+    assert client.get("/api/settings").json() == {"ui_language": "en", "review_language": "en"}
+    assert client.get("/api/agent/status").json()["review_language"] == "en"
+
+
+def test_mcp_stdio_server_demo_and_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from click.testing import CliRunner
+    from paperops.cli import main as cli_main
+    from paperops.latex_compiler import pdf_to_tex_location, tex_to_pdf_boxes
+    from paperops.mcp_server import handle_jsonrpc_message
+
+    data_dir = tmp_path / "demo_home"
+    demo_dir = tmp_path / "vectorpulse_demo"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("PAPEROPS_HOME", str(data_dir))
+
+    runner = CliRunner()
+
+    # 1. `paperops connect list` smoke check
+    conn_res = runner.invoke(cli_main, ["connect", "list"])
+    assert conn_res.exit_code == 0, conn_res.output
+    for client_name in ("claude-code", "cursor", "codex", "opencode", "antigravity"):
+        assert client_name in conn_res.output.lower()
+
+    # 2. `paperops demo --setup-only --json` isolated in tmp_path
+    demo_res = runner.invoke(
+        cli_main,
+        ["demo", "--dir", str(demo_dir), "--setup-only", "--no-browser", "--json"],
+    )
+    assert demo_res.exit_code == 0, demo_res.output
+    demo_info = json.loads(demo_res.output)
+    repo_id = demo_info["repo"]["id"]
+    assert demo_info["repo"]["name"] == "VectorPulse (Demo)"
+    assert (demo_dir / "main.pdf").is_file()
+    assert (demo_dir / "main.synctex.gz").is_file()
+
+    # Verify forward & inverse SyncTeX work directly on the copied demo_assets
+    fwd_boxes = tex_to_pdf_boxes(demo_dir, "sections/1-intro.tex", 6, 7)
+    assert len(fwd_boxes) >= 1 and fwd_boxes[0]["page"] == 1
+    first_box = fwd_boxes[0]
+    inv = pdf_to_tex_location(
+        demo_dir,
+        page=first_box["page"],
+        x_pt=first_box["x"] + first_box["width"] * 0.5,
+        y_pt=first_box["y"] + first_box["height"] * 0.5,
+    )
+    assert inv["found"] is True
+    assert inv["file"] == "sections/1-intro.tex"
+
+    # Verify seeded issues, Advisor blame-locked PR, and Markdown comments via FastAPI
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+    issues = tc.get(f"/api/repos/{repo_id}/issues").json()
+    prs = tc.get(f"/api/repos/{repo_id}/prs").json()
+    comments = tc.get(f"/api/repos/{repo_id}/comments").json()
+    assert len(issues) >= 5
+    assert len(prs) >= 2
+    assert any(p["guard_blocked"] is True and p["protected_lines_hit"] >= 1 for p in prs)
+    assert len(comments) >= 2
+
+    # Add a pending comment so MCP `paperops_get_inbox` + `paperops_reply_comment` can resolve it
+    target_issue = issues[0]
+    pending_c = tc.post(
+        f"/api/repos/{repo_id}/comments",
+        json={
+            "target_type": "issue",
+            "target_id": target_issue["id"],
+            "body": "Please suggest a minimal wording fix here.",
+            "kind": "request_pr",
+            "author": "user",
+            "trigger_agent": True,
+        },
+    ).json()["comment"]
+
+    # 3. Built-in JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`)
+    init_resp = handle_jsonrpc_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        data_dir=data_dir,
+    )
+    assert init_resp is not None
+    assert init_resp["result"]["protocolVersion"] == "2024-11-05"
+
+    tools_resp = handle_jsonrpc_message(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        data_dir=data_dir,
+    )
+    assert tools_resp is not None
+    tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
+    expected_tools = {
+        "paperops_list_repos",
+        "paperops_audit_repo",
+        "paperops_get_inbox",
+        "paperops_get_context",
+        "paperops_list_issues",
+        "paperops_reply_comment",
+        "paperops_create_pr",
+        "paperops_check_blame_lock",
+    }
+    assert expected_tools.issubset(tool_names)
+
+    def _call_tool(req_id: int, name: str, arguments: dict) -> dict:
+        resp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            data_dir=data_dir,
+        )
+        assert resp is not None and "result" in resp, resp
+        assert resp["result"].get("isError") is not True, resp
+        return json.loads(resp["result"]["content"][0]["text"])
+
+    listed_repos = _call_tool(3, "paperops_list_repos", {})
+    assert any(r["id"] == repo_id for r in listed_repos["repos"])
+
+    inbox = _call_tool(4, "paperops_get_inbox", {"repo": repo_id})
+    inbox_list = inbox.get("pending") if "pending" in inbox else inbox.get("items", [])
+    assert any(item["comment"]["id"] == pending_c["id"] for item in inbox_list)
+
+    intro_text = (demo_dir / "sections" / "1-intro.tex").read_text(encoding="utf-8")
+    target_line = intro_text.splitlines()[14]  # line 15 (1-indexed)
+    created_pr = _call_tool(
+        5,
+        "paperops_create_pr",
+        {
+            "repo": repo_id,
+            "issue_id": target_issue["id"],
+            "file": "sections/1-intro.tex",
+            "line_start": 15,
+            "line_end": 15,
+            "plan_a_title": "Plan A: Quantify speedup range",
+            "plan_a_summary": "Clarify workload scope on line 15.",
+            "plan_a_text": target_line.replace("by up to 3.4", "by 2.3"),
+        },
+    )
+    pr_obj = created_pr.get("pr", created_pr)
+    assert pr_obj["id"].startswith("pr_")
+    # Strictly read-only: .tex file must NOT be modified by paperops_create_pr
+    assert (demo_dir / "sections" / "1-intro.tex").read_text(encoding="utf-8") == intro_text
+
+    reply = _call_tool(
+        6,
+        "paperops_reply_comment",
+        {
+            "repo": repo_id,
+            "target_type": "issue",
+            "target_id": target_issue["id"],
+            "body": "Proposed Plan A in the PR workbench for your review.",
+            "resolve_comment_id": pending_c["id"],
+            "linked_pr_id": pr_obj["id"],
+        },
+    )
+    reply_obj = reply.get("comment", reply)
+    assert reply_obj["linked_pr_id"] == pr_obj["id"]
+    inbox_after = _call_tool(7, "paperops_get_inbox", {"repo": repo_id})
+    inbox_after_list = inbox_after.get("pending") if "pending" in inbox_after else inbox_after.get("items", [])
+    assert not any(item["comment"]["id"] == pending_c["id"] for item in inbox_after_list)
+
+
+
+
+

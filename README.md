@@ -1,0 +1,289 @@
+<div align="center">
+
+# PaperOps
+
+**The Local-First, PR-Driven AI Review Workbench for LaTeX Papers — Bring Your Own Agent (BYOA)**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#core-guarantees)
+[![BYOA MCP + CLI](https://img.shields.io/badge/Agents-BYOA%20%28MCP%20%2B%20CLI%29-8B5CF6.svg)](#bring-your-own-agent-byoa)
+
+**English** | [**简体中文**](README.zh-CN.md)
+
+</div>
+
+---
+
+PaperOps brings software-engineering Pull Request discipline to academic LaTeX writing. Instead of pasting paragraphs into chat windows or letting AI agents silently rewrite your advisor's prose into generic AI slop, PaperOps combines **0-token deterministic auditing**, **PDF.js bidirectional SyncTeX**, **GitHub-style Issue/PR threads**, **Advisor `git blame` protection locks**, and **private taste distillation**—all powered by **whatever AI coding agent you already pay for**.
+
+<p align="center">
+  <img src="docs/assets/hero-split-pdf-synctex.png" alt="PaperOps Split-Pane PDF.js SyncTeX Highlight and Focused Grouped Issues" width="100%" />
+  <br />
+  <em>Focused Grouped Issues + Markdown Agent Discussion alongside PDF.js Canvas with column-aware SyncTeX line highlighting.</em>
+</p>
+
+---
+
+## 30-Second Quickstart
+
+Try the full interactive workbench immediately with the bundled, 100% synthetic two-column **`VectorPulse (Demo)`** paper (complete with pre-compiled PDF, SyncTeX coordinates, deterministic findings, a live Advisor `git blame` protection lock, Plan A/B diffs, and a Markdown discussion thread)—**no TeX Live, no API key, and no Node.js required** when installed from a built wheel:
+
+```bash
+# Install with pipx (or pip in a Python 3.11+ virtualenv)
+pipx install git+https://github.com/xzwj1699/PaperOps.git
+# Or from source:
+# git clone https://github.com/xzwj1699/PaperOps.git && cd PaperOps
+# bash scripts/build_dist.sh && pip install -e ".[dev]"
+
+# Launch the 30-second zero-config interactive demo at http://127.0.0.1:8789
+paperops demo
+```
+
+To review your own LaTeX paper repository:
+
+```bash
+paperops init
+
+paperops add-repo \
+  --name my-paper \
+  --path /path/to/your-latex-paper \
+  --main-tex main.tex \
+  --bib-file references.bib \
+  --venue OSDI \
+  --advisor "Prof. Advisor"
+
+paperops audit --repo my-paper          # 0-token offline audit (add --dblp for online arXiv check)
+paperops serve --host 127.0.0.1 --port 8789
+```
+
+---
+
+## Visual Tour
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/click-to-annotate.png" alt="PDF.js Click-to-Annotate Inverse SyncTeX" width="100%" />
+      <br />
+      <strong>Click-to-Annotate (PDF → TeX Inverse SyncTeX)</strong><br />
+      Enable <em>Annotate</em> mode (or <code>Alt+Click</code>) anywhere on the PDF canvas to resolve exact <code>file:line</code> coordinates via pure-Python <code>.synctex.gz</code> parsing, file a <code>user</code> Issue, or wake your live agent directly.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/pr-plan-ab-diff.png" alt="Plan A / Plan B PR Diff Workbench with Advisor Protection Lock" width="100%" />
+      <br />
+      <strong>Plan A / Plan B PR Workbench + Advisor Lock</strong><br />
+      Compare conservative minimal-diff (Plan A) vs. tighter rewrite (Plan B) with word-level diffs, automatic Advisor <code>git blame</code> lock warnings, conflict-checked Apply, 1-click Undo, and Reject-to-Rule taste distillation.
+    </td>
+  </tr>
+</table>
+
+---
+
+## Why PaperOps? (vs. Overleaf & ChatGPT)
+
+| Capability | Overleaf | ChatGPT / Web LLM | **PaperOps** |
+| --- | :---: | :---: | :---: |
+| **Zero-token LaTeX / BibTeX / DBLP / Double-Blind audit** | Basic syntax only | Burns tokens, misses files | **Deterministic 0-token auditors + DBLP upgrader** |
+| **Strict read-only review + Plan A/B minimal diffs** | Manual edits | Rewrites whole paragraphs | **Side-by-side / Unified Plan A & B + 1-click Undo** |
+| **Advisor `git blame` protection lock** | No | No | **Blocks >35% rewrite of advisor-authored lines** |
+| **Bidirectional SyncTeX (Highlight + Click-to-Annotate)** | Editor jump only | No PDF awareness | **PDF.js canvas overlays + Click-to-Issue popover** |
+| **GitHub-style Issue/PR threads with live agent** | Static comments | Disconnected chat history | **Threaded Markdown discussion + `paperops watch` / MCP** |
+| **Learns your personal & advisor writing taste privately** | No | Lost across chats | **Reject-to-Rule distilled into private `~/.paperops/`** |
+| **Bring Your Own Agent (zero extra API billing)** | Paid add-on | Separate subscription | **Native MCP + CLI + Live Watch for your existing agent** |
+
+---
+
+## Bring Your Own Agent (BYOA)
+
+PaperOps ships a zero-dependency **JSON-RPC 2.0 stdio MCP server (`paperops mcp`)**, a JSON-first **CLI (`paperops`)**, and ready-to-use templates in [`integrations/`](integrations/). Run `paperops connect <client>` to print copy-ready setup snippets:
+
+| AI Agent / IDE | Transport | Quick Setup | Template |
+| --- | --- | --- | --- |
+| **Antigravity** | Single-Conversation Live Watch (`paperops watch`) + Skill | `paperops connect antigravity --install` | [`skills/paperops/SKILL.md`](skills/paperops/SKILL.md) |
+| **Claude Code** | Standard stdio MCP (`paperops mcp`) | `claude mcp add paperops -- paperops mcp` | [`integrations/claude-code/CLAUDE.md`](integrations/claude-code/CLAUDE.md) |
+| **Cursor** | Standard stdio MCP + `.mdc` Rule | Copy to `.cursor/mcp.json` & `.cursor/rules/` | [`integrations/cursor/`](integrations/cursor/) |
+| **OpenAI Codex CLI** | Standard stdio MCP / CLI | `paperops connect codex` | [`integrations/codex/AGENTS.md`](integrations/codex/AGENTS.md) |
+| **OpenCode** | Standard stdio MCP / CLI | `paperops connect opencode` | [`integrations/opencode/AGENTS.md`](integrations/opencode/AGENTS.md) |
+
+### Built-in MCP Tools (`paperops mcp`)
+
+Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 8 safe review tools:
+
+| MCP Tool | Purpose |
+| --- | --- |
+| `paperops_list_repos` | List registered paper repos + active `review_language` (`zh` / `en`) |
+| `paperops_audit_repo` | Run 0-token LaTeX, BibTeX (`run_dblp`), double-blind, and style audits |
+| `paperops_get_inbox` | Fetch pending author comments enriched with target Issue/PR, `review_language`, and LaTeX context |
+| `paperops_get_context` | Read surrounding `.tex` lines + estimated PDF page + SyncTeX `highlight_boxes` |
+| `paperops_list_issues` | Filter open/resolved issues by `source` or `severity` |
+| `paperops_check_blame_lock` | Check Advisor `git blame` protection on a file/line span before drafting edits |
+| `paperops_create_pr` | Submit Plan A / Plan B minimal-diff PRs into SQLite (never mutates `.tex` on disk) |
+| `paperops_reply_comment` | Post a Markdown reply into an Issue/PR thread (`resolve_comment_id`, optional `linked_pr_id`) |
+
+---
+
+## Core Guarantees
+
+1. **Strict Read-Only `.tex` During Review**: Agents file findings (`paperops issue add`) and propose Plan A / Plan B diffs (`paperops pr create` / `paperops_create_pr`). Your manuscript on disk is only modified when **you** click **Approve & Apply** (with verbatim conflict checking and SQLite backup snapshots for 1-click **Revert**).
+2. **Advisor `git blame` Protection Lock**: Automatically inspects `git blame --line-porcelain` (for `--advisor` authors) and `git diff <base_ref>`. Any PR touching protected lines with a **>35% word-level rewrite ratio** sets `guard_blocked: true` and refuses apply unless you explicitly pass `--force`.
+3. **0-Token Deterministic Auditors & Focused Grouping**: Scans `.log` for `Overfull \hbox`, unreferenced `\label{fig:|tab:|eq:}`, repeated words, parenthetical density (>3.0/100 words), em-dash overuse, terminology drift, BibTeX duplicates/missing fields/arXiv preprints (`--dblp` formal-venue lookup), and double-blind PDF/uncommented-`.tex` anonymity leaks. High-signal issues stay on top while repetitive `Minor`/`Style` findings collapse by `rule_id` with **1-click Mute Rule**.
+4. **PDF.js Bidirectional SyncTeX (Zero TeX Live Required)**: Pure-Python `.synctex(.gz)` coordinate engine renders column-aware amber highlight overlays on Retina PDF.js canvases and maps `Annotate` / `Alt+Click` clicks straight back to `.tex` `file:line`.
+5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
+6. **Bilingual `中文 / EN` Workbench**: Toggle the UI and agent `review_language` between Chinese and English (`GET/PATCH /api/settings`) while always preserving quoted paper excerpts and LaTeX diffs verbatim in English.
+
+---
+
+## Architecture
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│  PaperOps Local Web Workbench (React 19 + PDF.js + Tailwind v4, :8789)     │
+│  [Overview & Sections] [Focused Issues] [PR Diff A/B] [Bib/Anon] [Rules]   │
+│  + Resizable PDF.js Split-Pane (SyncTeX Highlights & Click-to-Annotate)    │
+└───────────────────────────────┬────────────────────────────────────────────┘
+                                │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
+┌───────────────────────────────▼────────────────────────────────────────────┐
+│  FastAPI Backend (`backend/paperops`)                                      │
+│  ├── Deterministic Auditors (`latex_audit`, `bib_audit`, `anon_audit`)     │
+│  ├── Bidirectional SyncTeX Engine (`latex_compiler`: forward + inverse)    │
+│  ├── Advisor Blame Guard (`blame_guard`: git blame / git diff lock)        │
+│  ├── Minimal-Diff Patcher (`patcher`: conflict check + SQLite backup)      │
+│  ├── Live Single-Conversation Watcher (`paperops watch`: <50ms long-poll)  │
+│  └── Taste Distiller (`distiller`: transcripts & PR rejection -> rules)    │
+└───────────────┬───────────────────────────────────┬────────────────────────┘
+                │ Read-only / Approved PR Patches   │ Private Local State
+┌───────────────▼───────────────┐   ┌───────────────▼────────────────────────┐
+│  Your LaTeX Paper Repo(s)     │   │  ~/.paperops/  (PAPEROPS_DATA_DIR)     │
+│  main.tex, sections/*.tex,    │   │  ├── paperops.db (SQLite WAL)          │
+│  references.bib               │   │  ├── settings.json (ui/review lang)    │
+└───────────────────────────────┘   │  └── profiles/                         │
+                                    │      ├── personal.yaml                 │
+                                    │      ├── advisor.yaml                  │
+                                    │      └── builtin_overrides.yaml        │
+                                    └────────────────────────────────────────┘
+```
+
+---
+
+## CLI Reference
+
+Every operational command supports `--json` for agent and CI scripting.
+
+```bash
+# Quickstart demo, MCP server & client setup
+paperops demo [--port 8789] [--dir PATH] [--no-browser] [--reset] [--setup-only] [--json]
+paperops mcp [--data-dir PATH]
+paperops connect [list|claude-code|cursor|codex|opencode|antigravity] [--install]
+
+# Workspace setup, deterministic audit & compile check
+paperops init [--data-dir PATH]
+paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
+  [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
+paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]
+paperops compile [--repo ID_OR_NAME] [--check-only] [--json]
+paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
+paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
+
+# Structured issues
+paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user] \
+  [--severity critical|major|minor|style] [--status open|pr_ready|resolved|rejected|dismissed] [--json]
+paperops issue add [--repo ID_OR_NAME] --file FILE --line-start N [--line-end M] \
+  --source advisor --severity major --title "..." [--rationale "..."] [--snippet "..."] [--json]
+paperops issue dismiss <ISSUE_ID> [--status dismissed|resolved|rejected|open] [--json]
+
+# Minimal-diff Plan A / Plan B PRs (supports --original-file / --plan-a-file / --plan-b-file)
+paperops pr list [--repo ID_OR_NAME] [--status open|applied|rejected|reverted] [--json]
+paperops pr create [--repo ID_OR_NAME] [--issue-id ID] --file FILE --line-start N [--line-end M] \
+  --persona advisor --original "..." --plan-a-title "..." --plan-a "..." \
+  [--plan-b-title "..." --plan-b "..."] [--selected A|B] [--json]
+paperops pr apply <PR_ID> [--option A|B] [--force] [--json]
+paperops pr revert <PR_ID> [--json]
+paperops pr reject <PR_ID> --reason "..." [--distill --save-rule --scope personal|advisor] [--json]
+
+# GitHub-style comment threads, inbox & single-conversation live watcher
+paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-wait 3600] [--timeout 25] [--json]
+paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
+paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
+paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
+  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] --body "..." [--json]
+
+# Private taste distillation
+paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]
+```
+
+### Environment Variables
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` | Private directory for `paperops.db`, `settings.json`, and `profiles/*.yaml` | `~/.paperops` |
+| `PAPEROPS_LLM_API_KEY` | Optional OpenAI-compatible API key (standalone/CI mode only) | _(unset)_ |
+| `PAPEROPS_LLM_BASE_URL` | Optional OpenAI-compatible API base URL | `https://api.openai.com/v1` |
+| `PAPEROPS_LLM_MODEL` | Optional model identifier | `gpt-4o-mini` |
+
+---
+
+## macOS Always-On Daemon (`launchd`)
+
+Keep the PaperOps Web Workbench running automatically across logins on macOS (`http://127.0.0.1:8789`):
+
+```bash
+# Install and start ~/Library/LaunchAgents/com.paperops.daemon.plist
+bash scripts/install_launchd.sh
+
+# Check daemon status and logs (~/.paperops/daemon.{out,err}.log)
+launchctl list | grep com.paperops.daemon
+curl -sf http://127.0.0.1:8789/api/health
+
+# Stop and remove the launchd daemon
+bash scripts/uninstall_launchd.sh
+```
+
+---
+
+## GitHub Action (`paperops-review.yml`)
+
+Add automated 0-token deterministic LaTeX/BibTeX/double-blind PR review comments to any paper repository using [`.github/workflows/paperops-review.yml`](.github/workflows/paperops-review.yml):
+
+```yaml
+name: LaTeX Paper Audit
+on:
+  pull_request:
+    paths: ["**/*.tex", "**/*.bib"]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    uses: xzwj1699/PaperOps/.github/workflows/paperops-review.yml@main
+    with:
+      paper-path: "."
+      main-tex: "main.tex"
+      bib-file: "references.bib"
+      venue: "OSDI"
+      check-dblp: false
+      fail-on-critical: true
+```
+
+---
+
+## Development & Packaging
+
+```bash
+# Build frontend + sync into backend/paperops/_web_dist/ (for single-package wheel)
+bash scripts/build_dist.sh
+
+# Run full pytest suite
+pytest -v
+
+# Build a self-contained Node-free Python wheel
+pip wheel --no-deps .
+```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

@@ -1,0 +1,26 @@
+\section{Evaluation and Discussion}
+\label{sec:eval}
+
+We evaluate \textsc{VectorPulse} on a single-socket server equipped with a 32-core CPU, 64\,GB DRAM, and a PCIe Gen4 NVMe SSD (7.0\,GB/s sequential read, 1.1M random 4\,KB IOPS).
+We benchmark two standard workloads: a 10M-vector 128-dimensional dataset (SIFT-10M scale) and a 100M-vector 768-dimensional dense embedding corpus (100M-Emb), measuring query throughput (QPS), P99 latency, and SSD read amplification at 95\% recall@10.
+
+\subsection{End-to-End Query Performance}
+\label{sec:e2e}
+
+On 100M-Emb under a 16\,GB DRAM cap, \textsc{VectorPulse} achieves 1.85\,ms median latency and 4.12\,ms P99 latency at 6,400\,QPS.
+Compared with DiskANN~\cite{subramanya2019diskann} at the same recall target and memory budget, co-packed 4\,KB blocks cut average SSD page reads per query from 28.4 to 11.2, reducing P99 latency by 2.9$\times$.
+Relative to SPANN~\cite{chen2021spann}, \textsc{VectorPulse} avoids long posting-list tail scans on skewed queries, lowering P99 latency by 2.3$\times$ while using 18\% less flash space.
+Against the asynchronous baseline FlashVec~\cite{zhang2025flashvec}, locality-aware packing reduces unnecessary 4\,KB fetches by 34\%, improving peak throughput by 1.45$\times$ under 32 concurrent clients.
+
+\subsection{Ablation Study}
+\label{sec:ablation}
+
+Disabling locality-aware 4\,KB packing increases mean SSD reads per query by 1.8$\times$ and degrades P99 latency from 4.12\,ms to 7.40\,ms.
+Replacing the adaptive scheduler in Eq.~(\ref{eq:prefetch}) with a static beam width of 8 yields comparable single-client latency (1.92\,ms) but causes P99 latency to spike to 11.6\,ms at 64 concurrent threads due to NVMe submission queue saturation.
+Pinning the upper 6\% of navigation nodes in DRAM eliminates 68\% of hot-page flash reads with under 900\,MB of additional memory.
+
+\subsection{Limitations and Future Work}
+\label{sec:limitations}
+
+Our current prototype focuses on static read-heavy snapshots and does not yet implement online deletes or background compaction.
+We leave dynamic graph maintenance and multi-tenant I/O isolation to future work.

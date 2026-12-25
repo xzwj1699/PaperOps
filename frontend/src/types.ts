@@ -1,0 +1,298 @@
+export type IssueSource = 'audit' | 'advisor' | 'pc' | 'de_ai' | 'bib' | 'anon' | 'user'
+export type IssueSeverity = 'critical' | 'major' | 'minor' | 'style'
+export type IssueStatus = 'open' | 'pr_ready' | 'resolved' | 'rejected' | 'dismissed'
+export type PRStatus = 'open' | 'applied' | 'rejected' | 'reverted'
+export type SectionStatus = 'unreviewed' | 'in_progress' | 'verified'
+export type RuleScope = 'builtin' | 'personal' | 'advisor'
+export type RuleCategory =
+  | 'banned_term'
+  | 'punctuation'
+  | 'structure'
+  | 'claim'
+  | 'figure'
+  | 'custom'
+
+export type NavTab = 'overview' | 'issues' | 'prs' | 'bib-anon' | 'rules'
+
+export interface PaperRepo {
+  id: string
+  name: string
+  path: string
+  main_tex: string
+  bib_file: string
+  venue: string
+  advisor_authors: string[]
+  base_ref?: string | null
+  created_at: string
+}
+
+export interface CreateRepoPayload {
+  name: string
+  path: string
+  main_tex: string
+  bib_file: string
+  venue: string
+  advisor_authors: string[]
+  base_ref?: string | null
+}
+
+export interface Issue {
+  id: string
+  repo_id: string
+  file: string
+  line_start: number
+  line_end: number
+  source: IssueSource
+  severity: IssueSeverity
+  rule_id: string
+  title: string
+  rationale: string
+  snippet: string
+  status: IssueStatus
+  created_at: string
+}
+
+export interface CreateIssuePayload {
+  file?: string
+  file_path?: string
+  line_start: number
+  line_end?: number
+  source?: IssueSource
+  severity?: IssueSeverity
+  rule_id?: string
+  title: string
+  rationale: string
+  snippet?: string
+  initial_comment?: string
+  comment_kind?: CommentKind
+  trigger_agent?: boolean
+}
+
+export interface CreateIssueResponse {
+  issue: Issue
+  comment?: ReviewComment | null
+  watcher_connected?: boolean
+}
+
+export interface DismissByRuleResponse {
+  dismissed_count: number
+  rule_disabled: boolean
+  rule_id: string
+}
+
+export interface AppSettings {
+  ui_language: 'zh' | 'en'
+  review_language: 'zh' | 'en'
+}
+
+export interface PROption {
+  label: 'A' | 'B' | string
+  title: string
+  summary: string
+  original_text: string
+  proposed_text: string
+  unified_diff: string
+}
+
+export interface PRProposal {
+  id: string
+  repo_id: string
+  issue_id?: string | null
+  file: string
+  line_start: number
+  line_end: number
+  author_persona: string
+  options: PROption[]
+  selected_option: 'A' | 'B' | string
+  protected_lines_hit: number
+  protected_ratio: number
+  guard_blocked: boolean
+  status: PRStatus
+  reject_reason?: string | null
+  backup_snapshot?: string | null
+  created_at: string
+}
+
+export interface SectionState {
+  repo_id: string
+  file: string
+  title: string
+  status: SectionStatus
+  open_issues: number
+  updated_at?: string
+}
+
+export interface StyleRule {
+  id: string
+  scope: RuleScope
+  category: RuleCategory
+  pattern: string
+  description: string
+  severity: IssueSeverity
+  enabled: boolean
+  source_note?: string
+}
+
+export interface CreateRulePayload {
+  id?: string
+  scope: RuleScope
+  category: RuleCategory
+  pattern: string
+  description: string
+  severity: IssueSeverity
+  enabled?: boolean
+  source_note?: string
+}
+
+export interface CompileReport {
+  repo_id?: string
+  ok: boolean
+  engine: string
+  pdf_path?: string | null
+  pages?: number | null
+  overfull_count: number
+  overfull_lines: string[]
+  warnings_count: number
+  log_tail: string
+  compiled_at: string
+}
+
+export interface OverviewStats {
+  open_issues: number
+  critical_issues: number
+  open_prs: number
+  applied_prs: number
+  verified_sections: number
+  total_sections: number
+  bib_issues?: number
+  anon_issues?: number
+}
+
+export interface RepoOverview {
+  repo: PaperRepo
+  stats: OverviewStats
+  sections: SectionState[]
+  last_compile: CompileReport | null
+  bib_issues_count?: number
+  anon_issues_count?: number
+}
+
+export interface AuditResult {
+  created: number
+  total_open: number
+}
+
+export interface RejectPRResponse {
+  pr: PRProposal
+  proposed_rule?: StyleRule | null
+}
+
+export interface AgentPromptRequest {
+  repo_id: string
+  mode: 'review' | 'pr'
+  personas: string[]
+  section_file?: string
+  issue_ids?: string[]
+}
+
+export interface AgentPromptResponse {
+  prompt: string
+}
+
+export interface ContextLine {
+  num: number
+  text: string
+  highlight: boolean
+}
+
+export interface HighlightBox {
+  page: number
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface FileContextResponse {
+  file: string
+  line_start: number
+  line_end: number
+  lines: ContextLine[]
+  estimated_page: number | null
+  section_title: string | null
+  pdf_available: boolean
+  highlight_boxes?: HighlightBox[]
+}
+
+export interface InverseSyncTexResponse {
+  found: boolean
+  file: string | null
+  line: number | null
+  snippet: string | null
+  section_title: string | null
+  context_lines: ContextLine[]
+  box: HighlightBox | null
+}
+
+export type CommentTargetType = 'issue' | 'pr'
+export type CommentAuthor = 'user' | 'agent' | 'advisor'
+export type CommentKind = 'comment' | 'reply' | 'request_pr' | 'request_changes' | 'decision'
+export type CommentStatus = 'open' | 'pending' | 'answered'
+
+export interface ReviewComment {
+  id: string
+  repo_id: string
+  target_type: CommentTargetType
+  target_id: string
+  author: CommentAuthor
+  kind: CommentKind
+  body: string
+  status: CommentStatus
+  linked_pr_id?: string | null
+  conversation_id?: string | null
+  created_at: string
+}
+
+export type WatcherState = 'listening' | 'working' | 'offline'
+
+export interface AgentStatus {
+  watcher_connected: boolean
+  watcher_state: WatcherState
+  antigravity_connected: boolean
+  llm_configured: boolean
+  mode: 'watcher' | 'llm' | 'manual' | 'antigravity'
+  review_language?: 'zh' | 'en'
+}
+
+export interface CreateCommentPayload {
+  target_type: CommentTargetType
+  target_id: string
+  body: string
+  kind?: CommentKind
+  author?: CommentAuthor
+  trigger_agent?: boolean
+  model?: string
+}
+
+export interface CreateCommentResponse {
+  comment: ReviewComment
+  dispatched: boolean
+  mode: 'watcher' | 'antigravity' | 'llm' | 'manual' | string
+  watcher_connected?: boolean
+  conversation_id?: string | null
+  fallback_prompt?: string | null
+}
+
+export interface DispatchPendingResponse {
+  dispatched: boolean
+  count?: number
+  dispatched_count?: number
+  mode?: string
+  conversation_id?: string | null
+  fallback_prompt?: string | null
+}
+
+export interface CommentCountSummary {
+  total: number
+  pending: number
+}

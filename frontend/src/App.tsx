@@ -1,0 +1,1172 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  BookMarked,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  FolderGit2,
+  GitPullRequest,
+  Hammer,
+  LayoutDashboard,
+  Loader2,
+  PanelRight,
+  Plus,
+  RefreshCw,
+  ScanSearch,
+  Shield,
+  Sliders,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
+import { api } from './api/client'
+import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
+import { AddRepoModal } from './components/AddRepoModal'
+import { AgentPromptModal } from './components/AgentPromptModal'
+import { PdfSplitPane } from './components/PdfSplitPane'
+import { ToastContainer, type ToastItem } from './components/Toast'
+import { useI18n } from './i18n'
+import type {
+  AgentStatus,
+  CommentCountSummary,
+  CreateIssuePayload,
+  CreateRepoPayload,
+  CreateRulePayload,
+  HighlightBox,
+  Issue,
+  IssueStatus,
+  NavTab,
+  PaperRepo,
+  PRProposal,
+  RepoOverview,
+  ReviewComment,
+  SectionStatus,
+  StyleRule,
+} from './types'
+import { BibAnonView } from './views/BibAnonView'
+import { IssuesView } from './views/IssuesView'
+import { OverviewView } from './views/OverviewView'
+import { PRWorkbenchView } from './views/PRWorkbenchView'
+import { RulesStudioView } from './views/RulesStudioView'
+
+const STORAGE_REPO_KEY = 'paperops.activeRepoId'
+
+const NAV_ITEMS: Array<{
+  id: NavTab
+  labelKey: string
+  icon: typeof LayoutDashboard
+}> = [
+  { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
+  { id: 'issues', labelKey: 'nav.issues', icon: AlertCircle },
+  { id: 'prs', labelKey: 'nav.prs', icon: GitPullRequest },
+  { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: BookMarked },
+  { id: 'rules', labelKey: 'nav.rules', icon: Sliders },
+]
+
+export default function App() {
+  const { lang, setLang, t } = useI18n()
+
+  const [repos, setRepos] = useState<PaperRepo[]>([])
+  const [activeRepoId, setActiveRepoId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_REPO_KEY)
+    } catch {
+      return null
+    }
+  })
+  const [activeTab, setActiveTab] = useState<NavTab>('overview')
+
+  const [overview, setOverview] = useState<RepoOverview | null>(null)
+  const [issues, setIssues] = useState<Issue[]>([])
+  const [prs, setPrs] = useState<PRProposal[]>([])
+  const [rules, setRules] = useState<StyleRule[]>([])
+  const [repoComments, setRepoComments] = useState<ReviewComment[]>([])
+  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
+  const [dispatchingPending, setDispatchingPending] = useState(false)
+  const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
+  const [focusPrId, setFocusPrId] = useState<string | null>(null)
+  const [focusIssueId, setFocusIssueId] = useState<string | null>(null)
+  const pendingMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const [loadingRepoData, setLoadingRepoData] = useState(false)
+  const [loadingRules, setLoadingRules] = useState(false)
+  const [runningAudit, setRunningAudit] = useState(false)
+  const [runningDblp, setRunningDblp] = useState(false)
+  const [compiling, setCompiling] = useState(false)
+
+  // Split-Pane PDF Viewer state
+  const [pdfPaneOpen, setPdfPaneOpen] = useState(false)
+  const [pdfUserToggled, setPdfUserToggled] = useState(false)
+  const [pdfPage, setPdfPage] = useState(1)
+  const [pdfDetectedTotalPages, setPdfDetectedTotalPages] = useState<number | null>(null)
+  const [pdfNonce, setPdfNonce] = useState(1)
+  const [pdfFocusLabel, setPdfFocusLabel] = useState<string | null>(null)
+  const [highlightBoxes, setHighlightBoxes] = useState<HighlightBox[]>([])
+  const [pdfWidthPct, setPdfWidthPct] = useState(46)
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false)
+  const workspaceSplitRef = useRef<HTMLDivElement | null>(null)
+
+  // Modals
+  const [addRepoOpen, setAddRepoOpen] = useState(false)
+  const [promptModalState, setPromptModalState] = useState<{
+    open: boolean
+    mode: 'review' | 'pr'
+    sectionFile?: string
+    issueIds?: string[]
+  }>({ open: false, mode: 'review' })
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const pushToast = useCallback(
+    (type: ToastItem['type'], title: string, detail?: string) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, detail }])
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id))
+      }, 4500)
+    },
+    [],
+  )
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const loadRules = useCallback(async () => {
+    setLoadingRules(true)
+    try {
+      const list = await api.listRules()
+      setRules(list)
+    } catch (err) {
+      pushToast('error', '加载规则库失败', err instanceof Error ? err.message : undefined)
+    } finally {
+      setLoadingRules(false)
+    }
+  }, [pushToast])
+
+  const loadRepos = useCallback(async () => {
+    try {
+      const list = await api.listRepos()
+      setRepos(list)
+      setActiveRepoId((prev) => {
+        if (prev && list.some((r) => r.id === prev)) return prev
+        return list[0]?.id ?? null
+      })
+    } catch (err) {
+      pushToast('error', '无法连接 PaperOps 后端', err instanceof Error ? err.message : undefined)
+    }
+  }, [pushToast])
+
+  const loadAgentStatus = useCallback(async (repoId?: string | null) => {
+    try {
+      const status = await api.getAgentStatus(repoId)
+      setAgentStatus(status)
+    } catch {
+      setAgentStatus(null)
+    }
+  }, [])
+
+  const loadRepoComments = useCallback(async (repoId: string) => {
+    try {
+      const list = await api.listComments(repoId)
+      setRepoComments(list)
+    } catch {
+      // Keep UI resilient if comments endpoint is not yet ready
+    }
+  }, [])
+
+  const loadRepoWorkspace = useCallback(
+    async (repoId: string) => {
+      setLoadingRepoData(true)
+      try {
+        const [ov, iss, prList, cmts] = await Promise.all([
+          api.getOverview(repoId),
+          api.listIssues(repoId),
+          api.listPRs(repoId),
+          api.listComments(repoId).catch(() => [] as ReviewComment[]),
+        ])
+        setOverview(ov)
+        setIssues(iss)
+        setPrs(prList)
+        setRepoComments(cmts)
+      } catch (err) {
+        pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
+      } finally {
+        setLoadingRepoData(false)
+      }
+    },
+    [pushToast],
+  )
+
+  // Initial load
+  useEffect(() => {
+    void loadRepos()
+    void loadRules()
+  }, [loadRepos, loadRules])
+
+  // Poll live watcher / agent status lightly every 5s (plus on mount & repo switch)
+  useEffect(() => {
+    void loadAgentStatus(activeRepoId)
+    const timer = window.setInterval(() => {
+      void loadAgentStatus(activeRepoId)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [activeRepoId, loadAgentStatus])
+
+  // Close pending menu on outside click
+  useEffect(() => {
+    if (!pendingMenuOpen) return
+    const handleClick = (e: MouseEvent) => {
+      if (pendingMenuRef.current && !pendingMenuRef.current.contains(e.target as Node)) {
+        setPendingMenuOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', handleClick)
+    return () => window.removeEventListener('mousedown', handleClick)
+  }, [pendingMenuOpen])
+
+  // Persist active repo & reload its data
+  useEffect(() => {
+    try {
+      if (activeRepoId) localStorage.setItem(STORAGE_REPO_KEY, activeRepoId)
+      else localStorage.removeItem(STORAGE_REPO_KEY)
+    } catch {
+      // ignore
+    }
+    setPdfPage(1)
+    setPdfDetectedTotalPages(null)
+    setPdfFocusLabel(null)
+    setHighlightBoxes([])
+    setPdfNonce((n) => n + 1)
+    if (activeRepoId) {
+      void loadRepoWorkspace(activeRepoId)
+    } else {
+      setOverview(null)
+      setIssues([])
+      setPrs([])
+      setRepoComments([])
+    }
+  }, [activeRepoId, loadRepoWorkspace])
+
+  const compile = overview?.last_compile ?? null
+  const pdfAvailable = Boolean(compile?.pdf_path)
+
+  // Default split-pane PDF ON on wide screens (>=1280px) when PDF is available
+  useEffect(() => {
+    if (pdfUserToggled) return
+    if (pdfAvailable && typeof window !== 'undefined' && window.innerWidth >= 1280) {
+      setPdfPaneOpen(true)
+    }
+  }, [pdfAvailable, pdfUserToggled])
+
+  // Draggable split divider handler
+  useEffect(() => {
+    if (!isDraggingSplit) return
+    const handleMouseMove = (e: MouseEvent) => {
+      const container = workspaceSplitRef.current
+      if (!container) return
+      const rect = container.getBoundingClientRect()
+      if (rect.width <= 0) return
+      const rightPx = rect.right - e.clientX
+      const pct = Math.min(64, Math.max(24, (rightPx / rect.width) * 100))
+      setPdfWidthPct(pct)
+    }
+    const handleMouseUp = () => {
+      setIsDraggingSplit(false)
+    }
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+    }
+  }, [isDraggingSplit])
+
+  const handleTogglePdfPane = () => {
+    setPdfUserToggled(true)
+    setPdfPaneOpen((v) => !v)
+  }
+
+  const handleJumpToPdf = useCallback(
+    (
+      page: number | null | undefined,
+      opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
+    ) => {
+      if (page != null && page >= 1) {
+        const total = compile?.pages ?? pdfDetectedTotalPages
+        const clamped = total && total > 0 ? Math.min(total, Math.floor(page)) : Math.floor(page)
+        setPdfPage(clamped)
+      }
+      if (opts?.label !== undefined) {
+        setPdfFocusLabel(opts.label)
+      }
+      if (opts?.highlightBoxes !== undefined) {
+        setHighlightBoxes(opts.highlightBoxes)
+      }
+      if (opts?.openPane) {
+        setPdfUserToggled(true)
+        setPdfPaneOpen(true)
+      }
+    },
+    [compile?.pages, pdfDetectedTotalPages],
+  )
+
+  const activeRepo = repos.find((r) => r.id === activeRepoId) ?? null
+
+  // Actions
+  const handleAddRepo = async (payload: CreateRepoPayload) => {
+    const created = await api.createRepo(payload)
+    setRepos((prev) => [...prev, created])
+    setActiveRepoId(created.id)
+    pushToast('success', `已添加论文仓库: ${created.name}`, created.path)
+  }
+
+  const handleDeleteRepo = async () => {
+    if (!activeRepo) return
+    const ok = window.confirm(
+      `确定从 PaperOps 中移除「${activeRepo.name}」吗？（不会删除本地文件）`,
+    )
+    if (!ok) return
+    try {
+      await api.deleteRepo(activeRepo.id)
+      const next = repos.filter((r) => r.id !== activeRepo.id)
+      setRepos(next)
+      setActiveRepoId(next[0]?.id ?? null)
+      pushToast('info', `已移除仓库: ${activeRepo.name}`)
+    } catch (err) {
+      pushToast('error', '移除仓库失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleRunAudit = async (checkDblp = false) => {
+    if (!activeRepoId) return
+    if (checkDblp) setRunningDblp(true)
+    else setRunningAudit(true)
+    try {
+      const res = await api.runAudit(activeRepoId, checkDblp)
+      await loadRepoWorkspace(activeRepoId)
+      pushToast(
+        'success',
+        checkDblp ? 'DBLP 联网审计完成' : '0-Token 确定性审计完成',
+        `新增 ${res.created} 条，当前共 ${res.total_open} 条待处理 Issues`,
+      )
+    } catch (err) {
+      pushToast('error', '运行审计失败', err instanceof Error ? err.message : undefined)
+    } finally {
+      setRunningAudit(false)
+      setRunningDblp(false)
+    }
+  }
+
+  const handleCompile = async () => {
+    if (!activeRepoId) return
+    setCompiling(true)
+    try {
+      const rep = await api.compileRepo(activeRepoId)
+      await loadRepoWorkspace(activeRepoId)
+      setPdfNonce((n) => n + 1)
+      pushToast(
+        rep.ok ? 'success' : 'error',
+        rep.ok ? 'PDF 编译与排版检查完成' : '编译检测到错误',
+        `${rep.pages != null ? `${rep.pages} 页` : '页数未知'} · ${rep.overfull_count} Overfull · ${rep.warnings_count} Warnings`,
+      )
+    } catch (err) {
+      pushToast('error', '编译检查失败', err instanceof Error ? err.message : undefined)
+    } finally {
+      setCompiling(false)
+    }
+  }
+
+  const handleOpenPdf = async () => {
+    if (!activeRepoId) return
+    try {
+      const res = await api.openPdf(activeRepoId)
+      if (res.opened) {
+        pushToast('info', '已调用系统预览打开 PDF', res.pdf_path ?? undefined)
+      } else {
+        pushToast('error', '未能打开 PDF', '请先确认本地已生成 PDF 文件')
+      }
+    } catch (err) {
+      pushToast('error', '打开 PDF 失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleUpdateSection = async (file: string, status: SectionStatus) => {
+    if (!activeRepoId) return
+    try {
+      await api.updateSectionStatus(activeRepoId, file, status)
+      await loadRepoWorkspace(activeRepoId)
+    } catch (err) {
+      pushToast('error', '更新章节状态失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleUpdateIssueStatus = async (issueId: string, status: IssueStatus) => {
+    if (!activeRepoId) return
+    try {
+      await api.updateIssueStatus(issueId, status)
+      await loadRepoWorkspace(activeRepoId)
+      pushToast('info', lang === 'en' ? `Issue marked as ${status}` : `Issue 状态已更新为 ${status}`)
+    } catch (err) {
+      pushToast('error', lang === 'en' ? 'Failed to update issue' : '更新 Issue 状态失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleMuteRule = async (ruleId: string) => {
+    if (!activeRepoId) return
+    try {
+      const res = await api.dismissIssuesByRule(activeRepoId, ruleId, true)
+      await Promise.all([loadRepoWorkspace(activeRepoId), loadRules()])
+      pushToast(
+        'success',
+        lang === 'en' ? `Muted rule ${ruleId}` : `已静音规则 ${ruleId}`,
+        lang === 'en'
+          ? `Dismissed ${res.dismissed_count} open issue(s)${res.rule_disabled ? ' and disabled rule' : ''}.`
+          : `已批量忽略 ${res.dismissed_count} 条 Issue${res.rule_disabled ? '，并在个人品味配置中禁用该规则' : ''}。`,
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to mute rule' : '静音规则失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleCreateIssueFromPdf = async (payload: CreateIssuePayload) => {
+    if (!activeRepoId) return
+    try {
+      const res = await api.createIssue(activeRepoId, payload)
+      await loadRepoWorkspace(activeRepoId)
+      setActiveTab('issues')
+      setFocusIssueId(res.issue.id)
+      pushToast(
+        'success',
+        lang === 'en' ? `Created PDF note issue` : `已通过 PDF 点选新建 Issue`,
+        payload.trigger_agent
+          ? res.watcher_connected
+            ? lang === 'en'
+              ? 'Live Gemini watcher woke up and is replying.'
+              : '已实时唤醒当前 Gemini 对话，正在阅读上下文并回复。'
+            : lang === 'en'
+              ? 'Comment queued (start live watch to auto-reply).'
+              : '评论已入队（开启实时监听后将自动回复）。'
+          : `${res.issue.file}:${res.issue.line_start}`,
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to create issue' : '创建 PDF 批注 Issue 失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleApplyPR = async (prId: string, option: string, force: boolean) => {
+    if (!activeRepoId) return
+    try {
+      await api.applyPR(prId, option, force)
+      await loadRepoWorkspace(activeRepoId)
+      setPdfNonce((n) => n + 1)
+      pushToast(
+        'success',
+        `已应用 PR #${prId} (Plan ${option})`,
+        '已自动备份原文件快照，支持随时 Undo',
+      )
+    } catch (err) {
+      pushToast('error', '应用 PR 失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleRejectPR = async (prId: string, reason: string, distillRule: boolean) => {
+    if (!activeRepoId) return null
+    try {
+      const res = await api.rejectPR(prId, reason, distillRule)
+      await loadRepoWorkspace(activeRepoId)
+      pushToast(
+        'info',
+        `已拒绝 PR #${prId}`,
+        res.proposed_rule ? '已提炼新规则草稿，请在右侧确认沉淀' : undefined,
+      )
+      return res.proposed_rule ?? null
+    } catch (err) {
+      pushToast('error', '拒绝 PR 失败', err instanceof Error ? err.message : undefined)
+      return null
+    }
+  }
+
+  const handleRevertPR = async (prId: string) => {
+    if (!activeRepoId) return
+    try {
+      await api.revertPR(prId)
+      await loadRepoWorkspace(activeRepoId)
+      setPdfNonce((n) => n + 1)
+      pushToast('success', `已回滚 PR #${prId}`, '源文件已恢复到应用前状态')
+    } catch (err) {
+      pushToast('error', '回滚 PR 失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleToggleRule = async (ruleId: string, enabled: boolean) => {
+    try {
+      const updated = await api.updateRule(ruleId, { enabled })
+      setRules((prev) => prev.map((r) => (r.id === ruleId ? updated : r)))
+    } catch (err) {
+      pushToast('error', '切换规则状态失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const handleCreateRule = async (payload: CreateRulePayload) => {
+    const created = await api.createRule(payload)
+    setRules((prev) => [created, ...prev])
+    pushToast('success', '新品味规则已保存', created.description)
+  }
+
+  const handleDeleteRule = async (ruleId: string) => {
+    try {
+      await api.deleteRule(ruleId)
+      setRules((prev) => prev.filter((r) => r.id !== ruleId))
+      pushToast('info', '已删除规则')
+    } catch (err) {
+      pushToast('error', '删除规则失败', err instanceof Error ? err.message : undefined)
+    }
+  }
+
+  const openPromptModal = (
+    mode: 'review' | 'pr',
+    opts?: { sectionFile?: string; issueIds?: string[] },
+  ) => {
+    setPromptModalState({
+      open: true,
+      mode,
+      sectionFile: opts?.sectionFile,
+      issueIds: opts?.issueIds,
+    })
+  }
+
+  const commentsByTarget = useMemo(() => {
+    const map: Record<string, CommentCountSummary> = {}
+    for (const c of repoComments) {
+      if (!map[c.target_id]) {
+        map[c.target_id] = { total: 0, pending: 0 }
+      }
+      map[c.target_id].total += 1
+      if (c.status === 'pending') {
+        map[c.target_id].pending += 1
+      }
+    }
+    return map
+  }, [repoComments])
+
+  const pendingCommentCount = useMemo(
+    () => repoComments.filter((c) => c.status === 'pending').length,
+    [repoComments],
+  )
+
+  const handleOpenPR = useCallback((prId: string) => {
+    setFocusPrId(prId)
+    setActiveTab('prs')
+  }, [])
+
+  const handleCommentsMutated = useCallback(() => {
+    if (activeRepoId) {
+      void loadRepoComments(activeRepoId)
+    }
+  }, [activeRepoId, loadRepoComments])
+
+  const handleAgentAnswered = useCallback(
+    (hasLinkedPr: boolean) => {
+      if (activeRepoId) {
+        void loadRepoWorkspace(activeRepoId)
+      }
+      pushToast(
+        'success',
+        'PaperOps Agent 已回复评论',
+        hasLinkedPr ? '已生成关联 PR，点击评论内「查看关联 PR」即可审阅 Diff。' : undefined,
+      )
+    },
+    [activeRepoId, loadRepoWorkspace, pushToast],
+  )
+
+  const handleCopyWatchCommand = useCallback(async () => {
+    await copyToClipboard(WATCH_TRIGGER_CMD)
+    setPendingMenuOpen(false)
+    pushToast(
+      'success',
+      '已复制监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复！',
+    )
+  }, [pushToast])
+
+  const handleDispatchPending = async () => {
+    if (!activeRepoId) return
+    setPendingMenuOpen(false)
+    setDispatchingPending(true)
+    try {
+      const res = await api.dispatchPendingComments(activeRepoId)
+      const count = res.dispatched_count ?? res.count ?? pendingCommentCount
+      if (res.dispatched) {
+        pushToast(
+          'success',
+          `已启动临时自动归档会话处理 ${count} 条评论`,
+          '回复完成后该临时会话将自动归档，不会污染侧边栏。',
+        )
+      } else if (res.fallback_prompt) {
+        await copyToClipboard(res.fallback_prompt)
+        pushToast(
+          'info',
+          `已复制 ${count} 条待处理评论的批量指令`,
+          '请粘贴到 AI Agent 会话一键处理并回复。',
+        )
+      } else {
+        pushToast('info', '当前没有待派发的评论')
+      }
+      await loadRepoComments(activeRepoId)
+    } catch (err) {
+      pushToast('error', '批量派发评论失败', err instanceof Error ? err.message : undefined)
+    } finally {
+      setDispatchingPending(false)
+    }
+  }
+
+  // Live nav counters
+  const openIssuesCount = overview?.stats.open_issues ?? 0
+  const openPrsCount = overview?.stats.open_prs ?? 0
+  const bibAnonCount =
+    (overview?.stats.bib_issues ?? overview?.bib_issues_count ?? 0) +
+    (overview?.stats.anon_issues ?? overview?.anon_issues_count ?? 0)
+
+  const showRightPdfPane = Boolean(activeRepoId && pdfPaneOpen && activeTab !== 'rules')
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#0d1117] text-[#e6edf3]">
+      {/* Left Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-[#262c36] bg-[#0b0f15] xl:w-64">
+        {/* Brand Header */}
+        <div className="flex items-center gap-2.5 border-b border-[#262c36] px-4 py-3.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm">
+            <FileCode2 className="h-4.5 w-4.5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-sm font-bold tracking-tight text-[#e6edf3]">PaperOps</span>
+              <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                PR-WB
+              </span>
+            </div>
+            <div className="truncate text-[10px] text-[#8b949e]">{t('app.subtitle')}</div>
+          </div>
+        </div>
+
+        {/* Repo Switcher */}
+        <div className="space-y-2 border-b border-[#262c36] p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#8b949e]">
+            <span className="flex items-center gap-1.5">
+              <FolderGit2 className="h-3.5 w-3.5" />
+              {t('sidebar.repos')}
+            </span>
+            {activeRepo && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteRepo()}
+                title={t('sidebar.deleteRepoTitle')}
+                className="rounded p-0.5 text-[#6e7681] hover:bg-red-500/15 hover:text-red-300"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={activeRepoId ?? ''}
+            onChange={(e) => setActiveRepoId(e.target.value || null)}
+            className="w-full rounded-md border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+          >
+            {repos.length === 0 ? (
+              <option value="">{t('sidebar.noRepos')}</option>
+            ) : (
+              repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.venue})
+                </option>
+              ))
+            )}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setAddRepoOpen(true)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#30363d] bg-[#161b22]/50 py-1.5 text-xs font-medium text-[#8b949e] transition hover:border-sky-500/50 hover:bg-[#161b22] hover:text-sky-300"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t('sidebar.addRepo')}
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            const active = activeTab === item.id
+            let badge: number | null = null
+            let badgeCls = 'bg-[#21262d] text-[#8b949e]'
+
+            if (item.id === 'issues' && openIssuesCount > 0) {
+              badge = openIssuesCount
+              badgeCls = 'bg-amber-500/20 text-amber-300'
+            } else if (item.id === 'prs' && openPrsCount > 0) {
+              badge = openPrsCount
+              badgeCls = 'bg-emerald-500/20 text-emerald-300'
+            } else if (item.id === 'bib-anon' && bibAnonCount > 0) {
+              badge = bibAnonCount
+              badgeCls = 'bg-rose-500/20 text-rose-300'
+            } else if (item.id === 'rules') {
+              badge = rules.length
+            }
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  active
+                    ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-[#30363d]'
+                    : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className={`h-4 w-4 ${active ? 'text-sky-400' : 'text-[#6e7681]'}`} />
+                  {t(item.labelKey)}
+                </span>
+                {badge !== null && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${badgeCls}`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </nav>
+
+        {/* Active Repo Meta Footer */}
+        {activeRepo && (
+          <div className="border-t border-[#262c36] bg-[#0d1117]/60 p-3.5 text-[11px] text-[#8b949e]">
+            <div className="truncate font-mono text-[10px] text-[#6e7681]" title={activeRepo.path}>
+              {activeRepo.path}
+            </div>
+            <div className="mt-1.5 flex items-center justify-between">
+              <span>{t('sidebar.entry')}</span>
+              <span className="font-mono text-[#c9d1d9]">{activeRepo.main_tex}</span>
+            </div>
+            {activeRepo.advisor_authors.length > 0 && (
+              <div className="mt-1.5 flex items-start gap-1.5 rounded border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200">
+                <Shield className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                <span className="line-clamp-2">
+                  {t('sidebar.protectedAuthors')}: {activeRepo.advisor_authors.join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Action Bar */}
+        <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#262c36] bg-[#161b22] px-5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="truncate text-sm font-semibold text-[#e6edf3]">
+              {activeRepo ? activeRepo.name : t('topbar.noRepo')}
+            </h1>
+            {activeRepo && (
+              <span className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] text-[#8b949e]">
+                {activeRepo.venue}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={!activeRepoId || loadingRepoData}
+              onClick={() => {
+                if (activeRepoId) void loadRepoWorkspace(activeRepoId)
+                void loadRules()
+                void loadAgentStatus(activeRepoId)
+              }}
+              title={t('topbar.refresh')}
+              className="rounded-md p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingRepoData ? 'animate-spin' : ''}`} />
+            </button>
+
+            {/* Single-Conversation Live Watcher Status Pill */}
+            {agentStatus?.watcher_connected ? (
+              agentStatus.watcher_state === 'working' ? (
+                <span
+                  title={t('topbar.watcherTooltipLive')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/45 bg-cyan-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.18)]"
+                >
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
+                  {t('topbar.watcherWorking')}
+                </span>
+              ) : (
+                <span
+                  title={t('topbar.watcherTooltipLive')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
+                >
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
+                  {t('topbar.watcherListening')}
+                </span>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleCopyWatchCommand()}
+                title={t('topbar.watcherTooltipOffline')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-[#0d1117] px-2.5 py-0.5 text-[11px] font-medium text-amber-200/90 transition hover:border-amber-400/60 hover:bg-amber-500/10"
+              >
+                <span className="h-2 w-2 rounded-full border border-zinc-400 bg-zinc-700" />
+                {t('topbar.watcherOffline')}
+                <Copy className="h-2.5 w-2.5 text-amber-300/80" />
+              </button>
+            )}
+
+            {/* Pending Comments Pill (only shown when offline & pending > 0) */}
+            {activeRepoId && pendingCommentCount > 0 && !agentStatus?.watcher_connected && (
+              <div ref={pendingMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={dispatchingPending}
+                  onClick={() => setPendingMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  {dispatchingPending ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Clock className="h-3 w-3 animate-pulse" />
+                  )}
+                  {t('topbar.pendingComments', { n: pendingCommentCount })}
+                </button>
+
+                {pendingMenuOpen && (
+                  <div className="absolute top-full left-0 z-40 mt-1.5 w-64 overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22] p-1.5 shadow-2xl">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyWatchCommand()}
+                      className="flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left text-xs transition hover:bg-[#21262d]"
+                    >
+                      <Copy className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <div>
+                        <div className="font-semibold text-[#e6edf3]">
+                          {t('topbar.pendingCopyCmd')}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[#8b949e]">
+                          {t('topbar.pendingCopyCmdDesc')}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDispatchPending()}
+                      className="mt-0.5 flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left text-xs transition hover:bg-[#21262d]"
+                    >
+                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                      <div>
+                        <div className="font-medium text-[#c9d1d9]">
+                          {t('topbar.pendingAutoArchive')}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[#8b949e]">
+                          {t('topbar.pendingAutoArchiveDesc')}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Primary Top Actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Bilingual 中 / EN Switch Pill */}
+            <div
+              role="group"
+              aria-label="Language switch"
+              className="flex items-center rounded-md border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() => setLang('zh')}
+                className={`rounded px-2 py-1 font-semibold transition ${
+                  lang === 'zh'
+                    ? 'bg-sky-600/30 text-sky-200 ring-1 ring-sky-500/40'
+                    : 'text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                中
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`rounded px-2 py-1 font-semibold transition ${
+                  lang === 'en'
+                    ? 'bg-sky-600/30 text-sky-200 ring-1 ring-sky-500/40'
+                    : 'text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
+            {/* 0-Token Audit */}
+            <button
+              type="button"
+              disabled={!activeRepoId || runningAudit}
+              onClick={() => void handleRunAudit(false)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#e6edf3] transition hover:border-sky-500/50 hover:bg-[#2a313c] disabled:opacity-40"
+            >
+              {runningAudit ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              ) : (
+                <ScanSearch className="h-3.5 w-3.5 text-sky-400" />
+              )}
+              {t('topbar.audit')}
+            </button>
+
+            {/* Compile & PDF Status Group */}
+            <div className="flex items-center overflow-hidden rounded-md border border-[#30363d] bg-[#21262d]">
+              <button
+                type="button"
+                disabled={!activeRepoId || compiling}
+                onClick={() => void handleCompile()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
+              >
+                {compiling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-400" />
+                ) : (
+                  <Hammer className="h-3.5 w-3.5 text-purple-400" />
+                )}
+                {t('topbar.compile')}
+                {compile && (
+                  <span className="ml-1 flex items-center gap-1 rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px]">
+                    <span className="text-[#c9d1d9]">
+                      {compile.pages != null ? `${compile.pages}p` : '?p'}
+                    </span>
+                    <span className="text-[#484f58]">·</span>
+                    <span
+                      className={
+                        compile.overfull_count > 0 ? 'text-amber-300' : 'text-emerald-400'
+                      }
+                    >
+                      {compile.overfull_count} ovf
+                    </span>
+                  </span>
+                )}
+              </button>
+
+              {compile?.pdf_path && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenPdf()}
+                  title={compile.pdf_path}
+                  className="inline-flex items-center gap-1 border-l border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-[#2a313c]"
+                >
+                  {t('topbar.openPdf')}
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Split-Pane Inline PDF Toggle */}
+            <button
+              type="button"
+              disabled={!activeRepoId}
+              onClick={handleTogglePdfPane}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+                showRightPdfPane
+                  ? 'border-purple-500/60 bg-purple-500/20 text-purple-200'
+                  : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-purple-500/40 hover:text-purple-200'
+              }`}
+            >
+              <PanelRight className="h-3.5 w-3.5 text-purple-300" />
+              {t('topbar.splitPdf')}
+            </button>
+
+            {/* Agent-Native Prompt CTA */}
+            <button
+              type="button"
+              disabled={!activeRepoId}
+              onClick={() => openPromptModal('review')}
+              className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t('topbar.agentPrompt')}
+            </button>
+          </div>
+        </header>
+
+        {/* Split Workspace Container (Left Active View + Right Resizable PDF Pane) */}
+        <div ref={workspaceSplitRef} className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Active View Area */}
+          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+            {!activeRepo && activeTab !== 'rules' ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#30363d] bg-[#161b22] text-sky-400">
+                  <FolderGit2 className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-semibold text-[#e6edf3]">{t('empty.welcome')}</h2>
+                <p className="max-w-md text-xs leading-relaxed text-[#8b949e]">{t('empty.desc')}</p>
+                <button
+                  type="button"
+                  onClick={() => setAddRepoOpen(true)}
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Plus className="h-4 w-4" />
+                  {t('empty.addFirst')}
+                </button>
+              </div>
+            ) : activeTab === 'overview' && activeRepoId ? (
+              <OverviewView
+                repoId={activeRepoId}
+                overview={overview}
+                loading={loadingRepoData}
+                onUpdateSection={handleUpdateSection}
+                onOpenPdf={handleOpenPdf}
+                onNavigate={setActiveTab}
+                onGenerateSectionPrompt={(sectionFile) =>
+                  openPromptModal('review', { sectionFile })
+                }
+                onJumpToPdf={handleJumpToPdf}
+              />
+            ) : activeTab === 'issues' && activeRepoId ? (
+              <IssuesView
+                repoId={activeRepoId}
+                issues={issues}
+                loading={loadingRepoData}
+                agentStatus={agentStatus}
+                commentsByTarget={commentsByTarget}
+                focusIssueId={focusIssueId}
+                onClearFocusIssue={() => setFocusIssueId(null)}
+                onUpdateStatus={handleUpdateIssueStatus}
+                onMuteRule={handleMuteRule}
+                onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
+                onOpenPR={handleOpenPR}
+                onCommentsMutated={handleCommentsMutated}
+                onAgentAnswered={handleAgentAnswered}
+                onToast={pushToast}
+                onJumpToPdf={handleJumpToPdf}
+              />
+            ) : activeTab === 'prs' && activeRepoId ? (
+              <PRWorkbenchView
+                repoId={activeRepoId}
+                prs={prs}
+                loading={loadingRepoData}
+                pdfPaneOpen={showRightPdfPane}
+                agentStatus={agentStatus}
+                commentsByTarget={commentsByTarget}
+                focusPrId={focusPrId}
+                onClearFocusPr={() => setFocusPrId(null)}
+                onOpenPR={handleOpenPR}
+                onCommentsMutated={handleCommentsMutated}
+                onAgentAnswered={handleAgentAnswered}
+                onToast={pushToast}
+                onApplyPR={handleApplyPR}
+                onRejectPR={handleRejectPR}
+                onRevertPR={handleRevertPR}
+                onSaveDistilledRule={handleCreateRule}
+                onGeneratePRPrompt={() => openPromptModal('pr')}
+                onJumpToPdf={handleJumpToPdf}
+              />
+            ) : activeTab === 'bib-anon' && activeRepoId ? (
+              <BibAnonView
+                repoId={activeRepoId}
+                issues={issues}
+                runningDblp={runningDblp}
+                onRunDblpAudit={() => handleRunAudit(true)}
+                onUpdateStatus={handleUpdateIssueStatus}
+                onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
+                onJumpToPdf={handleJumpToPdf}
+              />
+            ) : (
+              <RulesStudioView
+                rules={rules}
+                loading={loadingRules}
+                onToggleRule={handleToggleRule}
+                onCreateRule={handleCreateRule}
+                onDeleteRule={handleDeleteRule}
+              />
+            )}
+          </main>
+
+          {/* Draggable Split Divider + Right-Hand Inline PDF.js / iframe Viewer */}
+          {showRightPdfPane && activeRepoId && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize PDF split pane"
+                onMouseDown={() => setIsDraggingSplit(true)}
+                className={`group relative w-1.5 shrink-0 cursor-col-resize bg-[#161b22] transition-colors hover:bg-sky-500/60 ${
+                  isDraggingSplit ? 'bg-sky-500' : ''
+                }`}
+              >
+                <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#30363d] group-hover:bg-sky-200" />
+              </div>
+
+              <div
+                style={{ width: `${pdfWidthPct}%` }}
+                className="min-w-[320px] shrink-0 overflow-hidden"
+              >
+                <PdfSplitPane
+                  repoId={activeRepoId}
+                  pdfAvailable={pdfAvailable}
+                  pdfPage={pdfPage}
+                  totalPages={compile?.pages ?? pdfDetectedTotalPages}
+                  pdfNonce={pdfNonce}
+                  focusLabel={pdfFocusLabel}
+                  highlightBoxes={highlightBoxes}
+                  isDragging={isDraggingSplit}
+                  compiling={compiling}
+                  onPageChange={(p) => setPdfPage(p)}
+                  onTotalPagesDetected={(n) => setPdfDetectedTotalPages(n)}
+                  onRefresh={() => setPdfNonce((n) => n + 1)}
+                  onClose={() => {
+                    setPdfUserToggled(true)
+                    setPdfPaneOpen(false)
+                  }}
+                  onCompile={() => void handleCompile()}
+                  onCreateIssueFromPdf={handleCreateIssueFromPdf}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Modals & Toasts */}
+      <AddRepoModal
+        open={addRepoOpen}
+        onClose={() => setAddRepoOpen(false)}
+        onSubmit={handleAddRepo}
+      />
+
+      <AgentPromptModal
+        open={promptModalState.open}
+        repoId={activeRepoId}
+        repoName={activeRepo?.name}
+        sections={overview?.sections ?? []}
+        initialMode={promptModalState.mode}
+        initialSectionFile={promptModalState.sectionFile}
+        initialIssueIds={promptModalState.issueIds}
+        onClose={() => setPromptModalState((s) => ({ ...s, open: false }))}
+        onCopied={() =>
+          pushToast('success', '已复制 Agent 指令到剪贴板', '可直接粘贴到当前 AI Agent 会话运行')
+        }
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  )
+}

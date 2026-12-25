@@ -1,0 +1,280 @@
+<div align="center">
+
+# PaperOps
+
+**本地优先、PR 驱动的 LaTeX 学术论文 AI 审阅工作台 — Bring Your Own Agent (BYOA)**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#核心保障)
+[![BYOA MCP + CLI](https://img.shields.io/badge/Agents-BYOA%20%28MCP%20%2B%20CLI%29-8B5CF6.svg)](#bring-your-own-agent-byoa)
+
+[**English**](README.md) | **简体中文**
+
+</div>
+
+---
+
+PaperOps 将软件工程的 **Pull Request 审阅纪律** 引入学术 LaTeX 写作。告别在聊天框里反复复制粘贴，也杜绝 AI 悄悄把导师精修的段落改写成千篇一律的“AI 味”文本——PaperOps 融合了 **0-Token 确定性体检**、**PDF.js 双向 SyncTeX 定位**、**GitHub 风格 Issue/PR 讨论线程**、**导师 `git blame` 保护锁** 与 **私有品味沉淀**，并且直接复用**你手头已有的 AI 编程 Agent（零额外 API 费用）**。
+
+<p align="center">
+  <img src="docs/assets/hero-split-pdf-synctex.png" alt="PaperOps 分屏 PDF.js SyncTeX 高亮与聚焦分组 Issues" width="100%" />
+  <br />
+  <em>左侧聚焦分组 Issues 与 Markdown Agent 回复，右侧 PDF.js 高清画布实时叠加双栏感知的 SyncTeX 行级琥珀色高亮框。</em>
+</p>
+
+---
+
+## 30 秒零配置体验
+
+内置 100% 合成的双栏系统论文 **`VectorPulse (Demo)`**（自带预编译 2 页 PDF、SyncTeX 坐标、确定性体检项、真实导师 `git blame` 保护锁、Plan A/B Diff 与 Markdown 讨论线程）。安装预构建 Wheel 后**无需 TeX Live、无需 API Key、无需 Node.js**，一条命令即可体验：
+
+```bash
+# 使用 pipx（或在 Python 3.11+ 虚拟环境中 pip install）
+pipx install git+https://github.com/xzwj1699/PaperOps.git
+# 或从源码构建：
+# git clone https://github.com/xzwj1699/PaperOps.git && cd PaperOps
+# bash scripts/build_dist.sh && pip install -e ".[dev]"
+
+# 启动 30 秒交互式演示工作台（默认 http://127.0.0.1:8789）
+paperops demo
+```
+
+接入你自己的 LaTeX 论文仓库：
+
+```bash
+paperops init
+
+paperops add-repo \
+  --name my-paper \
+  --path /path/to/your-latex-paper \
+  --main-tex main.tex \
+  --bib-file references.bib \
+  --venue OSDI \
+  --advisor "Prof. Advisor"
+
+paperops audit --repo my-paper          # 0-Token 离线体检（加 --dblp 可联网核对 arXiv 正式发表版）
+paperops serve --host 127.0.0.1 --port 8789
+```
+
+---
+
+## 核心界面一览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/click-to-annotate.png" alt="PDF.js 点选批注双向 SyncTeX" width="100%" />
+      <br />
+      <strong>PDF 点选批注（PDF → TeX 反向 SyncTeX）</strong><br />
+      开启 <em>点选批注</em> 模式（或随时 <code>Alt+Click</code>）点击 PDF 任意段落，纯 Python <code>.synctex.gz</code> 引擎精准反查 <code>file:line</code> 与上下文，一键新建 Issue 或唤醒 Agent 讨论/提 PR。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/pr-plan-ab-diff.png" alt="Plan A / Plan B PR Diff 审阅台与导师保护锁" width="100%" />
+      <br />
+      <strong>Plan A / Plan B PR 审阅台 + 导师保护锁</strong><br />
+      自由切换保守最小改动（Plan A）与紧凑改写（Plan B），提供词级高亮、导师 <code>git blame</code> 保护锁拦截、冲突校验合入、一键撤回，以及“拒绝并沉淀为新规则”。
+    </td>
+  </tr>
+</table>
+
+---
+
+## 为什么选择 PaperOps？（对比 Overleaf 与 ChatGPT）
+
+| 能力 | Overleaf | ChatGPT / 网页大模型 | **PaperOps** |
+| --- | :---: | :---: | :---: |
+| **0-Token LaTeX / BibTeX / DBLP / 双盲体检** | 仅基础语法 | 消耗 Token 且容易漏文件 | **确定性 0-Token 审计 + DBLP 正式版升级** |
+| **审阅期严格只读 + Plan A/B 最小改动 Diff** | 纯手工修改 | 动辄整段重写破坏语感 | **双方案 Side-by-Side / Unified Diff + 一键撤回** |
+| **导师 `git blame` 保护锁** | 不支持 | 不支持 | **改写导师段落超 35% 自动拦截防误覆盖** |
+| **双向 SyncTeX（行级高亮 + PDF 点选批注）** | 仅代码跳转 | 完全不可见排版 PDF | **PDF.js 画布高亮叠加 + 点击即建 Issue** |
+| **GitHub 风格 Issue/PR 多轮讨论与实时唤醒** | 静态批注 | 聊天记录与代码割裂 | **Markdown 评论线程 + `paperops watch` / MCP** |
+| **私有个人与导师品味沉淀** | 不支持 | 换对话即遗忘 | **拒稿理由一键沉淀到私有 `~/.paperops/`** |
+| **Bring Your Own Agent（零额外 API 开销）** | 付费插件 | 独立订阅 | **原生 MCP + CLI + 单会话监听复用现有 Agent** |
+
+---
+
+## Bring Your Own Agent (BYOA)
+
+PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`paperops mcp`）**、JSON 优先的 **CLI（`paperops`）**，并在 [`integrations/`](integrations/) 提供开箱即用的跨端配置模板。随时运行 `paperops connect <client>` 获取复制即用的接入指令：
+
+| AI Agent / IDE | 接入方式 | 快速配置 | 模板目录 |
+| --- | --- | --- | --- |
+| **Antigravity** | 单会话实时监听（`paperops watch`）+ Skill | `paperops connect antigravity --install` | [`skills/paperops/SKILL.md`](skills/paperops/SKILL.md) |
+| **Claude Code** | 标准 stdio MCP（`paperops mcp`） | `claude mcp add paperops -- paperops mcp` | [`integrations/claude-code/CLAUDE.md`](integrations/claude-code/CLAUDE.md) |
+| **Cursor** | 标准 stdio MCP + `.mdc` 规则 | 复制到 `.cursor/mcp.json` 与 `.cursor/rules/` | [`integrations/cursor/`](integrations/cursor/) |
+| **OpenAI Codex CLI** | 标准 stdio MCP / CLI | `paperops connect codex` | [`integrations/codex/AGENTS.md`](integrations/codex/AGENTS.md) |
+| **OpenCode** | 标准 stdio MCP / CLI | `paperops connect opencode` | [`integrations/opencode/AGENTS.md`](integrations/opencode/AGENTS.md) |
+
+### 内置 8 个标准 MCP 工具（`paperops mcp`）
+
+遵循 `protocolVersion: "2024-11-05"`，零外部依赖，涵盖完整论文审阅闭环：
+
+| MCP 工具名 | 功能说明 |
+| --- | --- |
+| `paperops_list_repos` | 列出已注册论文仓库及当前 `review_language`（`zh` / `en`） |
+| `paperops_audit_repo` | 运行 0-Token LaTeX、BibTeX（可选 `run_dblp`）、双盲与风格审计 |
+| `paperops_get_inbox` | 获取所有待回复的用户评论（附目标 Issue/PR、`review_language` 与 LaTeX 上下文） |
+| `paperops_get_context` | 读取目标行前后 `.tex` 上下文、对应 PDF 页码及 SyncTeX `highlight_boxes` |
+| `paperops_list_issues` | 按 `status` / `source` / `severity` 筛选审阅 Issues |
+| `paperops_check_blame_lock` | 起草 PR 前检测目标行范围是否命中导师 `git blame` 保护锁 |
+| `paperops_create_pr` | 提交 Plan A / Plan B 最小改动 PR 至 SQLite（绝不直接修改磁盘 `.tex`） |
+| `paperops_reply_comment` | 在 Issue/PR 评论线程发表 Markdown 回复（支持 `resolve_comment_id` 与 `linked_pr_id`） |
+
+---
+
+## 核心保障
+
+1. **审阅期对 `.tex` 严格只读**：Agent 通过 `paperops issue add` 提交问题、通过 `paperops pr create` / `paperops_create_pr` 提交 Plan A/B 补丁；只有当你亲自点击 **Approve & Apply** 时才执行冲突校验落盘，并在 SQLite 中留存完整快照支持 **一键撤回（Revert）**。
+2. **导师 `git blame` 保护锁**：自动解析 `git blame --line-porcelain`（针对 `--advisor` 作者）与 `git diff <base_ref>`；一旦 PR 触碰受保护行且词级改写比例 **>35%**，即标记 `guard_blocked: true` 并阻止应用（除非显式 `--force`）。
+3. **0-Token 确定性审计与聚焦分组**：自动解析 `.log` 中的 `Overfull \hbox`、未引用 `\label{fig:|tab:|eq:}`、重复词、括号密度过高（>3.0/百词）、破折号泛滥、术语不统一、BibTeX 重复/缺字段/arXiv 预印本（支持 `--dblp` 查正式发表版）以及双盲 PDF/正文泄露。默认 **聚焦审阅** 视图置顶高价值问题，并将重复的 `Minor`/`Style` 体检项按 `rule_id` 折叠，支持 **一键静音规则**。
+4. **PDF.js 双向 SyncTeX（无需本地 TeX Live）**：纯 Python `.synctex(.gz)` 坐标解析引擎在 Retina PDF.js 画布上精准绘制双栏感知的高亮框，并支持 `点选批注` / `Alt+Click` 反向映射回 `.tex` 精确行号。
+5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
+6. **中英双语工作台**：顶部 **`中 / EN`** 一键切换界面语言与 Agent 回复语言（`review_language`，默认中文），同时始终保持论文原文摘录、LaTeX 宏与 Diff 为英文原貌。
+
+---
+
+## 系统架构
+
+```text
+┌────────────────────────────────────────────────────────────────────────────┐
+│  PaperOps 本地 Web 工作台 (React 19 + PDF.js + Tailwind v4, :8789)         │
+│  [总览 & 章节进度] [聚焦 Issues] [PR Diff A/B] [Bib & 双盲] [品味规则库]    │
+│  + 可拖拽 PDF.js 分屏预览（SyncTeX 行级高亮 & 点选批注反查 TeX）            │
+└───────────────────────────────┬────────────────────────────────────────────┘
+                                │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
+┌───────────────────────────────▼────────────────────────────────────────────┐
+│  FastAPI 后端 (`backend/paperops`)                                         │
+│  ├── 确定性审计引擎 (`latex_audit`, `bib_audit`, `anon_audit`)             │
+│  ├── 双向 SyncTeX 坐标引擎 (`latex_compiler`: 正向高亮 + 反向点选)         │
+│  ├── 导师保护锁 (`blame_guard`: git blame / git diff 改写阈值拦截)         │
+│  ├── 最小改动补丁器 (`patcher`: 冲突检测 + SQLite 快照一键撤回)            │
+│  ├── 单会话实时监听器 (`paperops watch`: <50ms 长轮询零新会话唤醒)         │
+│  └── 品味蒸馏引擎 (`distiller`: 对话记录 & 拒稿意见 -> StyleRule)          │
+└───────────────┬───────────────────────────────────┬────────────────────────┘
+                │ 审阅期只读 / 人工确认后落盘       │ 私有本地状态隔离
+┌───────────────▼───────────────┐   ┌───────────────▼────────────────────────┐
+│  你的 LaTeX 论文仓库           │   │  ~/.paperops/  (PAPEROPS_DATA_DIR)     │
+│  main.tex, sections/*.tex,    │   │  ├── paperops.db (SQLite WAL)          │
+│  references.bib               │   │  ├── settings.json (中/英偏好)         │
+└───────────────────────────────┘   │  └── profiles/                         │
+                                    │      ├── personal.yaml                 │
+                                    │      ├── advisor.yaml                  │
+                                    │      └── builtin_overrides.yaml        │
+                                    └────────────────────────────────────────┘
+```
+
+---
+
+## 常用 CLI 命令速查
+
+所有核心命令均支持 `--json`，便于 Agent 与 CI 自动化调用：
+
+```bash
+# 30 秒交互演示、MCP 服务与客户端接入助手
+paperops demo [--port 8789] [--dir PATH] [--no-browser] [--reset] [--setup-only] [--json]
+paperops mcp [--data-dir PATH]
+paperops connect [list|claude-code|cursor|codex|opencode|antigravity] [--install]
+
+# 初始化、注册仓库、0-Token 审计与编译检查
+paperops init [--data-dir PATH]
+paperops add-repo --name NAME --path PATH [--main-tex main.tex] [--bib-file references.bib] \
+  [--venue generic] [--advisor AUTHOR]... [--base-ref REF] [--json]
+paperops audit [--repo ID_OR_NAME] [--dblp | --no-dblp] [--json]
+paperops compile [--repo ID_OR_NAME] [--check-only] [--json]
+paperops section set [--repo ID_OR_NAME] --file FILE --status unreviewed|in_progress|verified [--title TITLE] [--json]
+paperops serve [--host 127.0.0.1] [--port 8789] [--reload]
+
+# 结构化 Issues
+paperops issue list [--repo ID_OR_NAME] [--source audit|advisor|pc|de_ai|bib|anon|user] \
+  [--severity critical|major|minor|style] [--status open|pr_ready|resolved|rejected|dismissed] [--json]
+paperops issue add [--repo ID_OR_NAME] --file FILE --line-start N [--line-end M] \
+  --source advisor --severity major --title "..." [--rationale "..."] [--snippet "..."] [--json]
+paperops issue dismiss <ISSUE_ID> [--status dismissed|resolved|rejected|open] [--json]
+
+# Plan A / Plan B 最小改动 PR（多行 LaTeX 推荐使用 --original-file / --plan-a-file / --plan-b-file）
+paperops pr list [--repo ID_OR_NAME] [--status open|applied|rejected|reverted] [--json]
+paperops pr create [--repo ID_OR_NAME] [--issue-id ID] --file FILE --line-start N [--line-end M] \
+  --persona advisor --original "..." --plan-a-title "..." --plan-a "..." \
+  [--plan-b-title "..." --plan-b "..."] [--selected A|B] [--json]
+paperops pr apply <PR_ID> [--option A|B] [--force] [--json]
+paperops pr revert <PR_ID> [--json]
+paperops pr reject <PR_ID> --reason "..." [--distill --save-rule --scope personal|advisor] [--json]
+
+# GitHub 风格评论线程、待办收件箱与单会话实时监听
+paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-wait 3600] [--timeout 25] [--json]
+paperops inbox [REPO] [--repo ID_OR_NAME] [--json]
+paperops comment list [REPO] [--repo ID_OR_NAME] [--target-type issue|pr] [--target-id ID] [--pending] [--json]
+paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent --kind reply \
+  --resolve-comment-id <CID> [--linked-pr-id <PR_ID>] --body "..." [--json]
+
+# 私有品味蒸馏
+paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]
+```
+
+---
+
+## macOS 常驻后台服务（`launchd`）
+
+在 macOS 上开机自启并后台常驻 PaperOps 本地工作台（`http://127.0.0.1:8789`）：
+
+```bash
+# 生成并加载 ~/Library/LaunchAgents/com.paperops.daemon.plist
+bash scripts/install_launchd.sh
+
+# 查看运行状态与日志（~/.paperops/daemon.{out,err}.log）
+launchctl list | grep com.paperops.daemon
+curl -sf http://127.0.0.1:8789/api/health
+
+# 停止并卸载常驻服务
+bash scripts/uninstall_launchd.sh
+```
+
+---
+
+## GitHub Action 自动审稿（`paperops-review.yml`）
+
+任何托管在 GitHub 上的 LaTeX 论文仓库都可以直接复用 [`.github/workflows/paperops-review.yml`](.github/workflows/paperops-review.yml)，在每次 `.tex`/`.bib` PR 时自动执行 0-Token 确定性体检并发布结构化 PR 审阅报告：
+
+```yaml
+name: LaTeX Paper Audit
+on:
+  pull_request:
+    paths: ["**/*.tex", "**/*.bib"]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    uses: xzwj1699/PaperOps/.github/workflows/paperops-review.yml@main
+    with:
+      paper-path: "."
+      main-tex: "main.tex"
+      bib-file: "references.bib"
+      venue: "OSDI"
+      check-dblp: false
+      fail-on-critical: true
+```
+
+---
+
+## 本地开发与单包 Wheel 构建
+
+```bash
+# 构建前端资源并同步到 backend/paperops/_web_dist/
+bash scripts/build_dist.sh
+
+# 运行全量自动化测试
+pytest -v
+
+# 打包零 Node 依赖的单文件 Python Wheel
+pip wheel --no-deps .
+```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

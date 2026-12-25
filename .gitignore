@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.egg
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+backend/paperops/_web_dist/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.whl
+
+# Local databases & private PaperOps profiles (never commit personal taste data!)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.paperops/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# LaTeX build artifacts (if any test fixtures compile locally)
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+
+# Keep precompiled synthetic demo assets (enables zero-TeX-Live `paperops demo`)
+!backend/paperops/demo_assets/main.aux
+!backend/paperops/demo_assets/main.bbl
+!backend/paperops/demo_assets/main.log
+!backend/paperops/demo_assets/main.synctex.gz
