@@ -636,6 +636,7 @@ export default function App() {
       await loadRepoWorkspace(activeRepoId)
     } catch (err) {
       pushToast('error', '更新章节状态失败', err instanceof Error ? err.message : undefined)
+      throw err
     }
   }
 

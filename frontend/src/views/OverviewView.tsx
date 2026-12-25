@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   BookOpen,
@@ -17,6 +17,7 @@ import {
   Terminal,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { SectionStatusControl } from '../components/SectionStatusControl'
 import { useI18n } from '../i18n'
 import type { HighlightBox, NavTab, RepoOverview, SectionState, SectionStatus } from '../types'
 
@@ -75,9 +76,22 @@ export function OverviewView({
   onJumpToPdf,
 }: OverviewViewProps) {
   const { t } = useI18n()
-  const [updatingFile, setUpdatingFile] = useState<string | null>(null)
+  const [optimisticStatuses, setOptimisticStatuses] = useState<Record<string, SectionStatus>>({})
   const [locatingFile, setLocatingFile] = useState<string | null>(null)
   const [showLogTail, setShowLogTail] = useState(false)
+
+  useEffect(() => {
+    setOptimisticStatuses({})
+  }, [repoId])
+
+  const effectiveSections = useMemo(
+    () =>
+      (overview?.sections ?? []).map((sec) => ({
+        ...sec,
+        status: optimisticStatuses[sec.file] ?? sec.status,
+      })),
+    [overview?.sections, optimisticStatuses],
+  )
 
   if (loading && !overview) {
     return (
@@ -96,21 +110,37 @@ export function OverviewView({
     )
   }
 
-  const { stats, sections, last_compile: compile } = overview
+  const { stats, last_compile: compile } = overview
   const bibCount = stats.bib_issues ?? overview.bib_issues_count ?? 0
   const anonCount = stats.anon_issues ?? overview.anon_issues_count ?? 0
+  const totalSections = effectiveSections.length || stats.total_sections
+  const verifiedCount =
+    effectiveSections.length > 0
+      ? effectiveSections.filter((s) => s.status === 'verified').length
+      : stats.verified_sections
   const progressPct =
-    stats.total_sections > 0
-      ? Math.round((stats.verified_sections / stats.total_sections) * 100)
-      : 0
+    totalSections > 0 ? Math.round((verifiedCount / totalSections) * 100) : 0
 
   const handleSetStatus = async (sec: SectionState, next: SectionStatus) => {
-    if (sec.status === next) return
-    setUpdatingFile(sec.file)
+    const current = optimisticStatuses[sec.file] ?? sec.status
+    if (current === next) return
+    // 0ms optimistic update so the sliding pill & progress bar glide immediately
+    setOptimisticStatuses((prev) => ({ ...prev, [sec.file]: next }))
     try {
       await onUpdateSection(sec.file, next)
-    } finally {
-      setUpdatingFile(null)
+      setOptimisticStatuses((prev) => {
+        if (prev[sec.file] !== next) return prev
+        const copy = { ...prev }
+        delete copy[sec.file]
+        return copy
+      })
+    } catch {
+      // Revert only if backend PATCH fails
+      setOptimisticStatuses((prev) => {
+        const copy = { ...prev }
+        delete copy[sec.file]
+        return copy
+      })
     }
   }
 
@@ -197,14 +227,14 @@ export function OverviewView({
             </span>
             <span className="text-[11px] text-[#8b949e]">
               {t('overview.sectionsFraction', {
-                v: stats.verified_sections,
-                t: stats.total_sections,
+                v: verifiedCount,
+                t: totalSections,
               })}
             </span>
           </div>
           <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0d1117]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-300"
+              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -294,27 +324,26 @@ export function OverviewView({
           <div className="flex items-center gap-3 text-[11px] text-[#8b949e]">
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-zinc-500" /> {t('overview.unreviewed')}{' '}
-              {sections.filter((s) => s.status === 'unreviewed').length}
+              {effectiveSections.filter((s) => s.status === 'unreviewed').length}
             </span>
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-amber-400" /> {t('overview.inProgress')}{' '}
-              {sections.filter((s) => s.status === 'in_progress').length}
+              {effectiveSections.filter((s) => s.status === 'in_progress').length}
             </span>
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-emerald-400" /> {t('overview.verifiedShort')}{' '}
-              {sections.filter((s) => s.status === 'verified').length}
+              {effectiveSections.filter((s) => s.status === 'verified').length}
             </span>
           </div>
         </div>
 
-        {sections.length === 0 ? (
+        {effectiveSections.length === 0 ? (
           <div className="px-5 py-10 text-center text-xs text-[#8b949e]">
             未发现章节文件。点击顶部「一键审计 (0 Token)」扫描仓库中的 .tex 文件。
           </div>
         ) : (
           <div className="divide-y divide-[#21262d]">
-            {sections.map((sec) => {
-              const isUpdating = updatingFile === sec.file
+            {effectiveSections.map((sec) => {
               const isLocating = locatingFile === sec.file
               const nextStatus = NEXT_STATUS[sec.status] ?? 'in_progress'
               const StatusIcon = STATUS_META[sec.status]?.icon ?? Circle
@@ -322,18 +351,18 @@ export function OverviewView({
               return (
                 <div
                   key={sec.file}
+                  data-section-row={sec.file}
                   className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition hover:bg-[#1c222d]/60"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <button
                       type="button"
-                      disabled={isUpdating}
                       onClick={() => void handleSetStatus(sec, nextStatus)}
                       title={`点击快速切换为「${STATUS_META[nextStatus].label}」`}
-                      className="shrink-0 rounded-full p-1 transition hover:bg-[#262c36]"
+                      className="shrink-0 rounded-full p-1 transition hover:bg-[#262c36] active:scale-95"
                     >
                       <StatusIcon
-                        className={`h-4 w-4 ${
+                        className={`h-4 w-4 transition-colors duration-200 ${
                           sec.status === 'verified'
                             ? 'text-emerald-400'
                             : sec.status === 'in_progress'
@@ -369,33 +398,11 @@ export function OverviewView({
                       <span className="text-[11px] text-[#484f58]">0 Issues</span>
                     )}
 
-                    {/* 3-state segmented control */}
-                    <div className="flex items-center rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
-                      {(['unreviewed', 'in_progress', 'verified'] as SectionStatus[]).map((st) => {
-                        const active = sec.status === st
-                        const label =
-                          st === 'unreviewed'
-                            ? t('overview.unreviewed')
-                            : st === 'in_progress'
-                              ? t('overview.inProgress')
-                              : t('overview.verified')
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            disabled={isUpdating}
-                            onClick={() => void handleSetStatus(sec, st)}
-                            className={`rounded-md px-2 py-1 font-medium transition ${
-                              active
-                                ? STATUS_META[st].activeBtn
-                                : 'text-[#8b949e] hover:text-[#e6edf3]'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        )
-                      })}
-                    </div>
+                    {/* Apple/Linear-Style Sliding Pill Segmented Control */}
+                    <SectionStatusControl
+                      value={sec.status}
+                      onChange={(st) => void handleSetStatus(sec, st)}
+                    />
 
                     {/* Jump to PDF section page */}
                     <button
