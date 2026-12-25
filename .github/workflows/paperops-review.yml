@@ -57,7 +57,6 @@ jobs:
     name: PaperOps Deterministic Audit
     runs-on: ubuntu-latest
     env:
-      PAPEROPS_DATA_DIR: ${{ runner.temp }}/paperops-ci
       PAPER_PATH: ${{ inputs.paper-path || '.' }}
       MAIN_TEX: ${{ inputs.main-tex || 'main.tex' }}
       BIB_FILE: ${{ inputs.bib-file || 'references.bib' }}
@@ -89,6 +88,7 @@ jobs:
         id: audit
         run: |
           set -euo pipefail
+          export PAPEROPS_DATA_DIR="${RUNNER_TEMP}/paperops-ci"
           paperops init --data-dir "$PAPEROPS_DATA_DIR"
 
           PAPER_NAME="${GITHUB_REPOSITORY##*/}"
