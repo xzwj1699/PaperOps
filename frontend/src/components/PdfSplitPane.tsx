@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
   AlertCircle,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Crosshair,
   ExternalLink,
   FileText,
   GitPullRequest,
@@ -16,7 +16,8 @@ import {
   PanelRightClose,
   Plus,
   RefreshCw,
-  Sparkles,
+  Send,
+  SquareDashedMousePointer,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -25,12 +26,20 @@ import type {
   CommentKind,
   CreateIssuePayload,
   HighlightBox,
-  InverseSyncTexResponse,
+  InverseSyncTexBoxResponse,
 } from '../types'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
 
 type ZoomSetting = 'fit' | '0.75' | '1' | '1.25' | '1.5'
+
+interface DraftBox {
+  page: number
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
 
 interface PdfSplitPaneProps {
   repoId: string
@@ -49,6 +58,222 @@ interface PdfSplitPaneProps {
   onCompile: () => void
   onCreateIssueFromPdf?: (payload: CreateIssuePayload) => Promise<void>
 }
+
+interface PdfPageCanvasProps {
+  pdfDoc: pdfjsLib.PDFDocumentProxy
+  pageNum: number
+  renderScale: number
+  baseWidth: number
+  baseHeight: number
+  shouldRender: boolean
+  annotateMode: boolean
+  highlights: HighlightBox[]
+  draftBox: DraftBox | null
+  pinnedBox: HighlightBox | null
+  clickPt: { page: number; x: number; y: number } | null
+  registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void
+  registerCanvasEl: (pageNum: number, el: HTMLCanvasElement | null) => void
+  onMouseDownPage: (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => void
+}
+
+const PdfPageCanvas = memo(function PdfPageCanvas({
+  pdfDoc,
+  pageNum,
+  renderScale,
+  baseWidth,
+  baseHeight,
+  shouldRender,
+  annotateMode,
+  highlights,
+  draftBox,
+  pinnedBox,
+  clickPt,
+  registerPageEl,
+  registerCanvasEl,
+  onMouseDownPage,
+}: PdfPageCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
+  const lastRenderedKeyRef = useRef<string>('')
+  const [pageDims, setPageDims] = useState<{ width: number; height: number } | null>(null)
+  const [rendering, setRendering] = useState(false)
+
+  const displayWidth = pageDims ? pageDims.width : Math.max(120, Math.round(baseWidth * renderScale))
+  const displayHeight = pageDims
+    ? pageDims.height
+    : Math.max(160, Math.round(baseHeight * renderScale))
+
+  useEffect(() => {
+    setPageDims(null)
+    lastRenderedKeyRef.current = ''
+  }, [pdfDoc, renderScale])
+
+  useEffect(() => {
+    if (!shouldRender) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const key = `${pdfDoc.fingerprints?.[0] ?? 'doc'}:${pageNum}:${renderScale.toFixed(4)}`
+    if (lastRenderedKeyRef.current === key) return
+
+    let cancelled = false
+    setRendering(true)
+
+    const run = async () => {
+      try {
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel()
+          } catch {
+            // ignore
+          }
+          renderTaskRef.current = null
+        }
+
+        const page = await pdfDoc.getPage(pageNum)
+        if (cancelled) return
+
+        const viewport = page.getViewport({ scale: renderScale })
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return
+
+        canvas.width = Math.max(1, Math.floor(viewport.width * dpr))
+        canvas.height = Math.max(1, Math.floor(viewport.height * dpr))
+        canvas.style.width = `${viewport.width}px`
+        canvas.style.height = `${viewport.height}px`
+
+        setPageDims({ width: viewport.width, height: viewport.height })
+
+        const task = page.render({
+          canvas,
+          canvasContext: ctx,
+          viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        })
+        renderTaskRef.current = task
+        await task.promise
+        if (!cancelled) {
+          lastRenderedKeyRef.current = key
+        }
+      } catch (err: unknown) {
+        const name = (err as { name?: string })?.name
+        if (!cancelled && name !== 'RenderingCancelledException') {
+          // keep placeholder gracefully
+        }
+      } finally {
+        if (!cancelled) setRendering(false)
+      }
+    }
+
+    void run()
+
+    return () => {
+      cancelled = true
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel()
+        } catch {
+          // ignore
+        }
+        renderTaskRef.current = null
+      }
+    }
+  }, [pdfDoc, pageNum, renderScale, shouldRender])
+
+  const draftRect = useMemo(() => {
+    if (!draftBox || draftBox.page !== pageNum) return null
+    const x = Math.min(draftBox.x1, draftBox.x2)
+    const y = Math.min(draftBox.y1, draftBox.y2)
+    const w = Math.abs(draftBox.x2 - draftBox.x1)
+    const h = Math.abs(draftBox.y2 - draftBox.y1)
+    return { x, y, w, h }
+  }, [draftBox, pageNum])
+
+  return (
+    <div
+      ref={(el) => registerPageEl(pageNum, el)}
+      data-pdf-page={pageNum}
+      onMouseDown={(e) => onMouseDownPage(pageNum, e)}
+      style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
+      className={`relative mx-auto shrink-0 overflow-hidden rounded bg-white shadow-xl ring-1 ring-[#262c36] ${
+        annotateMode ? 'cursor-crosshair select-none' : 'cursor-default'
+      }`}
+    >
+      <canvas
+        ref={(el) => {
+          canvasRef.current = el
+          registerCanvasEl(pageNum, el)
+        }}
+        data-pdf-canvas={pageNum}
+        className="block h-full w-full"
+      />
+
+      {/* Subtle page number watermark while lazy-rendering */}
+      {(!shouldRender || rendering) && !lastRenderedKeyRef.current && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#11161f] text-xs text-[#6e7681]">
+          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-sky-400" />
+          P.{pageNum}
+        </div>
+      )}
+
+      {/* Forward SyncTeX Amber Highlight Overlays */}
+      {highlights.map((box, idx) => (
+        <div
+          key={`${box.page}-${idx}-${box.x}-${box.y}`}
+          data-synctex-highlight="true"
+          data-synctex-page={pageNum}
+          style={{
+            left: `${box.x * renderScale}px`,
+            top: `${box.y * renderScale}px`,
+            width: `${Math.max(14, box.width * renderScale)}px`,
+            height: `${Math.max(11, box.height * renderScale)}px`,
+          }}
+          className="pointer-events-none absolute rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)] transition-all duration-200"
+        />
+      ))}
+
+      {/* Live Dragging Dashed Sky-Blue Box */}
+      {draftRect && (
+        <div
+          data-synctex-draft-box="true"
+          style={{
+            left: `${draftRect.x * renderScale}px`,
+            top: `${draftRect.y * renderScale}px`,
+            width: `${Math.max(2, draftRect.w * renderScale)}px`,
+            height: `${Math.max(2, draftRect.h * renderScale)}px`,
+          }}
+          className="pointer-events-none absolute rounded-sm border-2 border-dashed border-sky-400 bg-sky-400/15"
+        />
+      )}
+
+      {/* Pinned Sky-Blue Box while Popover is Open */}
+      {pinnedBox && pinnedBox.page === pageNum && (
+        <div
+          data-synctex-inverse-box="true"
+          style={{
+            left: `${pinnedBox.x * renderScale}px`,
+            top: `${pinnedBox.y * renderScale}px`,
+            width: `${Math.max(14, pinnedBox.width * renderScale)}px`,
+            height: `${Math.max(11, pinnedBox.height * renderScale)}px`,
+          }}
+          className="pointer-events-none absolute rounded-sm border-2 border-sky-400 bg-sky-400/18 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
+        />
+      )}
+
+      {/* Single-Click Marker Dot */}
+      {clickPt && clickPt.page === pageNum && (
+        <div
+          style={{
+            left: `${clickPt.x * renderScale - 4}px`,
+            top: `${clickPt.y * renderScale - 4}px`,
+          }}
+          className="pointer-events-none absolute h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
+        />
+      )}
+    </div>
+  )
+})
 
 export function PdfSplitPane({
   repoId,
@@ -74,44 +299,65 @@ export function PdfSplitPane({
   const [annotateMode, setAnnotateMode] = useState(false)
   const [pageInput, setPageInput] = useState(String(pdfPage))
 
-  // PDF.js document & rendering state
+  // PDF.js document & continuous multi-page geometry state
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null)
   const [docPages, setDocPages] = useState<number | null>(null)
+  const [basePageSize, setBasePageSize] = useState<{ width: number; height: number }>({
+    width: 612,
+    height: 792,
+  })
   const [docLoading, setDocLoading] = useState(false)
-  const [pageRendering, setPageRendering] = useState(false)
   const [pdfError, setPdfError] = useState<string | null>(null)
-  const [containerWidth, setContainerWidth] = useState<number>(520)
-  const [renderScale, setRenderScale] = useState<number>(1)
-  const [canvasDims, setCanvasDims] = useState<{ width: number; height: number } | null>(null)
+  const [containerWidth, setContainerWidth] = useState<number>(540)
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2]))
 
-  // Inverse SyncTeX click-to-annotate state
+  // Drag-to-draw-box & inverse SyncTeX popover state
+  const [draftBox, setDraftBox] = useState<DraftBox | null>(null)
+  const [pinnedBox, setPinnedBox] = useState<HighlightBox | null>(null)
+  const [clickPt, setClickPt] = useState<{ page: number; x: number; y: number } | null>(null)
+  const [cropDataUrl, setCropDataUrl] = useState<string | null>(null)
   const [inverseLoading, setInverseLoading] = useState(false)
-  const [inverseResult, setInverseResult] = useState<InverseSyncTexResponse | null>(null)
+  const [inverseResult, setInverseResult] = useState<InverseSyncTexBoxResponse | null>(null)
   const [inverseError, setInverseError] = useState<string | null>(null)
-  const [clickPt, setClickPt] = useState<{ x: number; y: number } | null>(null)
   const [popoverOpen, setPopoverOpen] = useState(false)
-  const [noteTitle, setNoteTitle] = useState('')
+  const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number } | null>(null)
+  const [showSnippet, setShowSnippet] = useState(false)
   const [noteBody, setNoteBody] = useState('')
-  const [creatingAction, setCreatingAction] = useState<'issue' | 'discuss' | 'pr' | null>(null)
+  const [creatingAction, setCreatingAction] = useState<'agent' | 'pr' | 'issue' | null>(null)
 
+  const paneBodyRef = useRef<HTMLDivElement | null>(null)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const firstHighlightRef = useRef<HTMLDivElement | null>(null)
-  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
+  const pageElsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const canvasElsRef = useRef<Map<number, HTMLCanvasElement>>(new Map())
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const lastScrollReportedPageRef = useRef<number>(pdfPage)
+  const programmaticScrollUntilRef = useRef<number>(0)
+  const scrollRafRef = useRef<number | null>(null)
 
   const effectiveTotalPages = docPages ?? totalPages
+
+  const renderScale = useMemo(() => {
+    if (zoom === 'fit') {
+      return Math.max(0.45, (containerWidth - 32) / basePageSize.width)
+    }
+    return parseFloat(zoom)
+  }, [zoom, containerWidth, basePageSize.width])
 
   useEffect(() => {
     setPageInput(String(pdfPage))
   }, [pdfPage])
 
-  // Close annotate popover when switching repo or page
+  // Clear popover on repo switch
   useEffect(() => {
     setPopoverOpen(false)
+    setPinnedBox(null)
+    setDraftBox(null)
+    setClickPt(null)
+    setCropDataUrl(null)
     setInverseResult(null)
     setInverseError(null)
-    setClickPt(null)
-  }, [repoId, pdfPage])
+  }, [repoId])
 
   // Track scroll container width for Fit Width scaling
   useEffect(() => {
@@ -142,11 +388,24 @@ export function PdfSplitPane({
     })
 
     loadingTask.promise
-      .then((doc) => {
+      .then(async (doc) => {
+        if (cancelled) return
+        try {
+          const p1 = await doc.getPage(1)
+          if (!cancelled) {
+            const vp = p1.getViewport({ scale: 1 })
+            if (vp.width > 50 && vp.height > 50) {
+              setBasePageSize({ width: vp.width, height: vp.height })
+            }
+          }
+        } catch {
+          // keep default US Letter fallback
+        }
         if (cancelled) return
         setPdfDoc(doc)
         setDocPages(doc.numPages)
         onTotalPagesDetected?.(doc.numPages)
+        setVisiblePages(new Set([1, Math.min(2, doc.numPages), Math.min(3, doc.numPages)]))
       })
       .catch((err) => {
         if (cancelled) return
@@ -163,102 +422,166 @@ export function PdfSplitPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId, pdfNonce, pdfAvailable, renderMode])
 
-  // Render active PDF page onto Retina-scaled canvas
+  const registerPageEl = useCallback((pageNum: number, el: HTMLDivElement | null) => {
+    if (el) pageElsRef.current.set(pageNum, el)
+    else pageElsRef.current.delete(pageNum)
+  }, [])
+
+  const registerCanvasEl = useCallback((pageNum: number, el: HTMLCanvasElement | null) => {
+    if (el) canvasElsRef.current.set(pageNum, el)
+    else canvasElsRef.current.delete(pageNum)
+  }, [])
+
+  // IntersectionObserver for lazy rendering visible + nearby pages (rootMargin: 600px)
   useEffect(() => {
-    if (!pdfDoc || renderMode !== 'pdfjs') return
-    const canvas = canvasRef.current
-    if (!canvas) return
+    const root = scrollContainerRef.current
+    if (!root || !pdfDoc || renderMode !== 'pdfjs') return
 
-    let cancelled = false
-    const safePage = Math.min(Math.max(1, pdfPage), pdfDoc.numPages)
-    setPageRendering(true)
-
-    const doRender = async () => {
-      try {
-        if (renderTaskRef.current) {
-          try {
-            renderTaskRef.current.cancel()
-          } catch {
-            // ignore cancellation errors
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((prev) => {
+          let changed = false
+          const next = new Set(prev)
+          for (const entry of entries) {
+            const raw = (entry.target as HTMLElement).dataset.pdfPage
+            const pNum = raw ? parseInt(raw, 10) : NaN
+            if (Number.isNaN(pNum)) continue
+            if (entry.isIntersecting) {
+              if (!next.has(pNum)) {
+                next.add(pNum)
+                changed = true
+              }
+            }
           }
-          renderTaskRef.current = null
-        }
-
-        const page = await pdfDoc.getPage(safePage)
-        if (cancelled) return
-
-        const baseViewport = page.getViewport({ scale: 1 })
-        const scale =
-          zoom === 'fit'
-            ? Math.max(0.45, (containerWidth - 28) / baseViewport.width)
-            : parseFloat(zoom)
-        const viewport = page.getViewport({ scale })
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
-
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
-
-        canvas.width = Math.max(1, Math.floor(viewport.width * dpr))
-        canvas.height = Math.max(1, Math.floor(viewport.height * dpr))
-        canvas.style.width = `${viewport.width}px`
-        canvas.style.height = `${viewport.height}px`
-
-        setRenderScale(scale)
-        setCanvasDims({ width: viewport.width, height: viewport.height })
-
-        const task = page.render({
-          canvas,
-          canvasContext: ctx,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+          return changed ? next : prev
         })
-        renderTaskRef.current = task
-        await task.promise
-      } catch (err: unknown) {
-        const name = (err as { name?: string })?.name
-        if (!cancelled && name !== 'RenderingCancelledException') {
-          setPdfError(err instanceof Error ? err.message : 'PDF render failed')
+      },
+      { root, rootMargin: '600px 0px', threshold: 0.01 },
+    )
+
+    pageElsRef.current.forEach((el) => observer.observe(el))
+    return () => observer.disconnect()
+  }, [pdfDoc, docPages, renderMode])
+
+  // Track currently most visible page on scroll and update top-bar page indicator live
+  const handleScroll = useCallback(() => {
+    const scroller = scrollContainerRef.current
+    if (!scroller || !docPages) return
+    if (Date.now() < programmaticScrollUntilRef.current) return
+
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const viewTop = scroller.scrollTop
+      const viewBottom = viewTop + scroller.clientHeight
+
+      let bestPage = lastScrollReportedPageRef.current
+      let bestOverlap = -1
+
+      for (let p = 1; p <= docPages; p++) {
+        const el = pageElsRef.current.get(p)
+        if (!el) continue
+        const top = el.offsetTop
+        const bottom = top + el.offsetHeight
+        const overlap = Math.max(0, Math.min(viewBottom, bottom) - Math.max(viewTop, top))
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap
+          bestPage = p
         }
-      } finally {
-        if (!cancelled) setPageRendering(false)
       }
-    }
 
-    void doRender()
+      if (bestOverlap > 0) {
+        // Ensure nearby pages are marked for rendering immediately during fast scrolls
+        setVisiblePages((prev) => {
+          if (
+            prev.has(bestPage) &&
+            (bestPage <= 1 || prev.has(bestPage - 1)) &&
+            (bestPage >= docPages || prev.has(bestPage + 1))
+          ) {
+            return prev
+          }
+          const next = new Set(prev)
+          next.add(bestPage)
+          if (bestPage > 1) next.add(bestPage - 1)
+          if (bestPage < docPages) next.add(bestPage + 1)
+          return next
+        })
 
-    return () => {
-      cancelled = true
-      if (renderTaskRef.current) {
-        try {
-          renderTaskRef.current.cancel()
-        } catch {
-          // ignore
+        if (bestPage !== lastScrollReportedPageRef.current) {
+          lastScrollReportedPageRef.current = bestPage
+          onPageChange(bestPage)
         }
-        renderTaskRef.current = null
       }
-    }
-  }, [pdfDoc, pdfPage, zoom, containerWidth, renderMode])
+    })
+  }, [docPages, onPageChange])
 
-  const pageHighlightBoxes = highlightBoxes.filter((b) => b.page === pdfPage)
-
-  // Auto-scroll first SyncTeX highlight box smoothly into vertical center
   useEffect(() => {
-    if (renderMode !== 'pdfjs' || pageHighlightBoxes.length === 0 || pageRendering) return
-    const timer = window.setTimeout(() => {
-      const target = firstHighlightRef.current
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current)
+      }
+    }
+  }, [])
+
+  const scrollToTargetPage = useCallback(
+    (targetPage: number, boxes: HighlightBox[], behavior: ScrollBehavior = 'smooth') => {
       const scroller = scrollContainerRef.current
-      if (!target || !scroller) return
-      const targetRect = target.getBoundingClientRect()
-      const scrollerRect = scroller.getBoundingClientRect()
-      const targetTopInScroller = targetRect.top - scrollerRect.top + scroller.scrollTop
-      const desiredScrollTop = Math.max(
-        0,
-        targetTopInScroller - scroller.clientHeight / 2 + targetRect.height / 2,
-      )
-      scroller.scrollTo({ top: desiredScrollTop, behavior: 'smooth' })
-    }, 60)
+      if (!scroller) return
+      const pageEl = pageElsRef.current.get(targetPage)
+      if (!pageEl) return
+
+      programmaticScrollUntilRef.current = Date.now() + 500
+      lastScrollReportedPageRef.current = targetPage
+
+      // Ensure target page + neighbors are queued for render
+      setVisiblePages((prev) => {
+        const next = new Set(prev)
+        next.add(targetPage)
+        if (targetPage > 1) next.add(targetPage - 1)
+        if (docPages && targetPage < docPages) next.add(targetPage + 1)
+        return next
+      })
+
+      const firstBox = boxes.find((b) => b.page === targetPage)
+      if (firstBox) {
+        const boxCenterInScroller =
+          pageEl.offsetTop + (firstBox.y + firstBox.height / 2) * renderScale
+        const desiredTop = Math.max(0, boxCenterInScroller - scroller.clientHeight / 2)
+        scroller.scrollTo({ top: desiredTop, behavior })
+      } else {
+        scroller.scrollTo({ top: Math.max(0, pageEl.offsetTop - 12), behavior })
+      }
+    },
+    [docPages, renderScale],
+  )
+
+  // Programmatic jump when parent changes pdfPage (button click, issue expand, PR select, etc.)
+  useEffect(() => {
+    if (renderMode !== 'pdfjs' || !pdfDoc) return
+    if (pdfPage !== lastScrollReportedPageRef.current) {
+      scrollToTargetPage(pdfPage, highlightBoxes, 'smooth')
+    }
+  }, [pdfPage, pdfDoc, renderMode, highlightBoxes, scrollToTargetPage])
+
+  // Also center highlight box when highlightBoxes updates (even on the same page!)
+  useEffect(() => {
+    if (renderMode !== 'pdfjs' || !pdfDoc || highlightBoxes.length === 0) return
+    const targetPage = highlightBoxes[0].page
+    const timer = window.setTimeout(() => {
+      scrollToTargetPage(targetPage, highlightBoxes, 'smooth')
+    }, 40)
     return () => window.clearTimeout(timer)
-  }, [pageHighlightBoxes.length, pdfPage, renderScale, pageRendering, renderMode, highlightBoxes])
+  }, [highlightBoxes, pdfDoc, renderMode, scrollToTargetPage])
+
+  // Autofocus comment textarea as soon as inverse SyncTeX resolves
+  useEffect(() => {
+    if (popoverOpen && !inverseLoading && inverseResult?.found) {
+      const timer = window.setTimeout(() => {
+        textareaRef.current?.focus()
+      }, 30)
+      return () => window.clearTimeout(timer)
+    }
+  }, [popoverOpen, inverseLoading, inverseResult])
 
   const clampPage = (val: number) => {
     const minClamped = Math.max(1, Math.floor(val))
@@ -268,101 +591,312 @@ export function PdfSplitPane({
     return minClamped
   }
 
+  const jumpExplicitPage = (nextPage: number) => {
+    const clamped = clampPage(nextPage)
+    setPageInput(String(clamped))
+    if (clamped !== pdfPage) {
+      onPageChange(clamped)
+    }
+    if (renderMode === 'pdfjs' && pdfDoc) {
+      scrollToTargetPage(clamped, highlightBoxes, 'smooth')
+    }
+  }
+
   const commitPageInput = () => {
     const parsed = parseInt(pageInput, 10)
     if (!Number.isNaN(parsed)) {
-      const clamped = clampPage(parsed)
-      setPageInput(String(clamped))
-      if (clamped !== pdfPage) {
-        onPageChange(clamped)
-      }
+      jumpExplicitPage(parsed)
     } else {
       setPageInput(String(pdfPage))
     }
   }
 
-  const handleCanvasClick = async (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!annotateMode && !e.altKey) return
-    const canvas = canvasRef.current
-    if (!canvas || renderScale <= 0) return
+  // Compute clamped popover coordinates inside paneBodyRef near the drawn box
+  const positionPopoverNearClientRect = useCallback(
+    (boxBottomClientY: number, boxTopClientY: number, boxLeftClientX: number) => {
+      const host = paneBodyRef.current
+      if (!host) {
+        setPopoverCoords(null)
+        return
+      }
+      const hostRect = host.getBoundingClientRect()
+      const popW = Math.min(390, hostRect.width - 24)
+      const popH = 260
 
-    const rect = canvas.getBoundingClientRect()
-    const xPt = (e.clientX - rect.left) / renderScale
-    const yPt = (e.clientY - rect.top) / renderScale
+      let top = boxBottomClientY - hostRect.top + 10
+      if (top + popH > hostRect.height - 12) {
+        // Flip above box if bottom doesn't fit
+        const above = boxTopClientY - hostRect.top - popH - 10
+        top = above >= 10 ? above : Math.max(10, hostRect.height - popH - 12)
+      }
+      top = Math.max(10, Math.min(hostRect.height - 140, top))
 
-    setClickPt({ x: xPt, y: yPt })
-    setPopoverOpen(true)
-    setInverseLoading(true)
-    setInverseError(null)
-    setInverseResult(null)
-    setNoteTitle('')
+      let left = boxLeftClientX - hostRect.left
+      left = Math.max(12, Math.min(hostRect.width - popW - 12, left))
+      setPopoverCoords({ top, left })
+    },
+    [],
+  )
+
+  const captureBoxThumbnail = useCallback(
+    (pageNum: number, x1: number, y1: number, x2: number, y2: number): string | null => {
+      const canvas = canvasElsRef.current.get(pageNum)
+      if (!canvas || canvas.width === 0 || canvas.height === 0) return null
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return null
+
+      const pxW = Math.abs(x2 - x1) * renderScale
+      const pxH = Math.abs(y2 - y1) * renderScale
+      if (pxH < 36 && pxW < 60) return null
+
+      const scaleX = canvas.width / rect.width
+      const scaleY = canvas.height / rect.height
+      const sx = Math.max(0, Math.floor(Math.min(x1, x2) * renderScale * scaleX))
+      const sy = Math.max(0, Math.floor(Math.min(y1, y2) * renderScale * scaleY))
+      const sw = Math.min(canvas.width - sx, Math.max(1, Math.ceil(pxW * scaleX)))
+      const sh = Math.min(canvas.height - sy, Math.max(1, Math.ceil(pxH * scaleY)))
+      if (sw < 10 || sh < 10) return null
+
+      try {
+        const off = document.createElement('canvas')
+        const maxOutW = 360
+        const ratio = sw > maxOutW ? maxOutW / sw : 1
+        off.width = Math.max(1, Math.round(sw * ratio))
+        off.height = Math.max(1, Math.round(sh * ratio))
+        const ctx = off.getContext('2d')
+        if (!ctx) return null
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, off.width, off.height)
+        ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, off.width, off.height)
+        return off.toDataURL('image/png')
+      } catch {
+        return null
+      }
+    },
+    [renderScale],
+  )
+
+  // Drag-to-draw-box (or click) mouse lifecycle on any page
+  const handleMouseDownPage = useCallback(
+    (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return
+      if (!annotateMode && !e.altKey) return
+
+      const pageEl = pageElsRef.current.get(pageNum)
+      if (!pageEl || renderScale <= 0) return
+
+      e.preventDefault()
+
+      const rect = pageEl.getBoundingClientRect()
+      const maxXPt = rect.width / renderScale
+      const maxYPt = rect.height / renderScale
+      const toPt = (clientX: number, clientY: number) => ({
+        x: Math.max(0, Math.min(maxXPt, (clientX - rect.left) / renderScale)),
+        y: Math.max(0, Math.min(maxYPt, (clientY - rect.top) / renderScale)),
+      })
+
+      const start = toPt(e.clientX, e.clientY)
+      let current = start
+
+      setPopoverOpen(false)
+      setPinnedBox(null)
+      setClickPt(null)
+      setCropDataUrl(null)
+      setInverseResult(null)
+      setInverseError(null)
+      setShowSnippet(false)
+      setNoteBody('')
+      setDraftBox({ page: pageNum, x1: start.x, y1: start.y, x2: start.x, y2: start.y })
+
+      const handleMove = (mv: MouseEvent) => {
+        const curRect = pageEl.getBoundingClientRect()
+        const cx = Math.max(
+          0,
+          Math.min(curRect.width / renderScale, (mv.clientX - curRect.left) / renderScale),
+        )
+        const cy = Math.max(
+          0,
+          Math.min(curRect.height / renderScale, (mv.clientY - curRect.top) / renderScale),
+        )
+        current = { x: cx, y: cy }
+        setDraftBox({ page: pageNum, x1: start.x, y1: start.y, x2: cx, y2: cy })
+      }
+
+      const handleUp = async (up: MouseEvent) => {
+        window.removeEventListener('mousemove', handleMove)
+        window.removeEventListener('mouseup', handleUp)
+
+        const curRect = pageEl.getBoundingClientRect()
+        const endX = Math.max(
+          0,
+          Math.min(curRect.width / renderScale, (up.clientX - curRect.left) / renderScale),
+        )
+        const endY = Math.max(
+          0,
+          Math.min(curRect.height / renderScale, (up.clientY - curRect.top) / renderScale),
+        )
+        current = { x: endX, y: endY }
+
+        const x1 = Math.min(start.x, current.x)
+        const y1 = Math.min(start.y, current.y)
+        const x2 = Math.max(start.x, current.x)
+        const y2 = Math.max(start.y, current.y)
+        const dragW = (x2 - x1) * renderScale
+        const dragH = (y2 - y1) * renderScale
+        const isBoxDrag = dragW > 8 || dragH > 8
+
+        setDraftBox(null)
+
+        // Anchor floating comment card cleanly right below/near the box
+        const boxLeftClientX = curRect.left + x1 * renderScale
+        const boxTopClientY = curRect.top + y1 * renderScale
+        const boxBottomClientY = curRect.top + y2 * renderScale
+        positionPopoverNearClientRect(boxBottomClientY, boxTopClientY, boxLeftClientX)
+
+        setPopoverOpen(true)
+        setInverseLoading(true)
+        setInverseError(null)
+        setInverseResult(null)
+
+        if (isBoxDrag) {
+          const drawnBox: HighlightBox = {
+            page: pageNum,
+            x: x1,
+            y: y1,
+            width: x2 - x1,
+            height: y2 - y1,
+          }
+          setPinnedBox(drawnBox)
+          const thumb = captureBoxThumbnail(pageNum, x1, y1, x2, y2)
+          setCropDataUrl(thumb)
+
+          try {
+            const res = await api.inverseSyncTexBox(repoId, pageNum, x1, y1, x2, y2, 6)
+            setInverseResult(res)
+          } catch (err) {
+            setInverseError(err instanceof Error ? err.message : 'Inverse SyncTeX box failed')
+          } finally {
+            setInverseLoading(false)
+          }
+        } else {
+          setClickPt({ page: pageNum, x: x1, y: y1 })
+          try {
+            const res = await api.inverseSyncTex(repoId, pageNum, x1, y1)
+            setInverseResult({
+              found: res.found,
+              file: res.file,
+              line_start: res.line,
+              line_end: res.line,
+              snippet: res.snippet,
+              section_title: res.section_title,
+              context_lines: res.context_lines,
+              box: res.box,
+            })
+            if (res.box) {
+              setPinnedBox(res.box)
+            }
+          } catch (err) {
+            setInverseError(err instanceof Error ? err.message : 'Inverse SyncTeX failed')
+          } finally {
+            setInverseLoading(false)
+          }
+        }
+      }
+
+      window.addEventListener('mousemove', handleMove)
+      window.addEventListener('mouseup', handleUp)
+    },
+    [annotateMode, captureBoxThumbnail, positionPopoverNearClientRect, renderScale, repoId],
+  )
+
+  const closePopover = () => {
+    setPopoverOpen(false)
+    setPinnedBox(null)
+    setClickPt(null)
+    setCropDataUrl(null)
     setNoteBody('')
-
-    try {
-      const res = await api.inverseSyncTex(repoId, pdfPage, xPt, yPt)
-      setInverseResult(res)
-    } catch (err) {
-      setInverseError(err instanceof Error ? err.message : 'Inverse SyncTeX failed')
-    } finally {
-      setInverseLoading(false)
-    }
   }
 
-  const handleSubmitAnnotation = async (mode: 'issue' | 'discuss' | 'pr') => {
-    if (!onCreateIssueFromPdf || !inverseResult?.found || !inverseResult.file || !inverseResult.line) {
+  const handleSubmitAnnotation = async (mode: 'agent' | 'pr' | 'issue') => {
+    if (
+      !onCreateIssueFromPdf ||
+      !inverseResult?.found ||
+      !inverseResult.file ||
+      !inverseResult.line_start
+    ) {
       return
     }
     const bodyText = noteBody.trim()
     if (!bodyText) return
 
-    const autoTitle =
-      noteTitle.trim() ||
-      (bodyText.length > 52 ? `${bodyText.slice(0, 52)}...` : bodyText)
-
+    const lineStart = inverseResult.line_start
+    const lineEnd = inverseResult.line_end ?? lineStart
     const commentKind: CommentKind = mode === 'pr' ? 'request_pr' : 'comment'
-    const triggerAgent = mode === 'discuss' || mode === 'pr'
+    const triggerAgent = mode === 'agent' || mode === 'pr'
 
     setCreatingAction(mode)
     try {
       await onCreateIssueFromPdf({
         file: inverseResult.file,
         file_path: inverseResult.file,
-        line_start: inverseResult.line,
-        line_end: inverseResult.line,
+        line_start: lineStart,
+        line_end: lineEnd,
         source: 'user',
         severity: 'major',
-        title: autoTitle,
         rationale: bodyText,
         snippet: inverseResult.snippet ?? '',
         initial_comment: triggerAgent ? bodyText : undefined,
         comment_kind: triggerAgent ? commentKind : undefined,
         trigger_agent: triggerAgent,
       })
-      setPopoverOpen(false)
-      setNoteTitle('')
-      setNoteBody('')
+      closePopover()
     } finally {
       setCreatingAction(null)
     }
   }
+
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, HighlightBox[]>()
+    for (const box of highlightBoxes) {
+      const arr = map.get(box.page) ?? []
+      arr.push(box)
+      map.set(box.page, arr)
+    }
+    return map
+  }, [highlightBoxes])
+
+  const pageNumbers = useMemo(() => {
+    const count = docPages ?? 0
+    return Array.from({ length: count }, (_, i) => i + 1)
+  }, [docPages])
 
   const pdfSrc = api.pdfUrl(repoId, pdfNonce, pdfPage)
   const pageBadgeText = effectiveTotalPages
     ? t('pdf.pageBadgeTotal', { page: pdfPage, total: effectiveTotalPages })
     : t('pdf.pageBadge', { page: pdfPage })
 
+  const resolvedRangeLabel =
+    inverseResult?.file && inverseResult.line_start != null
+      ? inverseResult.line_end && inverseResult.line_end > inverseResult.line_start
+        ? `${inverseResult.file}:L${inverseResult.line_start}–L${inverseResult.line_end}`
+        : `${inverseResult.file}:L${inverseResult.line_start}`
+      : null
+
   return (
     <div className="flex h-full min-w-0 flex-col border-l border-[#262c36] bg-[#0b0f15]">
       {/* PDF Toolbar Header */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#262c36] bg-[#161b22] px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[11px] font-semibold text-purple-200">
+          <span
+            data-pdf-page-badge="true"
+            className="inline-flex items-center gap-1.5 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[11px] font-semibold text-purple-200"
+          >
             <FileText className="h-3 w-3 text-purple-300" />
             {pageBadgeText}
           </span>
           {focusLabel && (
             <span
-              className="max-w-[140px] truncate rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#8b949e]"
+              className="max-w-[130px] truncate rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#8b949e]"
               title={focusLabel}
             >
               {focusLabel}
@@ -376,7 +910,7 @@ export function PdfSplitPane({
             <button
               type="button"
               disabled={pdfPage <= 1}
-              onClick={() => onPageChange(clampPage(pdfPage - 1))}
+              onClick={() => jumpExplicitPage(pdfPage - 1)}
               title={t('pdf.prev')}
               className="rounded p-1 text-[#c9d1d9] hover:bg-[#21262d] disabled:opacity-35"
             >
@@ -398,7 +932,7 @@ export function PdfSplitPane({
             <button
               type="button"
               disabled={effectiveTotalPages != null && pdfPage >= effectiveTotalPages}
-              onClick={() => onPageChange(clampPage(pdfPage + 1))}
+              onClick={() => jumpExplicitPage(pdfPage + 1)}
               title={t('pdf.next')}
               className="rounded p-1 text-[#c9d1d9] hover:bg-[#21262d] disabled:opacity-35"
             >
@@ -422,7 +956,7 @@ export function PdfSplitPane({
             </select>
           )}
 
-          {/* Click-to-Annotate Toggle */}
+          {/* Drag-to-Draw-Box Commenting Toggle */}
           {renderMode === 'pdfjs' && pdfAvailable && (
             <button
               type="button"
@@ -434,7 +968,7 @@ export function PdfSplitPane({
                   : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-200'
               }`}
             >
-              <Crosshair className="h-3 w-3" />
+              <SquareDashedMousePointer className="h-3 w-3" />
               {t('pdf.annotate')}
             </button>
           )}
@@ -487,11 +1021,11 @@ export function PdfSplitPane({
         </div>
       </div>
 
-      {/* Annotate Mode Tip Bar */}
+      {/* Box Comment Mode Tip Bar */}
       {renderMode === 'pdfjs' && annotateMode && pdfAvailable && (
         <div className="flex items-center justify-between border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-200">
           <span className="flex items-center gap-1.5">
-            <Crosshair className="h-3.5 w-3.5 text-sky-300" />
+            <SquareDashedMousePointer className="h-3.5 w-3.5 text-sky-300" />
             {t('pdf.annotateHint')}
           </span>
           <button
@@ -504,8 +1038,8 @@ export function PdfSplitPane({
         </div>
       )}
 
-      {/* PDF Body */}
-      <div className="relative min-h-0 flex-1 bg-slate-950">
+      {/* PDF Body Wrapper (anchors floating popover cleanly inside viewport) */}
+      <div ref={paneBodyRef} className="relative min-h-0 flex-1 bg-slate-950">
         {!pdfAvailable ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
             <FileText className="h-9 w-9 text-[#30363d]" />
@@ -534,212 +1068,240 @@ export function PdfSplitPane({
             {isDragging && <div className="absolute inset-0 z-10 cursor-col-resize bg-transparent" />}
           </>
         ) : (
-          <div
-            ref={scrollContainerRef}
-            className="relative h-full w-full overflow-auto bg-[#0b0f15] p-3.5"
-          >
-            {pdfError && (
-              <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                <span className="flex items-center gap-1.5">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
-                  {pdfError}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRenderMode('iframe')}
-                  className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] hover:bg-red-500/20"
-                >
-                  {t('pdf.modeIframe')}
-                </button>
-              </div>
-            )}
-
-            {(docLoading || pageRendering) && (
-              <div className="pointer-events-none absolute top-3 right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22]/90 px-2.5 py-1 text-[11px] text-[#c9d1d9] shadow-lg backdrop-blur">
-                <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
-                {t('pdf.rendering')}
-              </div>
-            )}
-
-            {/* Centered Canvas + Overlay Wrapper */}
-            <div className="flex min-h-full justify-center">
-              <div
-                className="relative inline-block self-start rounded shadow-2xl ring-1 ring-[#262c36]"
-                style={
-                  canvasDims
-                    ? { width: `${canvasDims.width}px`, height: `${canvasDims.height}px` }
-                    : undefined
+          <>
+            <div
+              ref={scrollContainerRef}
+              tabIndex={0}
+              onScroll={handleScroll}
+              onKeyDown={(e) => {
+                if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) {
+                  return
                 }
-              >
-                <canvas
-                  ref={canvasRef}
-                  onClick={(e) => void handleCanvasClick(e)}
-                  className={`block bg-white ${annotateMode ? 'cursor-crosshair' : 'cursor-default'}`}
-                />
+                if (e.key === 'PageDown') {
+                  e.preventDefault()
+                  jumpExplicitPage(pdfPage + 1)
+                } else if (e.key === 'PageUp') {
+                  e.preventDefault()
+                  jumpExplicitPage(pdfPage - 1)
+                }
+              }}
+              data-pdf-scroll-container="true"
+              className="relative h-full w-full overflow-auto bg-[#0b0f15] px-3.5 py-3.5 focus:outline-none"
+            >
+              {pdfError && (
+                <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  <span className="flex items-center gap-1.5">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+                    {pdfError}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRenderMode('iframe')}
+                    className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] hover:bg-red-500/20"
+                  >
+                    {t('pdf.modeIframe')}
+                  </button>
+                </div>
+              )}
 
-                {/* Forward SyncTeX Amber Highlight Overlays */}
-                {pageHighlightBoxes.map((box, idx) => (
-                  <div
-                    key={`${box.page}-${idx}-${box.x}-${box.y}`}
-                    ref={idx === 0 ? firstHighlightRef : undefined}
-                    data-synctex-highlight="true"
-                    style={{
-                      left: `${box.x * renderScale}px`,
-                      top: `${box.y * renderScale}px`,
-                      width: `${Math.max(14, box.width * renderScale)}px`,
-                      height: `${Math.max(11, box.height * renderScale)}px`,
-                    }}
-                    className="pointer-events-none absolute rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)] transition-all duration-200"
-                  />
-                ))}
+              {docLoading && (
+                <div className="pointer-events-none sticky top-2 right-2 z-20 ml-auto mb-2 flex w-fit items-center gap-1.5 rounded-full border border-[#30363d] bg-[#161b22]/90 px-2.5 py-1 text-[11px] text-[#c9d1d9] shadow-lg backdrop-blur">
+                  <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+                  {t('pdf.rendering')}
+                </div>
+              )}
 
-                {/* Inverse SyncTeX Clicked Box Overlay (Sky Blue) */}
-                {popoverOpen && inverseResult?.box && inverseResult.box.page === pdfPage && (
-                  <div
-                    data-synctex-inverse-box="true"
-                    style={{
-                      left: `${inverseResult.box.x * renderScale}px`,
-                      top: `${inverseResult.box.y * renderScale}px`,
-                      width: `${Math.max(14, inverseResult.box.width * renderScale)}px`,
-                      height: `${Math.max(11, inverseResult.box.height * renderScale)}px`,
-                    }}
-                    className="pointer-events-none absolute rounded-sm border-2 border-sky-400 bg-sky-400/20 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
-                  />
-                )}
-
-                {/* Click Dot Indicator */}
-                {popoverOpen && clickPt && (
-                  <div
-                    style={{
-                      left: `${clickPt.x * renderScale - 4}px`,
-                      top: `${clickPt.y * renderScale - 4}px`,
-                    }}
-                    className="pointer-events-none absolute h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
-                  />
-                )}
-              </div>
+              {/* Continuous Multi-Page Vertical Stack (1..numPages) */}
+              {pdfDoc && (
+                <div className="flex flex-col items-center gap-4 pb-10">
+                  {pageNumbers.map((pNum) => (
+                    <PdfPageCanvas
+                      key={`${repoId}-${pdfNonce}-p${pNum}`}
+                      pdfDoc={pdfDoc}
+                      pageNum={pNum}
+                      renderScale={renderScale}
+                      baseWidth={basePageSize.width}
+                      baseHeight={basePageSize.height}
+                      shouldRender={
+                        visiblePages.has(pNum) || Math.abs(pNum - pdfPage) <= 1
+                      }
+                      annotateMode={annotateMode}
+                      highlights={highlightsByPage.get(pNum) ?? []}
+                      draftBox={draftBox}
+                      pinnedBox={popoverOpen ? pinnedBox : null}
+                      clickPt={popoverOpen ? clickPt : null}
+                      registerPageEl={registerPageEl}
+                      registerCanvasEl={registerCanvasEl}
+                      onMouseDownPage={handleMouseDownPage}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
 
-            {/* Inverse SyncTeX Floating Dark Popover (Anchored cleanly inside PDF pane) */}
+            {/* Antigravity-Style Compact Floating Comment Card (Clamped Inside Pane Viewport) */}
             {popoverOpen && (
               <div
                 data-synctex-popover="true"
-                className="sticky bottom-3 left-3 z-30 mx-auto mt-3 w-full max-w-md rounded-xl border border-sky-500/45 bg-[#161b22]/96 p-3.5 shadow-2xl backdrop-blur"
+                style={
+                  popoverCoords
+                    ? { top: `${popoverCoords.top}px`, left: `${popoverCoords.left}px` }
+                    : { bottom: '12px', left: '12px', right: '12px' }
+                }
+                className="absolute z-30 w-[min(390px,calc(100%-24px))] rounded-xl border border-sky-500/50 bg-[#161b22]/98 p-3 shadow-2xl backdrop-blur"
               >
+                {/* Compact Header */}
                 <div className="flex items-center justify-between gap-2 border-b border-[#262c36] pb-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-sky-200">
-                    <Crosshair className="h-3.5 w-3.5 text-sky-400" />
-                    {t('pdf.popoverTitle')}
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    {resolvedRangeLabel ? (
+                      <span className="truncate rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
+                        {resolvedRangeLabel}
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 text-xs font-semibold text-sky-200">
+                        <SquareDashedMousePointer className="h-3.5 w-3.5 text-sky-400" />
+                        {t('pdf.popoverTitle')}
+                      </span>
+                    )}
+                    {inverseResult?.section_title && (
+                      <span className="inline-flex items-center gap-1 truncate rounded bg-[#0d1117] px-1.5 py-0.5 text-[10px] text-[#8b949e]">
+                        <BookOpen className="h-2.5 w-2.5 text-sky-400" />
+                        {inverseResult.section_title}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => setPopoverOpen(false)}
-                    className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                    onClick={closePopover}
+                    className="shrink-0 rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
                 {inverseLoading ? (
-                  <div className="flex items-center gap-2 py-4 text-xs text-[#8b949e]">
+                  <div className="flex items-center gap-2 py-3.5 text-xs text-[#8b949e]">
                     <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
                     {t('pdf.locating')}
                   </div>
                 ) : inverseError ? (
-                  <div className="mt-2.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  <div className="mt-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
                     {inverseError}
                   </div>
                 ) : !inverseResult?.found || !inverseResult.file ? (
-                  <div className="mt-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                     {t('pdf.notFound')}
                   </div>
                 ) : (
-                  <div className="mt-2.5 space-y-2.5">
-                    {/* Resolved File:Line + Section Badge */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 font-mono font-semibold text-sky-200">
-                        {inverseResult.file}:{inverseResult.line}
-                      </span>
-                      {inverseResult.section_title && (
-                        <span className="inline-flex items-center gap-1 rounded bg-[#0d1117] px-2 py-0.5 text-[10px] text-[#8b949e]">
-                          <BookOpen className="h-2.5 w-2.5 text-sky-400" />
-                          {inverseResult.section_title}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Exact LaTeX Snippet Preview */}
-                    {inverseResult.snippet && (
-                      <pre className="max-h-24 overflow-auto rounded-md border border-[#262c36] bg-[#0d1117] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#c9d1d9]">
-                        {inverseResult.snippet}
-                      </pre>
+                  <div className="mt-2 space-y-2">
+                    {/* Optional Cropped Region Thumbnail (when dragged > 36px tall) */}
+                    {cropDataUrl && (
+                      <div className="overflow-hidden rounded-md border border-[#262c36] bg-white p-1">
+                        <img
+                          src={cropDataUrl}
+                          alt="Selected PDF region"
+                          data-synctex-crop-preview="true"
+                          className="mx-auto max-h-20 w-auto object-contain"
+                        />
+                      </div>
                     )}
 
-                    {/* Title (optional) + Note Textarea */}
-                    <input
-                      type="text"
-                      value={noteTitle}
-                      onChange={(e) => setNoteTitle(e.target.value)}
-                      placeholder={t('pdf.titlePlaceholder')}
-                      className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                    />
+                    {/* Collapsible 2-Line LaTeX Snippet */}
+                    {inverseResult.snippet && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowSnippet((s) => !s)}
+                          className="inline-flex items-center gap-1 text-[10px] text-[#8b949e] hover:text-[#c9d1d9]"
+                        >
+                          {showSnippet ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                          {t('pdf.snippetToggle')}
+                        </button>
+                        {showSnippet && (
+                          <pre className="mt-1 line-clamp-2 overflow-hidden rounded border border-[#262c36] bg-[#0d1117] px-2 py-1 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[#c9d1d9]">
+                            {inverseResult.snippet}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Single Autofocused Textarea (Cmd/Ctrl+Enter -> Send to @Agent!) */}
                     <textarea
+                      ref={textareaRef}
                       rows={2}
                       value={noteBody}
                       onChange={(e) => setNoteBody(e.target.value)}
-                      placeholder={t('pdf.bodyPlaceholder')}
-                      className="w-full resize-y rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                      onKeyDown={(e) => {
+                        if (
+                          (e.metaKey || e.ctrlKey) &&
+                          e.key === 'Enter' &&
+                          noteBody.trim() &&
+                          creatingAction === null
+                        ) {
+                          e.preventDefault()
+                          void handleSubmitAnnotation('agent')
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          closePopover()
+                        }
+                      }}
+                      placeholder={t('pdf.boxPlaceholder')}
+                      className="w-full resize-none rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#6e7681] focus:border-sky-500 focus:outline-none"
                     />
 
-                    {/* 3 Action Buttons */}
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                    {/* 3 Crisp Compact Action Buttons */}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
                         disabled={!noteBody.trim() || creatingAction !== null}
                         onClick={() => void handleSubmitAnnotation('issue')}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:bg-[#2a313c] disabled:opacity-40"
                       >
                         {creatingAction === 'issue' ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
                           <Plus className="h-3 w-3 text-[#8b949e]" />
                         )}
-                        {t('pdf.createIssue')}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={!noteBody.trim() || creatingAction !== null}
-                        onClick={() => void handleSubmitAnnotation('discuss')}
-                        className="inline-flex items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-                      >
-                        {creatingAction === 'discuss' ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3 w-3 text-sky-300" />
-                        )}
-                        {t('pdf.createAndDiscuss')}
+                        {t('pdf.saveIssueOnly')}
                       </button>
 
                       <button
                         type="button"
                         disabled={!noteBody.trim() || creatingAction !== null}
                         onClick={() => void handleSubmitAnnotation('pr')}
-                        className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
                       >
                         {creatingAction === 'pr' ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
-                          <GitPullRequest className="h-3 w-3" />
+                          <GitPullRequest className="h-3 w-3 text-emerald-300" />
                         )}
-                        {t('pdf.createAndPr')}
+                        {t('pdf.requestPr')}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!noteBody.trim() || creatingAction !== null}
+                        onClick={() => void handleSubmitAnnotation('agent')}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                      >
+                        {creatingAction === 'agent' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Send className="h-3 w-3" />
+                        )}
+                        {t('pdf.sendToAgent')}
                       </button>
                     </div>
                   </div>
                 )}
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
     </div>

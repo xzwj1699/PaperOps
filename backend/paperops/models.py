@@ -166,7 +166,7 @@ class IssueCreateRequest(BaseModel):
     source: IssueSource = "user"
     severity: IssueSeverity = "major"
     rule_id: str = ""
-    title: str
+    title: str = ""
     rationale: str = ""
     snippet: str = ""
     status: IssueStatus = "open"
@@ -302,6 +302,17 @@ class InverseSyncTexResponse(BaseModel):
     found: bool = False
     file: str | None = None
     line: int | None = None
+    snippet: str | None = None
+    section_title: str | None = None
+    context_lines: list[ContextLine] = Field(default_factory=list)
+    box: HighlightBox | None = None
+
+
+class InverseSyncTexBoxResponse(BaseModel):
+    found: bool = False
+    file: str | None = None
+    line_start: int | None = None
+    line_end: int | None = None
     snippet: str | None = None
     section_title: str | None = None
     context_lines: list[ContextLine] = Field(default_factory=list)

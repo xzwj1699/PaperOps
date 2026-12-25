@@ -15,6 +15,7 @@ import type {
   DismissByRuleResponse,
   DispatchPendingResponse,
   FileContextResponse,
+  InverseSyncTexBoxResponse,
   InverseSyncTexResponse,
   Issue,
   IssueStatus,
@@ -276,6 +277,28 @@ export const api = {
     })
     return request<InverseSyncTexResponse>(
       `/api/repos/${encodeURIComponent(repoId)}/synctex/inverse?${params.toString()}`,
+    )
+  },
+
+  inverseSyncTexBox(
+    repoId: string,
+    page: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    radius = 6,
+  ): Promise<InverseSyncTexBoxResponse> {
+    const params = new URLSearchParams({
+      page: String(Math.max(1, Math.floor(page))),
+      x1: x1.toFixed(2),
+      y1: y1.toFixed(2),
+      x2: x2.toFixed(2),
+      y2: y2.toFixed(2),
+      radius: String(radius),
+    })
+    return request<InverseSyncTexBoxResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/synctex/inverse-box?${params.toString()}`,
     )
   },
 

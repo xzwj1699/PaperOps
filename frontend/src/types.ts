@@ -60,7 +60,7 @@ export interface CreateIssuePayload {
   source?: IssueSource
   severity?: IssueSeverity
   rule_id?: string
-  title: string
+  title?: string
   rationale: string
   snippet?: string
   initial_comment?: string
@@ -241,6 +241,17 @@ export interface InverseSyncTexResponse {
   found: boolean
   file: string | null
   line: number | null
+  snippet: string | null
+  section_title: string | null
+  context_lines: ContextLine[]
+  box: HighlightBox | null
+}
+
+export interface InverseSyncTexBoxResponse {
+  found: boolean
+  file: string | null
+  line_start: number | null
+  line_end: number | null
   snippet: string | null
   section_title: string | null
   context_lines: ContextLine[]

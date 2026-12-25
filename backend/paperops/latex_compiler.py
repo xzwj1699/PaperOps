@@ -1710,3 +1710,166 @@ def pdf_to_tex_location(
             "height": round(float(best_box["height"]), 2),
         },
     }
+
+
+def pdf_box_to_tex_range(
+    repo_path: Path | str,
+    page: int,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    pdf_path: Path | None = None,
+    main_tex: str = "main.tex",
+    radius: int = 6,
+) -> dict[str, Any]:
+    """Inverse SyncTeX lookup mapping a user-drawn PDF rectangle to a multi-line .tex range."""
+    bx1, bx2 = min(float(x1), float(x2)), max(float(x1), float(x2))
+    by1, by2 = min(float(y1), float(y2)), max(float(y1), float(y2))
+    drawn_box = {
+        "page": int(page),
+        "x": round(bx1, 2),
+        "y": round(by1, 2),
+        "width": round(max(1.0, bx2 - bx1), 2),
+        "height": round(max(1.0, by2 - by1), 2),
+    }
+    empty = {
+        "found": False,
+        "file": None,
+        "line_start": None,
+        "line_end": None,
+        "snippet": None,
+        "section_title": None,
+        "context_lines": [],
+        "box": drawn_box,
+    }
+
+    repo_dir = Path(repo_path).expanduser().resolve()
+    synctex_file = _find_synctex_file(repo_dir, main_tex=main_tex, pdf_path=pdf_path)
+    if synctex_file is None:
+        return empty
+
+    parsed = _parse_synctex_geometry(synctex_file)
+    if parsed is None:
+        return empty
+
+    page_boxes = parsed["pages"].get(int(page))
+    if not page_boxes:
+        return empty
+
+    repo_tags = _resolve_repo_relative_tag_map(parsed["inputs"], repo_dir)
+    if not repo_tags:
+        return empty
+
+    # 1. Collect all repo-relative SyncTeX nodes whose boxes intersect [bx1, bx2] x [by1, by2]
+    hits_by_file: dict[str, list[int]] = {}
+    for box in page_boxes:
+        bx = float(box["x"])
+        by = float(box["y"])
+        br = bx + float(box["width"])
+        bb = by + float(box["height"])
+        if br < bx1 or bx > bx2 or bb < by1 or by > by2:
+            continue
+
+        repo_nodes = [(t, ln, nx) for (t, ln, nx) in box["nodes"] if t in repo_tags]
+        if not repo_nodes:
+            continue
+
+        # Prefer nodes horizontally within the drawn box (with small margin)
+        in_x_nodes = [
+            (t, ln, nx) for (t, ln, nx) in repo_nodes if (bx1 - 18.0) <= nx <= (bx2 + 18.0)
+        ]
+        chosen_nodes = in_x_nodes if in_x_nodes else repo_nodes
+        for tag, ln, _nx in chosen_nodes:
+            rel = repo_tags[tag]
+            hits_by_file.setdefault(rel, []).append(int(ln))
+
+    resolved_file: str | None = None
+    raw_start: int | None = None
+    raw_end: int | None = None
+
+    if hits_by_file:
+        # Dominant .tex file (most intersecting node hits)
+        resolved_file = max(
+            hits_by_file.keys(), key=lambda f: (len(hits_by_file[f]), -len(f))
+        )
+        lines_hit = hits_by_file[resolved_file]
+        raw_start = min(lines_hit)
+        raw_end = max(lines_hit)
+    else:
+        # 2. Fallback for Figures / Tables / whitespace / margins: nearest repo-local node to box center
+        cx = (bx1 + bx2) / 2.0
+        cy = (by1 + by2) / 2.0
+        best_within_120: tuple[float, float, dict[str, Any]] | None = None
+        best_any: tuple[float, float, dict[str, Any]] | None = None
+
+        for box in page_boxes:
+            repo_nodes = [(t, ln, nx) for (t, ln, nx) in box["nodes"] if t in repo_tags]
+            if not repo_nodes:
+                continue
+            bx = float(box["x"])
+            by = float(box["y"])
+            br = bx + float(box["width"])
+            bb = by + float(box["height"])
+            dx = 0.0 if bx <= cx <= br else (bx - cx if cx < bx else cx - br)
+            dy = 0.0 if by <= cy <= bb else (by - cy if cy < by else cy - bb)
+            dist = (dx * dx + dy * dy) ** 0.5
+            area = float(box["width"]) * float(box["height"])
+            cand = (dist, area, box)
+            if dist <= 120.0 and (best_within_120 is None or cand < best_within_120):
+                best_within_120 = cand
+            if best_any is None or cand < best_any:
+                best_any = cand
+
+        chosen_entry = best_within_120 or best_any
+        if chosen_entry is None:
+            return empty
+        nearest_box = chosen_entry[2]
+        repo_nodes = [(t, ln, nx) for (t, ln, nx) in nearest_box["nodes"] if t in repo_tags]
+        chosen_tag, chosen_line, _ = min(repo_nodes, key=lambda item: abs(item[2] - cx))
+        resolved_file = repo_tags[chosen_tag]
+        raw_start = int(chosen_line)
+        raw_end = int(chosen_line)
+
+    assert resolved_file is not None and raw_start is not None and raw_end is not None
+    target_path = (repo_dir / resolved_file).resolve()
+    try:
+        target_path.relative_to(repo_dir)
+    except ValueError:
+        return empty
+    if not target_path.is_file():
+        return empty
+
+    all_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    total = len(all_lines)
+    if total == 0:
+        return empty
+
+    l_start = max(1, min(raw_start, total))
+    l_end = max(l_start, min(raw_end, total))
+    ctx_start = max(1, l_start - max(0, int(radius)))
+    ctx_end = min(total, l_end + max(0, int(radius)))
+    context_lines = [
+        {
+            "num": idx,
+            "text": all_lines[idx - 1],
+            "highlight": (l_start <= idx <= l_end),
+        }
+        for idx in range(ctx_start, ctx_end + 1)
+    ]
+    section_title = extract_section_title_for_line(all_lines, l_start)
+    snippet_lines = [all_lines[i - 1].strip() for i in range(l_start, l_end + 1) if all_lines[i - 1].strip()]
+    snippet = "\n".join(snippet_lines)
+    if len(snippet) > 600:
+        snippet = snippet[:597].rstrip() + "..."
+
+    return {
+        "found": True,
+        "file": resolved_file,
+        "line_start": l_start,
+        "line_end": l_end,
+        "snippet": snippet,
+        "section_title": section_title,
+        "context_lines": context_lines,
+        "box": drawn_box,
+    }

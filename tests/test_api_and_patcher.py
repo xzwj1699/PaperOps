@@ -1330,6 +1330,103 @@ def test_tex_discovery_status_missing_compiler_and_cli(
     assert "tinytex" in tiny_payload["command"].lower()
 
 
+def test_synctex_inverse_box_and_optional_issue_title(
+    client: TestClient, paper_git_repo: Path
+) -> None:
+    import gzip
+
+    sp = 65782
+    synctex_content = "\n".join(
+        [
+            "SyncTeX Version:1",
+            f"Input:1:{paper_git_repo / 'main.tex'}",
+            f"Input:2:{paper_git_repo / '1-intro.tex'}",
+            "Output:main.pdf",
+            "Magnification:1000",
+            "Unit:1",
+            "X Offset:0",
+            "Y Offset:0",
+            "Content:",
+            "{1",
+            f"[2,2:{54 * sp},{500 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h2,2:{54 * sp},{500 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            f"[2,3:{54 * sp},{520 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h2,3:{54 * sp},{520 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            f"[2,4:{54 * sp},{540 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            f"h2,4:{54 * sp},{540 * sp}:{240 * sp},{10 * sp},{2 * sp}",
+            "]",
+            "}1",
+            "Postamble:",
+            "Count:6",
+        ]
+    )
+    (paper_git_repo / "output" / "pdf" / "main.synctex.gz").write_bytes(
+        gzip.compress(synctex_content.encode("utf-8"))
+    )
+
+    repo = _register_repo(client, paper_git_repo)
+    repo_id = repo["id"]
+
+    # Multi-line drag box (including reversed drag x1 > x2, y1 > y2) resolves [2, 4]
+    box_resp = client.get(
+        f"/api/repos/{repo_id}/synctex/inverse-box",
+        params={"page": 1, "x1": 280.0, "y1": 550.0, "x2": 50.0, "y2": 485.0, "radius": 6},
+    )
+    assert box_resp.status_code == 200, box_resp.text
+    bdata = box_resp.json()
+    assert bdata["found"] is True
+    assert bdata["file"] == "1-intro.tex"
+    assert bdata["line_start"] == 2
+    assert bdata["line_end"] == 4
+    assert bdata["section_title"] == "Introduction"
+    assert bdata["box"]["page"] == 1
+    assert bdata["box"]["width"] > 200
+
+    # Whitespace / figure box with no direct intersection falls back cleanly to nearest node on page
+    fallback_resp = client.get(
+        f"/api/repos/{repo_id}/synctex/inverse-box",
+        params={"page": 1, "x1": 10.0, "y1": 510.0, "x2": 30.0, "y2": 530.0},
+    )
+    assert fallback_resp.status_code == 200, fallback_resp.text
+    fdata = fallback_resp.json()
+    assert fdata["found"] is True
+    assert fdata["file"] == "1-intro.tex"
+    assert fdata["line_start"] in (2, 3, 4)
+
+    # POST /issues with omitted/blank title auto-derives from initial_comment
+    auto_c = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file_path": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 4,
+            "source": "user",
+            "initial_comment": "这里第一段数字太多，建议拆成两句更清晰。",
+            "trigger_agent": False,
+        },
+    )
+    assert auto_c.status_code == 200, auto_c.text
+    assert "这里第一段数字太多" in auto_c.json()["title"]
+
+    # POST /issues with blank title & empty rationale/comment falls back to file:line range
+    auto_fallback = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={
+            "file_path": "1-intro.tex",
+            "line_start": 2,
+            "line_end": 4,
+            "source": "user",
+            "title": "   ",
+            "rationale": "",
+        },
+    )
+    assert auto_fallback.status_code == 200, auto_fallback.text
+    assert "1-intro.tex:2-4" in auto_fallback.json()["title"]
+
+
+
 
 
 

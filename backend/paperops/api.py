@@ -20,6 +20,7 @@ from .latex_compiler import (
     extract_section_title_for_line,
     find_existing_pdf,
     open_local_pdf,
+    pdf_box_to_tex_range,
     pdf_to_tex_location,
     tex_to_pdf_boxes,
 )
@@ -49,6 +50,7 @@ from .models import (
     DistillRejectionRequest,
     FileContextResponse,
     HighlightBox,
+    InverseSyncTexBoxResponse,
     InverseSyncTexResponse,
     Issue,
     IssueCreateRequest,
@@ -617,6 +619,50 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             box=HighlightBox(**result["box"]) if result["box"] else None,
         )
 
+    @app.get(
+        "/api/repos/{repo_id}/synctex/inverse-box",
+        response_model=InverseSyncTexBoxResponse,
+    )
+    def synctex_inverse_box(
+        repo_id: str,
+        page: int = Query(..., ge=1),
+        x1: float = Query(...),
+        y1: float = Query(...),
+        x2: float = Query(...),
+        y2: float = Query(...),
+        radius: int = Query(default=6, ge=0, le=50),
+    ) -> InverseSyncTexBoxResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        result = pdf_box_to_tex_range(
+            repo_path=repo.path,
+            page=page,
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            pdf_path=pdf_path_obj,
+            main_tex=repo.main_tex,
+            radius=radius,
+        )
+        return InverseSyncTexBoxResponse(
+            found=bool(result["found"]),
+            file=result["file"],
+            line_start=result["line_start"],
+            line_end=result["line_end"],
+            snippet=result["snippet"],
+            section_title=result["section_title"],
+            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+            box=HighlightBox(**result["box"]) if result["box"] else None,
+        )
+
     # --- Issues ---
 
     @app.get("/api/repos/{repo_id}/issues", response_model=list[Issue])
@@ -650,6 +696,26 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             body.line_start,
             body.line_end if body.line_end is not None else body.line_start,
         )
+        resolved_title = body.title.strip()
+        if not resolved_title:
+            source_text = (body.initial_comment or "").strip() or body.rationale.strip()
+            if source_text:
+                first_line = next(
+                    (ln.strip() for ln in source_text.splitlines() if ln.strip()),
+                    "",
+                )
+                resolved_title = (
+                    first_line[:59].rstrip() + "…"
+                    if len(first_line) > 60
+                    else first_line
+                )
+            if not resolved_title:
+                loc = (
+                    f"{resolved_file}:{body.line_start}-{resolved_end}"
+                    if resolved_end != body.line_start
+                    else f"{resolved_file}:{body.line_start}"
+                )
+                resolved_title = f"PDF 批注 ({loc})"
         issue = Issue(
             repo_id=repo_id,
             file=resolved_file,
@@ -658,7 +724,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             source=body.source,
             severity=body.severity,
             rule_id=body.rule_id,
-            title=body.title,
+            title=resolved_title,
             rationale=body.rationale,
             snippet=body.snippet,
             status=body.status,
