@@ -681,15 +681,15 @@ export default function App() {
       await Promise.all([loadRepoWorkspace(activeRepoId), loadRules()])
       pushToast(
         'success',
-        lang === 'en' ? `Muted rule ${ruleId}` : `已静音规则 ${ruleId}`,
+        lang === 'en' ? `Disabled rule ${ruleId}` : `已禁用规则 ${ruleId}`,
         lang === 'en'
-          ? `Dismissed ${res.dismissed_count} open issue(s)${res.rule_disabled ? ' and disabled rule' : ''}.`
-          : `已批量忽略 ${res.dismissed_count} 条 Issue${res.rule_disabled ? '，并在个人品味配置中禁用该规则' : ''}。`,
+          ? `Ignored ${res.dismissed_count} open item(s)${res.rule_disabled ? ' and disabled rule' : ''}.`
+          : `已批量忽略 ${res.dismissed_count} 条体检项${res.rule_disabled ? '，并在个人品味配置中禁用该规则' : ''}。`,
       )
     } catch (err) {
       pushToast(
         'error',
-        lang === 'en' ? 'Failed to mute rule' : '静音规则失败',
+        lang === 'en' ? 'Failed to disable rule' : '禁用规则失败',
         err instanceof Error ? err.message : undefined,
       )
     }

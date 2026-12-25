@@ -35,12 +35,12 @@ const SEVERITY_STYLES: Record<IssueSeverity, { label: string; cls: string; dot: 
 const SOURCE_STYLES: Record<string, { labelKey: string; fallback: string; cls: string }> = {
   audit: {
     labelKey: 'source.audit',
-    fallback: 'Audit 审计',
+    fallback: '格式审计',
     cls: 'bg-slate-500/15 text-slate-300 border-slate-500/35',
   },
   advisor: {
     labelKey: 'source.advisor',
-    fallback: 'Advisor 导师',
+    fallback: '导师视角',
     cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
   },
   pc: {
@@ -50,7 +50,7 @@ const SOURCE_STYLES: Record<string, { labelKey: string; fallback: string; cls: s
   },
   de_ai: {
     labelKey: 'source.de_ai',
-    fallback: 'De-AI 去味',
+    fallback: '去 AI 味',
     cls: 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35',
   },
   bib: {
@@ -60,7 +60,7 @@ const SOURCE_STYLES: Record<string, { labelKey: string; fallback: string; cls: s
   },
   anon: {
     labelKey: 'source.anon',
-    fallback: '双盲 Anon',
+    fallback: '双盲匿名',
     cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
   },
   user: {

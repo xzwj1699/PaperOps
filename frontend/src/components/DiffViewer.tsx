@@ -104,7 +104,7 @@ export function DiffViewer({
             }`}
           >
             <WrapText className="h-3 w-3" />
-            {lang === 'en' ? 'Wrap' : '换行'}
+            {lang === 'en' ? (wrap ? 'Wrap' : 'No Wrap') : wrap ? '自动换行' : '不换行'}
           </button>
 
           <button
@@ -132,7 +132,7 @@ export function DiffViewer({
               }`}
             >
               <Columns2 className="h-3 w-3" />
-              Side-by-Side
+              {lang === 'en' ? 'Side-by-Side' : '双栏对比'}
             </button>
             <button
               type="button"
@@ -144,7 +144,7 @@ export function DiffViewer({
               }`}
             >
               <Rows3 className="h-3 w-3" />
-              Unified
+              {lang === 'en' ? 'Unified' : '单栏对比'}
             </button>
           </div>
         </div>

@@ -261,7 +261,7 @@ function FencedCodeBlock({ children }: { children?: ReactNode }) {
             }`}
           >
             <WrapText className="h-2.5 w-2.5" />
-            {lang === 'en' ? (wrap ? 'Wrap' : 'No Wrap') : wrap ? '折行' : '不折行'}
+            {lang === 'en' ? (wrap ? 'Wrap' : 'No Wrap') : wrap ? '自动换行' : '不换行'}
           </button>
           <button
             type="button"
