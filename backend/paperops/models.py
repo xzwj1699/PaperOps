@@ -37,6 +37,8 @@ CommentStatus = Literal["open", "pending", "answered"]
 ChangeAuthor = Literal["agent", "user"]
 ChangeStatus = Literal["applied", "reverted"]
 ReviewRequestStatus = Literal["pending", "completed", "cancelled"]
+PersonaSourceTag = Literal["advisor", "pc", "de_ai", "external"]
+PersonaScope = Literal["builtin", "personal", "repo"]
 AgentMode = Literal["watcher", "antigravity", "llm", "manual"]
 WatcherState = Literal["listening", "working", "offline"]
 LanguageCode = Literal["zh", "en"]
@@ -457,13 +459,61 @@ class ReviewRequest(BaseModel):
 
 class ReviewRequestCreate(BaseModel):
     scope: str = "full"
-    personas: list[str] = Field(default_factory=lambda: ["advisor", "pc"])
+    personas: list[str] = Field(default_factory=list)
     focus_note: str = ""
 
 
 class ReviewRequestPatch(BaseModel):
     status: ReviewRequestStatus | None = None
     issues_created: int | None = None
+
+
+class ReviewerPersona(BaseModel):
+    id: str
+    name: str
+    name_zh: str = ""
+    description: str = ""
+    description_zh: str = ""
+    source_tag: PersonaSourceTag = "pc"
+    color: str = "indigo"
+    scope: PersonaScope = "personal"
+    enabled: bool = True
+    prompt: str
+    origin: str = "custom"
+
+
+class PersonaCreateRequest(BaseModel):
+    id: str | None = None
+    name: str
+    name_zh: str = ""
+    description: str = ""
+    description_zh: str = ""
+    source_tag: PersonaSourceTag = "pc"
+    color: str = "indigo"
+    scope: Literal["personal", "repo"] = "personal"
+    repo_id: str | None = None
+    enabled: bool = True
+    prompt: str
+    origin: str = "custom"
+
+
+class PersonaImportRequest(BaseModel):
+    content: str
+    filename: str = ""
+    scope: Literal["personal", "repo"] = "personal"
+    repo_id: str | None = None
+
+
+class PersonaPatchRequest(BaseModel):
+    name: str | None = None
+    name_zh: str | None = None
+    description: str | None = None
+    description_zh: str | None = None
+    source_tag: PersonaSourceTag | None = None
+    color: str | None = None
+    prompt: str | None = None
+    enabled: bool | None = None
+    repo_id: str | None = None
 
 
 class CommentCreateRequest(BaseModel):

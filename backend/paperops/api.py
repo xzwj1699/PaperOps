@@ -70,6 +70,9 @@ from .models import (
     PRRejectRequest,
     PaperOpsSettings,
     PaperRepo,
+    PersonaCreateRequest,
+    PersonaImportRequest,
+    PersonaPatchRequest,
     RepoCreateRequest,
     RepoOverviewResponse,
     RepoScaffoldRequest,
@@ -77,6 +80,7 @@ from .models import (
     ReviewRequest,
     ReviewRequestCreate,
     ReviewRequestPatch,
+    ReviewerPersona,
     RuleCreateRequest,
     RulePatchRequest,
     SectionState,
@@ -97,6 +101,17 @@ from .patcher import (
     record_change_receipt,
     revert_change_receipt,
     revert_pr,
+)
+from .personas import (
+    BuiltinPersonaProtectedError,
+    PersonaError,
+    create_persona,
+    delete_persona,
+    export_persona,
+    import_persona,
+    list_personas,
+    resolve_persona_prompts,
+    update_persona,
 )
 from .rules import (
     ALLOWED_IMAGE_EXTENSIONS,
@@ -284,6 +299,11 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
                 item = req.model_dump(mode="json")
                 item["repo_name"] = r.name
                 item["repo_path"] = r.path
+                item["persona_prompts"] = resolve_persona_prompts(
+                    req.personas,
+                    data_dir=_current_data_dir(),
+                    repo_path=r.path,
+                )
                 enriched.append(item)
         return enriched
 
@@ -1403,27 +1423,46 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
 
-        personas = [p.strip() for p in body.personas if p.strip()] or ["advisor", "pc"]
+        personas = [p.strip() for p in body.personas if p.strip()]
+        focus_note = body.focus_note.strip()
+        if not personas and not focus_note:
+            raise HTTPException(
+                status_code=400,
+                detail="Select at least one reviewer persona or provide a focus_note.",
+            )
+
         req = store.create_review_request(
             ReviewRequest(
                 repo_id=repo_id,
                 scope=body.scope.strip() or "full",
                 personas=personas,
-                focus_note=body.focus_note.strip(),
+                focus_note=focus_note,
                 status="pending",
             )
         )
         watcher_connected, _ = _is_watcher_connected(repo_id)
         _notify_watchers(repo_id)
 
+        persona_prompts = resolve_persona_prompts(
+            req.personas,
+            data_dir=_current_data_dir(),
+            repo_path=repo.path,
+        )
         rules = load_all_rules(_current_data_dir())
         prompt = build_agent_prompt(
             repo=repo,
             mode="review",
-            personas=req.personas,
+            personas=req.personas or ["custom"],
             rules=rules,
             section_file=None if req.scope == "full" else req.scope,
         )
+        if persona_prompts:
+            prompt += "\n## 启用的审稿角色指令 (Persona Instructions)\n"
+            for spec in persona_prompts:
+                prompt += (
+                    f"\n### {spec['name']} (`{spec['id']}`, `--source {spec['source_tag']}`)\n"
+                    f"{spec['prompt']}\n"
+                )
         if req.focus_note:
             prompt += f"\n## 用户补充关注重点\n{req.focus_note}\n"
         prompt += (
@@ -1431,6 +1470,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         )
         return {
             "request": req.model_dump(mode="json"),
+            "persona_prompts": persona_prompts,
             "watcher_connected": watcher_connected,
             "fallback_prompt": prompt,
         }
@@ -1526,6 +1566,144 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Rule not found: {rule_id}")
         return {"deleted": True, "rule_id": rule_id}
+
+    # --- Pluggable Reviewer Personas ---
+
+    def _optional_repo_path(repo_id: str | None) -> str | None:
+        if not repo_id:
+            return None
+        repo = _store().get_repo(repo_id)
+        return repo.path if repo is not None else None
+
+    def _candidate_repo_paths(repo_id: str | None) -> list[str | None]:
+        explicit = _optional_repo_path(repo_id)
+        if explicit is not None:
+            return [explicit]
+        return [None, *[r.path for r in _store().list_repos()]]
+
+    @app.get("/api/personas", response_model=list[ReviewerPersona])
+    def get_personas(repo_id: str | None = Query(default=None)) -> list[ReviewerPersona]:
+        return list_personas(
+            data_dir=_current_data_dir(),
+            repo_path=_optional_repo_path(repo_id),
+        )
+
+    @app.post("/api/personas", response_model=ReviewerPersona)
+    def create_persona_endpoint(body: PersonaCreateRequest) -> ReviewerPersona:
+        repo_path = _optional_repo_path(body.repo_id)
+        if body.scope == "repo" and not repo_path:
+            raise HTTPException(
+                status_code=400,
+                detail="Valid repo_id is required when creating a repo-scoped persona.",
+            )
+        try:
+            return create_persona(
+                name=body.name,
+                prompt=body.prompt,
+                persona_id=body.id,
+                name_zh=body.name_zh,
+                description=body.description,
+                description_zh=body.description_zh,
+                source_tag=body.source_tag,
+                color=body.color,
+                scope=body.scope,
+                enabled=body.enabled,
+                origin=body.origin,
+                data_dir=_current_data_dir(),
+                repo_path=repo_path,
+            )
+        except PersonaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/personas/import", response_model=ReviewerPersona)
+    def import_persona_endpoint(body: PersonaImportRequest) -> ReviewerPersona:
+        repo_path = _optional_repo_path(body.repo_id)
+        if body.scope == "repo" and not repo_path:
+            raise HTTPException(
+                status_code=400,
+                detail="Valid repo_id is required when importing a repo-scoped persona.",
+            )
+        try:
+            return import_persona(
+                content=body.content,
+                filename=body.filename,
+                scope=body.scope,
+                data_dir=_current_data_dir(),
+                repo_path=repo_path,
+            )
+        except PersonaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/api/personas/{persona_id}", response_model=ReviewerPersona)
+    def update_persona_endpoint(
+        persona_id: str,
+        body: PersonaPatchRequest,
+        repo_id: str | None = Query(default=None),
+    ) -> ReviewerPersona:
+        effective_repo_id = body.repo_id or repo_id
+        patch_data = body.model_dump(exclude_none=True)
+        try:
+            updated: ReviewerPersona | None = None
+            for rp in _candidate_repo_paths(effective_repo_id):
+                updated = update_persona(
+                    persona_id=persona_id,
+                    patch=patch_data,
+                    data_dir=_current_data_dir(),
+                    repo_path=rp,
+                )
+                if updated is not None:
+                    break
+        except PersonaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(
+                status_code=404, detail=f"Persona not found: {persona_id}"
+            )
+        return updated
+
+    @app.delete("/api/personas/{persona_id}")
+    def delete_persona_endpoint(
+        persona_id: str, repo_id: str | None = Query(default=None)
+    ) -> dict[str, Any]:
+        try:
+            deleted = False
+            for rp in _candidate_repo_paths(repo_id):
+                deleted = delete_persona(
+                    persona_id=persona_id,
+                    data_dir=_current_data_dir(),
+                    repo_path=rp,
+                )
+                if deleted:
+                    break
+        except BuiltinPersonaProtectedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PersonaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(
+                status_code=404, detail=f"Persona not found: {persona_id}"
+            )
+        return {"deleted": True, "id": persona_id}
+
+    @app.get("/api/personas/{persona_id}/export")
+    def export_persona_endpoint(
+        persona_id: str, repo_id: str | None = Query(default=None)
+    ) -> dict[str, str]:
+        exported: tuple[str, str] | None = None
+        for rp in _candidate_repo_paths(repo_id):
+            exported = export_persona(
+                persona_id=persona_id,
+                data_dir=_current_data_dir(),
+                repo_path=rp,
+            )
+            if exported is not None:
+                break
+        if exported is None:
+            raise HTTPException(
+                status_code=404, detail=f"Persona not found: {persona_id}"
+            )
+        filename, content = exported
+        return {"filename": filename, "content": content}
 
     # --- Taste Distillation ---
 

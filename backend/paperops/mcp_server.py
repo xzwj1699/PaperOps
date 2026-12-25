@@ -23,6 +23,7 @@ from .patcher import (
     evaluate_pr_protection,
     record_change_receipt,
 )
+from .personas import resolve_persona_prompts
 from .rules import (
     get_allowed_image_roots,
     load_all_rules,
@@ -371,6 +372,9 @@ def dispatch_tool_call(
                 r_item = req.model_dump(mode="json")
                 r_item["repo_name"] = repo.name
                 r_item["repo_path"] = repo.path
+                r_item["persona_prompts"] = resolve_persona_prompts(
+                    req.personas, data_dir=data_dir, repo_path=repo.path
+                )
                 pending_review_requests.append(r_item)
         return {
             "review_language": settings.review_language,

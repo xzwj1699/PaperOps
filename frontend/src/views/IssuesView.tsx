@@ -35,6 +35,7 @@ import type {
   IssueSeverity,
   IssueStatus,
   PRProposal,
+  ReviewerPersona,
   ReviewRequest,
   StyleRule,
 } from '../types'
@@ -49,6 +50,7 @@ interface IssuesViewProps {
   prs: PRProposal[]
   changes: ChangeReceipt[]
   reviewRequests: ReviewRequest[]
+  personas?: ReviewerPersona[]
   loading: boolean
   agentStatus: AgentStatus | null
   commentsByTarget: Record<string, CommentCountSummary>
@@ -86,6 +88,7 @@ export function IssuesView({
   prs,
   changes,
   reviewRequests,
+  personas = [],
   loading,
   agentStatus,
   commentsByTarget,
@@ -107,7 +110,7 @@ export function IssuesView({
   onToast,
   onJumpToPdf,
 }: IssuesViewProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
 
   const [sourceFilter, setSourceFilter] = useState<ThreadSourceFilter>('all')
   const [aiSubFilter, setAiSubFilter] = useState<AiPersonaSubFilter>('all')
@@ -331,15 +334,21 @@ export function IssuesView({
     }
   }
 
-  const formatPersonaList = (personas: string[]) =>
-    personas
+  const formatPersonaList = (ids: string[]) => {
+    if (!ids || ids.length === 0) {
+      return lang === 'en' ? 'Ad-hoc Focus' : '自由审稿'
+    }
+    return ids
       .map((p) => {
+        const match = personas.find((item) => item.id === p)
+        if (match) return lang === 'en' ? match.name : match.name_zh || match.name
         if (p === 'advisor') return t('threads.aiSubAdvisor')
         if (p === 'pc') return t('threads.aiSubPc')
         if (p === 'de_ai') return t('threads.aiSubDeAi')
         return p
       })
       .join(' · ')
+  }
 
   const SOURCE_PILLS: Array<{ id: ThreadSourceFilter; label: string }> = [
     { id: 'all', label: t('threads.filterAll') },

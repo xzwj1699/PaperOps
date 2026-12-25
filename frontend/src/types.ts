@@ -414,6 +414,59 @@ export interface WriteJumpTarget {
   nonce: number
 }
 
+export type PersonaSourceTag = 'advisor' | 'pc' | 'de_ai' | 'external'
+export type PersonaScope = 'builtin' | 'personal' | 'repo'
+
+export interface ReviewerPersona {
+  id: string
+  name: string
+  name_zh: string
+  description: string
+  description_zh: string
+  source_tag: PersonaSourceTag
+  color: string
+  scope: PersonaScope
+  enabled: boolean
+  prompt: string
+  origin: string
+}
+
+export interface CreatePersonaPayload {
+  name: string
+  name_zh?: string
+  description?: string
+  description_zh?: string
+  source_tag?: PersonaSourceTag
+  color?: string
+  prompt: string
+  scope?: PersonaScope
+  repo_id?: string | null
+  origin?: string
+}
+
+export interface UpdatePersonaPayload {
+  name?: string
+  name_zh?: string
+  description?: string
+  description_zh?: string
+  source_tag?: PersonaSourceTag
+  color?: string
+  prompt?: string
+  enabled?: boolean
+}
+
+export interface ImportPersonaPayload {
+  content: string
+  filename?: string
+  scope?: PersonaScope
+  repo_id?: string | null
+}
+
+export interface ExportPersonaResponse {
+  filename: string
+  content: string
+}
+
 export type ReviewRequestStatus = 'pending' | 'completed' | 'cancelled'
 
 export interface ReviewRequest {

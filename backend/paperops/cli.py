@@ -1113,10 +1113,17 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
         enriched.append(item)
 
     for req in pending_reviews:
+        from .personas import resolve_persona_prompts
+
+        req_dict = req.model_dump(mode="json")
+        req_dict["persona_prompts"] = resolve_persona_prompts(
+            req.personas, repo_path=repo.path
+        )
         enriched.append(
             {
                 "kind": "review_request",
-                "review_request": req.model_dump(mode="json"),
+                "review_request": req_dict,
+                "persona_prompts": req_dict["persona_prompts"],
                 "review_language": settings.review_language,
             }
         )
@@ -1240,6 +1247,92 @@ def review_complete(req_id: str, issues_created: int, as_json: bool) -> None:
         return
     console.print(
         f"[green]Completed review request[/green] {updated.id} (issues_created={updated.issues_created})"
+    )
+
+
+# --- Persona subcommands ---
+
+
+@main.group("persona")
+def persona_group() -> None:
+    """Manage pluggable Markdown / SKILL.md-compatible reviewer personas."""
+
+
+@persona_group.command("list")
+@click.option("--repo", "repo_ref", default=None, help="Optional repo ID or name to include repo-shared personas.")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def persona_list_cmd(repo_ref: str | None, as_json: bool) -> None:
+    """List built-in, personal, and repo-shared reviewer personas."""
+    from .personas import list_personas
+
+    repo_path: str | None = None
+    if repo_ref:
+        store = PaperOpsStore()
+        repo = _resolve_repo(store, repo_ref)
+        repo_path = repo.path
+
+    items = list_personas(repo_path=repo_path)
+    if as_json:
+        _emit_json(items)
+        return
+    table = Table(title=f"Reviewer Personas ({len(items)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Scope")
+    table.add_column("Enabled")
+    table.add_column("Tag")
+    table.add_column("Name")
+    table.add_column("Origin")
+    for p in items:
+        table.add_row(
+            p.id,
+            p.scope,
+            "yes" if p.enabled else "no",
+            p.source_tag,
+            f"{p.name} ({p.name_zh})" if p.name_zh else p.name,
+            p.origin,
+        )
+    console.print(table)
+
+
+@persona_group.command("import")
+@click.argument("file_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--scope",
+    type=click.Choice(["personal", "repo"]),
+    default="personal",
+    show_default=True,
+    help="Target scope (personal ~/.paperops/personas or repo .paperops/personas).",
+)
+@click.option("--repo", "repo_ref", default=None, help="Repo ID or name (required when --scope repo).")
+@click.option("--json", "as_json", is_flag=True, help="Output JSON.")
+def persona_import_cmd(
+    file_path: Path, scope: str, repo_ref: str | None, as_json: bool
+) -> None:
+    """Import a SKILL.md, Cursor .mdc, Markdown, or YAML file as a reviewer persona."""
+    from .personas import PersonaError, import_persona
+
+    repo_path: str | None = None
+    if scope == "repo":
+        store = PaperOpsStore()
+        repo = _resolve_repo(store, repo_ref)
+        repo_path = repo.path
+
+    content = file_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        saved = import_persona(
+            content=content,
+            filename=file_path.name,
+            scope=scope,  # type: ignore[arg-type]
+            repo_path=repo_path,
+        )
+    except PersonaError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        _emit_json(saved)
+        return
+    console.print(
+        f"[green]Imported persona[/green] [bold]{saved.id}[/bold] ({saved.name}) into {saved.scope}"
     )
 
 

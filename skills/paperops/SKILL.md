@@ -277,13 +277,21 @@ multiple papers:
      `comments[]`, and `review_requests[]`.
    - **When `review_requests[]` is non-empty (`event: "review_request"`, triggered
      by clicking `✨ 召唤 AI 审稿` in the Web UI)**:
-     1. Read the requested `scope` (a specific `.tex` file or `"full"` paper)
-        and `~/.paperops/profiles/` rules (**strictly read-only!**).
-     2. File **3–6 high-signal, concrete issues** via `paperops issue add`
-        matching the requested `personas` (`advisor`, `pc`, `de_ai`), optional
-        `focus_note`, and active `review_language` (keep quoted `--snippet`
-        excerpts verbatim in English).
-     3. Mark the request completed so the Web UI live banner clears and
+     1. Read the requested `scope` (a specific `.tex` file or `"full"` paper),
+        `~/.paperops/profiles/` rules, and every entry in the delivered
+        **`persona_prompts`** array (`[{id, name, source_tag, prompt}]`)
+        (**strictly read-only!**).
+     2. Strictly follow each persona's `prompt` instructions in
+        `persona_prompts` (which may come from built-in personas, user-imported
+        `SKILL.md` / `.mdc` / Markdown files in `~/.paperops/personas/*.md`, or
+        repo-shared `.paperops/personas/*.md`). If `personas` /
+        `persona_prompts` is empty, execute an ad-hoc review guided directly by
+        `focus_note`.
+     3. File **3–6 high-signal, concrete issues** via `paperops issue add`
+        matching each persona's `source_tag`, `focus_note`, and active
+        `review_language` (keep quoted `--snippet` excerpts verbatim in
+        English).
+     4. Mark the request completed so the Web UI live banner clears and
         refreshes the new Threads immediately:
         ```bash
         paperops review complete "<REQ_ID>" --issues-created <N> --json
@@ -401,9 +409,23 @@ paperops pr reject <PR_ID> \
   --distill --save-rule --scope personal --json
 ```
 
-### 8. Track Section Review Status, Distill Taste Rules, Demo & MCP
+### 8. Pluggable Reviewer Personas, Section Status, Taste Rules, Demo & MCP
+
+PaperOps supports pluggable Markdown / `SKILL.md`-compatible reviewer personas
+across 3 layers: 4 discipline-neutral built-ins (`venue-reviewer`,
+`claims-logic`, `writing-deai`, `devils-advocate`), private user personas in
+`~/.paperops/personas/*.md`, and optional repo-shared personas in
+`<repo>/.paperops/personas/*.md` (starter examples ship under
+`presets/personas/`):
 
 ```bash
+# List active built-in, private, and repo-shared reviewer personas
+paperops persona list [--repo "<paper-name>"] --json
+
+# Import any GitHub SKILL.md, Cursor .mdc, plain Markdown, or YAML prompt as a persona
+paperops persona import presets/personas/systems-osdi-sosp.md --json
+paperops persona import path/to/SKILL.md --scope repo --repo "<paper-name>" --json
+
 # Mark per-section review progress
 paperops section set \
   --repo "<paper-name>" \

@@ -161,8 +161,9 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
    - **Before approval**: Strictly read-only on manuscript and figure files—agents file findings (`paperops issue add`), propose Plan A / Plan B `.tex` diffs (`paperops pr create` / `paperops_create_pr`), or attach matplotlib/plot previews (`--attach`), all reviewable **inline inside the Issue thread** without tab-switching.
    - **After explicit user approval**: Applying a `.tex` PR (conflict-checked with SQLite snapshot) or executing a user-approved chart/script edit recorded via `paperops change record` (`paperops_record_change`) attaches a verifiable **Change Receipt card** (modified files, optional Before/After previews, diff, and 1-click **Undo / Revert**) directly in the thread and the **Changes** history feed.
 2. **Advisor `git blame` Protection Lock**: Automatically inspects `git blame --line-porcelain` (for `--advisor` authors) and `git diff <base_ref>`. Any PR touching protected lines with a **>35% word-level rewrite ratio** sets `guard_blocked: true` and refuses apply unless you explicitly pass `--force`.
-3. **Clean `Threads` vs `Checks` Separation + One-Click `Summon AI Review`**:
-   - **`Threads` (`审阅线索`)**: Houses only high-signal human PDF notes (`user`), curated AI reviews (`advisor` / `pc` / `de_ai`), and imported external feedback (`external`)—zero mechanical rule noise! Click **`Summon AI Review`** (`✨ 召唤 AI 审稿`) to choose scope (full paper or specific `.tex`) and personas, waking your live `paperops watch` session immediately via `event: "review_request"`.
+3. **Clean `Threads` vs `Checks` Separation + Pluggable `SKILL.md` Reviewer Personas**:
+   - **`Threads` (`审阅线索`)**: Houses only high-signal human PDF notes (`user`), curated AI reviews (`advisor` / `pc` / `de_ai`), and imported external feedback (`external`)—zero mechanical rule noise! Click **`Summon AI Review`** (`✨ 召唤 AI 审稿`) to choose scope (full paper or specific `.tex`) and any enabled **Reviewer Personas** (or a free-form `focus_note`), waking your live `paperops watch` session immediately with the injected `persona_prompts`.
+   - **Pluggable Markdown / `SKILL.md` Personas (`Personas & Rules`)**: Ships 4 discipline-neutral starter personas (`venue-reviewer`, `claims-logic`, `writing-deai`, `devils-advocate`), supports private `~/.paperops/personas/*.md` and repo-shared `.paperops/personas/*.md`, and imports any GitHub `SKILL.md`, Cursor `.mdc`, Markdown, or YAML prompt via `paperops persona import` or the Web UI (plus ready-to-import community presets in [`presets/personas/`](presets/personas/) for OSDI/SOSP, NeurIPS/ICML, and Theory/Formal Proofs).
    - **`Checks` (`投稿体检`)**: Unified Pre-Submission CI view consolidating all 0-token deterministic audits (**LaTeX & Style** grouped by `rule_id` with **1-click Mute Rule**, **BibTeX** + `--dblp` formal-venue lookup, **Double-Blind Anonymity**, and PDF compile metrics).
 4. **Built-in `Write` Editor & PDF.js Bidirectional SyncTeX**: Edit `.tex`/`.bib` directly in the bundled **CodeMirror 6** LaTeX editor (resizable file tree, `Cmd+S` / `Ctrl+S` atomic save + incremental compile, cursor-to-PDF SyncTeX jump, and **Edit Source** inverse jump from PDF clicks), backed by pure-Python `.synctex(.gz)` parsing with zero external CDN or TeX Live requirement for previewing.
 5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
@@ -176,7 +177,7 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  PaperOps Local Web Workbench (React 19 + CodeMirror 6 + PDF.js, :8789)    │
-│  [Overview] [Write] → [Threads] → [Changes] → [Checks] [Taste & Rules]     │
+│  [Overview] [Write] → [Threads] → [Changes] → [Checks] [Personas & Rules]  │
 │  + Resizable PDF.js Split-Pane (SyncTeX Highlights & Click-to-Annotate)    │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -194,7 +195,8 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
 │  Your LaTeX Paper Repo(s)     │   │  ~/.paperops/  (PAPEROPS_DATA_DIR)     │
 │  main.tex, sections/*.tex,    │   │  ├── paperops.db (SQLite WAL)          │
 │  references.bib               │   │  ├── settings.json (ui/review lang)    │
-└───────────────────────────────┘   │  └── profiles/                         │
+└───────────────────────────────┘   │  ├── personas/*.md (SKILL.md compat)   │
+                                    │  └── profiles/                         │
                                     │      ├── personal.yaml                 │
                                     │      ├── advisor.yaml                  │
                                     │      └── builtin_overrides.yaml        │
@@ -257,6 +259,10 @@ paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent
 paperops change record [REPO] [--repo ID_OR_NAME] --summary "..." [--issue-id ID] \
   [--files a.py,b.pdf] [--before-img PATH]... [--after-img PATH]... [--diff-text "..."] [--no-resolve] [--json]
 paperops change list [REPO] [--repo ID_OR_NAME] [--issue-id ID] [--status applied|reverted] [--json]
+
+# Pluggable Markdown / SKILL.md Reviewer Personas (`presets/personas/` ships starter examples)
+paperops persona list [--repo ID_OR_NAME] [--json]
+paperops persona import <FILE_PATH> [--scope personal|repo] [--repo ID_OR_NAME] [--json]
 
 # Private taste distillation
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

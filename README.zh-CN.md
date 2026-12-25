@@ -161,8 +161,9 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
    - **批复前**：对论文正文与画图脚本严格只读——Agent 通过 `paperops issue add` 提交问题、通过 `paperops pr create` / `paperops_create_pr` 提交 Plan A/B 补丁，或用 `--attach` 附上图表方案预览，所有提案直接在 **Issue 线程内联审阅**，无需反复切页。
    - **显式批复后**：人工点击 **Approve & Apply**（带冲突检测与 SQLite 快照）或在线程中明确批复（如“用 C 吧”）由 Agent 执行后立即调用 `paperops change record`（`paperops_record_change`），会在线程与 **改动总览（Changes）** 中生成可验证的 **Change Receipt 卡片**（含修改文件、Before/After 图表对比、Diff 与 **一键撤回 / Undo**）。
 2. **导师 `git blame` 保护锁**：自动解析 `git blame --line-porcelain`（针对 `--advisor` 作者）与 `git diff <base_ref>`；一旦 PR 触碰受保护行且词级改写比例 **>35%**，即标记 `guard_blocked: true` 并阻止应用（除非显式 `--force`）。
-3. **`审阅线索 (Threads)` 与 `投稿体检 (Checks)` 彻底分离 + 一键 `✨ 召唤 AI 审稿`**：
-   - **`审阅线索 (Threads)`**：仅展示高价值的深度讨论（`我的批注` / `AI 深度审稿` / `外部导入`），彻底告别几十条机械规则刷屏！点击顶部 **`✨ 召唤 AI 审稿`** 可自由选择审稿范围（整篇论文或单个 `.tex`）与视角（导师 / PC 审稿人 / 去 AI 味），通过 `event: "review_request"` 瞬间唤醒当前 `paperops watch` 会话。
+3. **`审阅线索 (Threads)` 与 `投稿体检 (Checks)` 彻底分离 + 可插拔 `SKILL.md` 审稿角色**：
+   - **`审阅线索 (Threads)`**：仅展示高价值的深度讨论（`我的批注` / `AI 深度审稿` / `外部导入`），彻底告别几十条机械规则刷屏！点击顶部 **`✨ 召唤 AI 审稿`** 可自由选择审稿范围（整篇论文或单个 `.tex`）与任意已启用的**审稿角色**（或直接填写自由审稿指令 `focus_note`），通过 `event: "review_request"` 将对应的 `persona_prompts` 实时注入当前 `paperops watch` 会话。
+   - **可插拔 Markdown / `SKILL.md` 审稿角色（`角色与规则`）**：内置 4 个跨学科通用角色（`目标会议审稿人`、`逻辑与声明核查`、`写作与去 AI 味`、`魔鬼代言人`），支持私有 `~/.paperops/personas/*.md` 与仓库共享 `.paperops/personas/*.md`，可直接通过 `paperops persona import` 或 Web 界面一键导入任意 GitHub `SKILL.md` / Cursor `.mdc` / Markdown 提示词（仓库 [`presets/personas/`](presets/personas/) 内置 OSDI/SOSP、NeurIPS/ICML、理论与形式化证明三套开箱即用预设）。
    - **`投稿体检 (Checks)`**：统一的投稿前 CI 检查面板，汇聚全部 0-Token 确定性体检（按 `rule_id` 分组并支持 **一键静音规则** 的 **LaTeX & 风格**、**BibTeX 引用** + `--dblp` 查正式版、**双盲匿名** 及 PDF 排版状态）。
 4. **内置 `写作 (Write)` 编辑器与 PDF.js 双向 SyncTeX**：内置 **CodeMirror 6** LaTeX 编辑器（可拖拽折叠文件树、`Cmd+S` / `Ctrl+S` 原子保存并增量编译、光标到 PDF 正向高亮跳转，以及在 PDF 点选弹窗中点击 **编辑源码** 反向跳回对应行），底层采用纯 Python `.synctex(.gz)` 解析引擎，零外部 CDN 依赖。
 5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
@@ -176,7 +177,7 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │  PaperOps 本地 Web 工作台 (React 19 + CodeMirror 6 + PDF.js, :8789)        │
-│  [总览] [写作 Write] → [审阅线索] → [改动总览] → [投稿体检] [品味规则库]   │
+│  [总览] [写作 Write] → [审阅线索] → [改动总览] → [投稿体检] [角色与规则]   │
 │  + 可拖拽 PDF.js 分屏预览（SyncTeX 行级高亮 & 点选批注反查 TeX）            │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
@@ -194,7 +195,8 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 │  你的 LaTeX 论文仓库           │   │  ~/.paperops/  (PAPEROPS_DATA_DIR)     │
 │  main.tex, sections/*.tex,    │   │  ├── paperops.db (SQLite WAL)          │
 │  references.bib               │   │  ├── settings.json (中/英偏好)         │
-└───────────────────────────────┘   │  └── profiles/                         │
+└───────────────────────────────┘   │  ├── personas/*.md (兼容 SKILL.md)     │
+                                    │  └── profiles/                         │
                                     │      ├── personal.yaml                 │
                                     │      ├── advisor.yaml                  │
                                     │      └── builtin_overrides.yaml        │
@@ -257,6 +259,10 @@ paperops comment add [REPO] --target-type issue|pr --target-id ID --author agent
 paperops change record [REPO] [--repo ID_OR_NAME] --summary "..." [--issue-id ID] \
   [--files a.py,b.pdf] [--before-img PATH]... [--after-img PATH]... [--diff-text "..."] [--no-resolve] [--json]
 paperops change list [REPO] [--repo ID_OR_NAME] [--issue-id ID] [--status applied|reverted] [--json]
+
+# 可插拔 Markdown / SKILL.md 审稿角色（presets/personas/ 内置三套学科预设）
+paperops persona list [--repo ID_OR_NAME] [--json]
+paperops persona import <FILE_PATH> [--scope personal|repo] [--repo ID_OR_NAME] [--json]
 
 # 私有品味蒸馏
 paperops distill [--reason "..." --scope personal|advisor] [--brain-dir PATH --conv-id UUID...] [--save] [--json]

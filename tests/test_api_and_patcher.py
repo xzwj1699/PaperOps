@@ -2361,6 +2361,179 @@ def test_security_and_concurrency_hardening(
     assert ov["stats"]["open_checks"] >= 1
 
 
+def test_pluggable_personas_import_export_watch_and_cli(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "personas_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+    repo = _register_repo(tc, paper_git_repo)
+
+    # 1. GET /api/personas returns the 4 discipline-neutral builtins
+    builtins = tc.get(f"/api/personas?repo_id={repo['id']}").json()
+    builtin_ids = {p["id"] for p in builtins}
+    assert {"venue-reviewer", "claims-logic", "writing-deai", "devils-advocate"}.issubset(
+        builtin_ids
+    )
+    assert all(p["scope"] == "builtin" for p in builtins if p["id"] in {
+        "venue-reviewer", "claims-logic", "writing-deai", "devils-advocate"
+    })
+
+    # 2. POST /api/personas/import: SKILL.md frontmatter file
+    skill_md = """---
+name: Reproducibility Auditor
+name_zh: 可复现性审计员
+description: Checks artifact availability, seeds, and hyperparams.
+source_tag: pc
+color: emerald
+---
+# Reproducibility Checklist
+- Verify every claimed table or figure cites exact dataset version and hardware.
+- Flag missing random seeds or unstated hyperparameter sweeps.
+"""
+    imp_skill = tc.post(
+        "/api/personas/import",
+        json={"content": skill_md, "filename": "SKILL.md", "scope": "personal"},
+    )
+    assert imp_skill.status_code in (200, 201), imp_skill.text
+    p_skill = imp_skill.json()
+    assert p_skill["name"] == "Reproducibility Auditor"
+    assert p_skill["scope"] == "personal"
+    assert "random seeds" in p_skill["prompt"]
+
+    # 3. POST /api/personas/import: plain Markdown without frontmatter (extracts # Heading)
+    plain_md = """# Security Threat Model Reviewer
+
+Check whether the threat model clearly states adversary capabilities, trust boundaries, and out-of-scope attacks.
+"""
+    imp_plain = tc.post(
+        "/api/personas/import",
+        json={"content": plain_md, "filename": "threat-model.md", "scope": "personal"},
+    )
+    assert imp_plain.status_code in (200, 201), imp_plain.text
+    p_plain = imp_plain.json()
+    assert p_plain["name"] == "Security Threat Model Reviewer"
+    assert "trust boundaries" in p_plain["prompt"]
+
+    # 4. POST /api/personas/import: community preset presets/personas/systems-osdi-sosp.md
+    preset_path = Path(__file__).resolve().parent.parent / "presets" / "personas" / "systems-osdi-sosp.md"
+    assert preset_path.exists()
+    imp_preset = tc.post(
+        "/api/personas/import",
+        json={
+            "content": preset_path.read_text(encoding="utf-8"),
+            "filename": preset_path.name,
+            "scope": "personal",
+        },
+    )
+    assert imp_preset.status_code in (200, 201), imp_preset.text
+    p_preset = imp_preset.json()
+    assert p_preset["id"] == "systems-osdi-sosp"
+    assert p_preset["source_tag"] == "pc"
+
+    # 5. GET /api/personas/{id}/export returns YAML frontmatter + Markdown body
+    exp = tc.get(f"/api/personas/{p_skill['id']}/export")
+    assert exp.status_code == 200
+    exp_data = exp.json()
+    assert exp_data["filename"].endswith(".md")
+    assert exp_data["content"].startswith("---")
+    assert "Reproducibility Auditor" in exp_data["content"]
+    assert "random seeds" in exp_data["content"]
+
+    # 6. PATCH personal + builtin override, and DELETE (400 on builtin, 200 on personal)
+    patched = tc.patch(
+        f"/api/personas/{p_plain['id']}",
+        json={"description": "Updated threat model auditor", "enabled": False},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["description"] == "Updated threat model auditor"
+    assert patched.json()["enabled"] is False
+
+    patched_builtin = tc.patch("/api/personas/devils-advocate", json={"enabled": False})
+    assert patched_builtin.status_code == 200
+    assert patched_builtin.json()["enabled"] is False
+    # Restore builtin enabled
+    assert tc.patch("/api/personas/devils-advocate", json={"enabled": True}).status_code == 200
+
+    assert tc.delete("/api/personas/venue-reviewer").status_code == 400
+    assert tc.delete(f"/api/personas/{p_plain['id']}").status_code == 200
+
+    # 7. POST /api/repos/{id}/review-requests injects custom persona_prompts into watch/wait
+    rr = tc.post(
+        f"/api/repos/{repo['id']}/review-requests",
+        json={
+            "personas": [p_skill["id"]],
+            "scope": "1-intro.tex",
+            "focus_note": "Verify exact claims in Introduction",
+        },
+    )
+    assert rr.status_code in (200, 201), rr.text
+    rr_body = rr.json()
+    assert any(p["id"] == p_skill["id"] and "random seeds" in p["prompt"] for p in rr_body["persona_prompts"])
+    assert "Reproducibility Auditor" in rr_body["fallback_prompt"]
+
+    wait_resp = tc.get(f"/api/repos/{repo['id']}/watch/wait?timeout=0.5")
+    assert wait_resp.status_code == 200
+    wait_data = wait_resp.json()
+    reqs = wait_data.get("review_requests", [])
+    assert len(reqs) >= 1
+    assert any(
+        any(pp["id"] == p_skill["id"] and "random seeds" in pp["prompt"] for pp in r.get("persona_prompts", []))
+        for r in reqs
+    )
+
+    # 8. Empty personas allowed when focus_note is non-empty; 400 when both empty
+    bad_rr = tc.post(
+        f"/api/repos/{repo['id']}/review-requests",
+        json={"personas": [], "scope": "all", "focus_note": "   "},
+    )
+    assert bad_rr.status_code == 400
+
+    adhoc_rr = tc.post(
+        f"/api/repos/{repo['id']}/review-requests",
+        json={
+            "personas": [],
+            "scope": "1-intro.tex",
+            "focus_note": "Check all undefined acronyms in Section 1",
+        },
+    )
+    assert adhoc_rr.status_code in (200, 201), adhoc_rr.text
+    assert adhoc_rr.json()["request"]["personas"] == []
+    assert adhoc_rr.json()["persona_prompts"] == []
+
+    # 9. CLI: paperops persona list --json & paperops persona import <file> --json
+    import json
+    import os
+    import sys
+
+    cli_env = {**os.environ, "PAPEROPS_DATA_DIR": str(data_dir)}
+    cli_preset = Path(__file__).resolve().parent.parent / "presets" / "personas" / "ml-neurips-icml.md"
+    imp_cli = subprocess.run(
+        [sys.executable, "-m", "paperops.cli", "persona", "import", str(cli_preset), "--json"],
+        env=cli_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    imp_cli_data = json.loads(imp_cli.stdout)
+    assert imp_cli_data["id"] == "ml-neurips-icml"
+
+    list_cli = subprocess.run(
+        [sys.executable, "-m", "paperops.cli", "persona", "list", "--json"],
+        env=cli_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    list_cli_data = json.loads(list_cli.stdout)
+    cli_ids = {p["id"] for p in list_cli_data}
+    assert {"venue-reviewer", "claims-logic", "writing-deai", "devils-advocate", "ml-neurips-icml"}.issubset(
+        cli_ids
+    )
+
+
+
 
 
 

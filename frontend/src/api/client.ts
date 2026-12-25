@@ -14,13 +14,16 @@ import type {
   CreateFromTemplateResponse,
   CreateIssuePayload,
   CreateIssueResponse,
+  CreatePersonaPayload,
   CreateRepoPayload,
   CreateReviewRequestPayload,
   CreateReviewRequestResponse,
   CreateRulePayload,
   DismissByRuleResponse,
   DispatchPendingResponse,
+  ExportPersonaResponse,
   FileContextResponse,
+  ImportPersonaPayload,
   InverseSyncTexBoxResponse,
   InverseSyncTexResponse,
   Issue,
@@ -34,6 +37,7 @@ import type {
   RepoFilesResponse,
   RepoOverview,
   ReviewComment,
+  ReviewerPersona,
   ReviewRequest,
   ReviewRequestStatus,
   SaveFileResponse,
@@ -41,6 +45,7 @@ import type {
   SectionStatus,
   StyleRule,
   TexStatus,
+  UpdatePersonaPayload,
 } from '../types'
 
 class ApiError extends Error {
@@ -348,6 +353,45 @@ export const api = {
     return request<void>(`/api/rules/${encodeURIComponent(ruleId)}`, {
       method: 'DELETE',
     })
+  },
+
+  // Reviewer Personas (Pluggable SKILL.md / Markdown)
+  listPersonas(repoId?: string | null): Promise<ReviewerPersona[]> {
+    const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : ''
+    return request<ReviewerPersona[]>(`/api/personas${qs}`)
+  },
+
+  createPersona(payload: CreatePersonaPayload): Promise<ReviewerPersona> {
+    return request<ReviewerPersona>('/api/personas', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  importPersona(payload: ImportPersonaPayload): Promise<ReviewerPersona> {
+    return request<ReviewerPersona>('/api/personas/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  updatePersona(personaId: string, patch: UpdatePersonaPayload): Promise<ReviewerPersona> {
+    return request<ReviewerPersona>(`/api/personas/${encodeURIComponent(personaId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
+  deletePersona(personaId: string): Promise<void> {
+    return request<void>(`/api/personas/${encodeURIComponent(personaId)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  exportPersona(personaId: string): Promise<ExportPersonaResponse> {
+    return request<ExportPersonaResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/export`,
+    )
   },
 
   // Agent Prompt

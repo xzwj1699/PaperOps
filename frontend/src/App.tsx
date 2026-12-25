@@ -39,10 +39,12 @@ import type {
   CompileReport,
   CreateFromTemplatePayload,
   CreateIssuePayload,
+  CreatePersonaPayload,
   CreateRepoPayload,
   CreateReviewRequestResponse,
   CreateRulePayload,
   HighlightBox,
+  ImportPersonaPayload,
   Issue,
   IssueStatus,
   NavTab,
@@ -50,10 +52,12 @@ import type {
   PRProposal,
   RepoOverview,
   ReviewComment,
+  ReviewerPersona,
   ReviewRequest,
   SectionStatus,
   StyleRule,
   TexStatus,
+  UpdatePersonaPayload,
   WriteJumpTarget,
 } from './types'
 import { BibAnonView } from './views/BibAnonView'
@@ -125,6 +129,9 @@ export default function App() {
   const [changes, setChanges] = useState<ChangeReceipt[]>([])
   const [reviewRequests, setReviewRequests] = useState<ReviewRequest[]>([])
   const [rules, setRules] = useState<StyleRule[]>([])
+  const [personas, setPersonas] = useState<ReviewerPersona[]>([])
+  const [loadingPersonas, setLoadingPersonas] = useState(false)
+  const [rulesSubTab, setRulesSubTab] = useState<'personas' | 'rules'>('personas')
   const [repoComments, setRepoComments] = useState<ReviewComment[]>([])
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
   const [dispatchingPending, setDispatchingPending] = useState(false)
@@ -206,6 +213,18 @@ export default function App() {
       setLoadingRules(false)
     }
   }, [pushToast])
+
+  const loadPersonas = useCallback(async (repoId?: string | null) => {
+    setLoadingPersonas(true)
+    try {
+      const list = await api.listPersonas(repoId)
+      setPersonas(list)
+    } catch {
+      // Keep existing list on transient error
+    } finally {
+      setLoadingPersonas(false)
+    }
+  }, [])
 
   const loadRepos = useCallback(async () => {
     try {
@@ -292,8 +311,10 @@ export default function App() {
   useEffect(() => {
     void loadRepos()
     void loadRules()
+    void loadPersonas(activeRepoId)
     void loadTexStatus()
-  }, [loadRepos, loadRules, loadTexStatus])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadRepos, loadRules, loadPersonas, loadTexStatus])
 
   // Poll live watcher / agent status lightly every 5s (plus on mount & repo switch)
   useEffect(() => {
@@ -331,6 +352,7 @@ export default function App() {
     setPdfNonce((n) => n + 1)
     if (activeRepoId) {
       void loadRepoWorkspace(activeRepoId)
+      void loadPersonas(activeRepoId)
     } else {
       setOverview(null)
       setIssues([])
@@ -338,8 +360,9 @@ export default function App() {
       setChanges([])
       setReviewRequests([])
       setRepoComments([])
+      void loadPersonas(null)
     }
-  }, [activeRepoId, loadRepoWorkspace])
+  }, [activeRepoId, loadRepoWorkspace, loadPersonas])
 
   // Poll pending AI review requests every 3s and refresh Issues the instant one completes
   const pendingReviewIdsKey = useMemo(
@@ -812,9 +835,79 @@ export default function App() {
     try {
       await api.deleteRule(ruleId)
       setRules((prev) => prev.filter((r) => r.id !== ruleId))
-      pushToast('info', '已删除规则')
+      pushToast('info', lang === 'en' ? 'Rule deleted' : '已删除规则')
     } catch (err) {
-      pushToast('error', '删除规则失败', err instanceof Error ? err.message : undefined)
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to delete rule' : '删除规则失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleCreatePersona = async (payload: CreatePersonaPayload) => {
+    const created = await api.createPersona(payload)
+    setPersonas((prev) => [...prev.filter((p) => p.id !== created.id), created])
+    pushToast(
+      'success',
+      lang === 'en' ? `Saved persona "${created.name}"` : `已保存审稿角色「${created.name_zh || created.name}」`,
+    )
+  }
+
+  const handleImportPersona = async (payload: ImportPersonaPayload) => {
+    const imported = await api.importPersona(payload)
+    setPersonas((prev) => [...prev.filter((p) => p.id !== imported.id), imported])
+    pushToast(
+      'success',
+      lang === 'en'
+        ? `Imported persona "${imported.name}"`
+        : `已导入审稿角色「${imported.name_zh || imported.name}」`,
+    )
+  }
+
+  const handleUpdatePersona = async (personaId: string, patch: UpdatePersonaPayload) => {
+    const updated = await api.updatePersona(personaId, patch)
+    setPersonas((prev) => prev.map((p) => (p.id === personaId ? updated : p)))
+  }
+
+  const handleDeletePersona = async (personaId: string) => {
+    try {
+      await api.deletePersona(personaId)
+      setPersonas((prev) => prev.filter((p) => p.id !== personaId))
+      pushToast('info', lang === 'en' ? 'Persona deleted' : '已删除审稿角色')
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to delete persona' : '删除审稿角色失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    }
+  }
+
+  const handleExportPersona = async (personaId: string) => {
+    try {
+      const res = await api.exportPersona(personaId)
+      const blob = new Blob([res.content], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = res.filename || `${personaId}.md`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      await copyToClipboard(res.content)
+      pushToast(
+        'success',
+        lang === 'en' ? `Exported ${res.filename}` : `已导出 ${res.filename}`,
+        lang === 'en' ? 'Markdown also copied to clipboard' : '同时已复制 Markdown 到剪贴板',
+      )
+    } catch (err) {
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to export persona' : '导出角色失败',
+        err instanceof Error ? err.message : undefined,
+      )
     }
   }
 
@@ -1519,6 +1612,7 @@ export default function App() {
                 prs={prs}
                 changes={changes}
                 reviewRequests={reviewRequests}
+                personas={personas}
                 loading={loadingRepoData}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
@@ -1584,11 +1678,20 @@ export default function App() {
               />
             ) : (
               <RulesStudioView
+                repoId={activeRepoId}
                 rules={rules}
+                personas={personas}
                 loading={loadingRules}
+                loadingPersonas={loadingPersonas}
+                initialSubTab={rulesSubTab}
                 onToggleRule={handleToggleRule}
                 onCreateRule={handleCreateRule}
                 onDeleteRule={handleDeleteRule}
+                onCreatePersona={handleCreatePersona}
+                onImportPersona={handleImportPersona}
+                onUpdatePersona={handleUpdatePersona}
+                onDeletePersona={handleDeletePersona}
+                onExportPersona={handleExportPersona}
               />
             )}
           </main>
@@ -1660,8 +1763,13 @@ export default function App() {
         repoName={activeRepo?.name}
         initialScope={summonModalState.initialScope}
         fallbackSections={overviewSectionFiles}
+        personas={personas}
         watcherConnected={Boolean(agentStatus?.watcher_connected)}
         onClose={() => setSummonModalState({ open: false })}
+        onManagePersonas={() => {
+          setRulesSubTab('personas')
+          setActiveTab('rules')
+        }}
         onSubmitted={handleReviewRequestSubmitted}
         onToast={pushToast}
       />
