@@ -103,6 +103,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'issues.actions': '操作',
     'issues.rationale': '审阅依据',
     'issues.prPrompt': 'PR 指令',
+    'issues.viewPr': '查看 PR →',
+    'issues.oneClickPr': '一键提 PR',
+    'issues.draftingPr': '生成中…',
     'issues.pendingReply': '待回复',
 
     // PR Workbench
@@ -335,6 +338,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'issues.actions': 'Actions',
     'issues.rationale': 'Rationale',
     'issues.prPrompt': 'PR Prompt',
+    'issues.viewPr': 'View PR →',
+    'issues.oneClickPr': 'Request PR',
+    'issues.draftingPr': 'Drafting…',
     'issues.pendingReply': 'Pending',
 
     // PR Workbench

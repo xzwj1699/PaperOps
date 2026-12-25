@@ -1094,6 +1094,7 @@ export default function App() {
               <IssuesView
                 repoId={activeRepoId}
                 issues={issues}
+                prs={prs}
                 loading={loadingRepoData}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}

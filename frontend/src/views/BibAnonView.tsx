@@ -274,9 +274,11 @@ export function BibAnonView({
         </div>
 
         {anonIssues.length === 0 ? (
-          <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3.5 text-xs text-emerald-300">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
-            未检测到未处理的双盲泄露风险（机构名、GitHub 实名链接、资助致谢或 PDF 作者元信息）。
+          <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3.5 text-xs text-emerald-300">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+            <p className="leading-relaxed">
+              未检测到未处理的双盲泄露风险（机构名、GitHub 实名链接、资助致谢或 PDF 作者元信息）。
+            </p>
           </div>
         ) : (
           <div className="space-y-2.5">{anonIssues.map(renderIssueCard)}</div>

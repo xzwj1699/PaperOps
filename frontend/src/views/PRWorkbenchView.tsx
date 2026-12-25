@@ -661,21 +661,27 @@ export function PRWorkbenchView({
 
             {/* Applied Confirmation Notice */}
             {selectedPr.status === 'applied' && (
-              <div className="flex items-center gap-2 rounded-lg border border-purple-500/35 bg-purple-500/10 px-4 py-2.5 text-xs text-purple-200">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-purple-400" />
-                {lang === 'en' ? (
-                  <>
-                    Applied Plan {selectedPr.selected_option} to{' '}
-                    <code className="font-mono text-purple-100">{selectedPr.file}</code>. Backup
-                    snapshot saved for 1-click Undo.
-                  </>
-                ) : (
-                  <>
-                    已将 Plan {selectedPr.selected_option} 应用到{' '}
-                    <code className="font-mono text-purple-100">{selectedPr.file}</code>
-                    ，原文件快照已保存，可随时点击右上角 Undo 回滚。
-                  </>
-                )}
+              <div className="flex items-start gap-2.5 rounded-lg border border-purple-500/35 bg-purple-500/10 px-4 py-2.5 text-xs text-purple-200">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-purple-400" />
+                <p className="min-w-0 flex-1 leading-relaxed">
+                  {lang === 'en' ? (
+                    <>
+                      Applied Plan {selectedPr.selected_option} to
+                      <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
+                        {selectedPr.file}
+                      </code>
+                      — backup snapshot saved for 1-click Undo.
+                    </>
+                  ) : (
+                    <>
+                      已将 Plan {selectedPr.selected_option} 应用到
+                      <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
+                        {selectedPr.file}
+                      </code>
+                      ，原文件快照已保存，可随时点击右上角 Undo 回滚。
+                    </>
+                  )}
+                </p>
               </div>
             )}
 

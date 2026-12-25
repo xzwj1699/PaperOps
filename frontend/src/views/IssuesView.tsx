@@ -6,6 +6,7 @@ import {
   Clock,
   FileSearch,
   Filter,
+  GitPullRequest,
   Layers,
   List,
   Loader2,
@@ -32,11 +33,13 @@ import type {
   IssueSeverity,
   IssueSource,
   IssueStatus,
+  PRProposal,
 } from '../types'
 
 interface IssuesViewProps {
   repoId: string
   issues: Issue[]
+  prs: PRProposal[]
   loading: boolean
   agentStatus: AgentStatus | null
   commentsByTarget: Record<string, CommentCountSummary>
@@ -60,6 +63,7 @@ const DETERMINISTIC_SOURCES = new Set<IssueSource>(['audit', 'bib', 'anon'])
 export function IssuesView({
   repoId,
   issues,
+  prs,
   loading,
   agentStatus,
   commentsByTarget,
@@ -74,7 +78,7 @@ export function IssuesView({
   onToast,
   onJumpToPdf,
 }: IssuesViewProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
 
   const [viewMode, setViewMode] = useState<'focused' | 'flat'>('focused')
   const [sourceFilter, setSourceFilter] = useState<'all' | IssueSource>('all')
@@ -86,6 +90,27 @@ export function IssuesView({
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [busyId, setBusyId] = useState<string | null>(null)
   const [mutingRuleId, setMutingRuleId] = useState<string | null>(null)
+  const [requestingPrId, setRequestingPrId] = useState<string | null>(null)
+  const [commentRefreshKeys, setCommentRefreshKeys] = useState<Record<string, number>>({})
+
+  const prByIssueId = useMemo(() => {
+    const map = new Map<string, PRProposal>()
+    for (const pr of prs) {
+      if (!pr.issue_id) continue
+      const existing = map.get(pr.issue_id)
+      if (!existing) {
+        map.set(pr.issue_id, pr)
+      } else if (existing.status !== 'open' && pr.status === 'open') {
+        map.set(pr.issue_id, pr)
+      } else if (
+        (existing.status === 'open') === (pr.status === 'open') &&
+        pr.created_at > existing.created_at
+      ) {
+        map.set(pr.issue_id, pr)
+      }
+    }
+    return map
+  }, [prs])
 
   const [contextMap, setContextMap] = useState<Record<string, FileContextResponse>>({})
   const [contextLoading, setContextLoading] = useState<Record<string, boolean>>({})
@@ -307,6 +332,49 @@ export function IssuesView({
     }
   }
 
+  const handleOneClickRequestPr = async (issue: Issue) => {
+    setRequestingPrId(issue.id)
+    try {
+      await api.createComment(repoId, {
+        target_type: 'issue',
+        target_id: issue.id,
+        kind: 'request_pr',
+        author: 'user',
+        trigger_agent: true,
+        body:
+          lang === 'en'
+            ? 'Please draft minimal-diff Plan A / Plan B PR proposals for this issue following my style rules.'
+            : '请结合上下文与我的风格规则，为这条 Issue 生成 Plan A / Plan B 最小改动 PR 提案。',
+      })
+      setExpandedIds((prev) => {
+        const next = new Set(prev)
+        next.add(issue.id)
+        return next
+      })
+      setCommentRefreshKeys((prev) => ({
+        ...prev,
+        [issue.id]: (prev[issue.id] ?? 0) + 1,
+      }))
+      void loadIssueContext(issue, false)
+      onCommentsMutated()
+      onToast(
+        'success',
+        lang === 'en' ? 'Requested PR from live Gemini session' : '已实时唤醒当前 Gemini 对话提 PR',
+        lang === 'en'
+          ? 'Drafting Plan A / Plan B minimal-diff proposals…'
+          : '正在阅读上下文并生成 Plan A / Plan B 最小改动 PR…',
+      )
+    } catch (err) {
+      onToast(
+        'error',
+        lang === 'en' ? 'Failed to request PR' : '一键提 PR 失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setRequestingPrId(null)
+    }
+  }
+
   const SOURCES: Array<{ id: 'all' | IssueSource; label: string }> = [
     { id: 'all', label: t('issues.allSources') },
     { id: 'advisor', label: t('source.advisor') },
@@ -340,6 +408,9 @@ export function IssuesView({
     const isBusy = busyId === issue.id
     const ctx = contextMap[issue.id]
     const commentMeta = commentsByTarget[issue.id]
+    const linkedPr = prByIssueId.get(issue.id)
+    const watcherLive = Boolean(agentStatus?.watcher_connected)
+    const isDraftingPr = requestingPrId === issue.id || (commentMeta?.pending ?? 0) > 0
 
     return (
       <div
@@ -413,14 +484,66 @@ export function IssuesView({
               {t('overview.locatePdf')}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onGeneratePRPrompt([issue.id])}
-              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
-            >
-              <Sparkles className="h-3 w-3 text-sky-400" />
-              {t('issues.prPrompt')}
-            </button>
+            {/* Smart 3-State PR Action Button: View PR -> / Request PR (live) / PR Prompt (offline) */}
+            {linkedPr ? (
+              <button
+                type="button"
+                onClick={() => onOpenPR(linkedPr.id)}
+                title={
+                  lang === 'en'
+                    ? `Jump to PR #${linkedPr.id} in PR Diff Workbench`
+                    : `跳转到 PR Diff 审阅台查看 PR #${linkedPr.id}`
+                }
+                className="inline-flex items-center gap-1 rounded border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+              >
+                <GitPullRequest className="h-3 w-3 text-indigo-300" />
+                {t('issues.viewPr')}
+              </button>
+            ) : watcherLive ? (
+              isDraftingPr ? (
+                <button
+                  type="button"
+                  disabled
+                  title={
+                    lang === 'en'
+                      ? 'Active Gemini session is drafting a response / PR'
+                      : '当前 Gemini 对话正在生成回复或 PR 提案'
+                  }
+                  className="inline-flex cursor-wait items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-medium text-cyan-200"
+                >
+                  <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />
+                  {t('issues.draftingPr')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleOneClickRequestPr(issue)}
+                  title={
+                    lang === 'en'
+                      ? 'Instantly wake active Gemini session to draft Plan A / Plan B PR proposals'
+                      : '立即唤醒当前实时监听的 Gemini 对话，为这条 Issue 生成 Plan A / Plan B 最小改动 PR'
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  <Sparkles className="h-3 w-3 text-emerald-300" />
+                  {t('issues.oneClickPr')}
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => onGeneratePRPrompt([issue.id])}
+                title={
+                  lang === 'en'
+                    ? 'Copy a minimal-diff PR prompt for your AI Agent'
+                    : '复制最小改动 PR 指令到 AI Agent 会话'
+                }
+                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
+              >
+                <Sparkles className="h-3 w-3 text-sky-400" />
+                {t('issues.prPrompt')}
+              </button>
+            )}
 
             {issue.status !== 'resolved' ? (
               <button
@@ -486,6 +609,7 @@ export function IssuesView({
             />
 
             <CommentThread
+              key={`${issue.id}-${commentRefreshKeys[issue.id] ?? 0}`}
               repoId={repoId}
               targetType="issue"
               targetId={issue.id}

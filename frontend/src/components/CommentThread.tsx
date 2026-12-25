@@ -388,18 +388,22 @@ export function CommentThread({
                 : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
             }`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
               {isWatcherLive ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
-                  <span className="font-medium">{t('comment.liveBanner')}</span>
-                  <span className="text-[10px] text-cyan-200/75">{t('comment.livePolling')}</span>
+                  <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-cyan-300" />
+                  <p className="leading-relaxed">
+                    <span className="font-medium">{t('comment.liveBanner')}</span>{' '}
+                    <span className="text-[10px] text-cyan-200/75">{t('comment.livePolling')}</span>
+                  </p>
                 </>
               ) : (
                 <>
-                  <Clock className="h-3.5 w-3.5 text-amber-300" />
-                  <span className="font-medium">{t('comment.offlineBanner')}</span>
-                  <span className="text-[11px] text-amber-200/80">{t('comment.offlineHint')}</span>
+                  <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  <p className="leading-relaxed">
+                    <span className="font-medium">{t('comment.offlineBanner')}</span>{' '}
+                    <span className="text-[11px] text-amber-200/80">{t('comment.offlineHint')}</span>
+                  </p>
                 </>
               )}
             </div>
