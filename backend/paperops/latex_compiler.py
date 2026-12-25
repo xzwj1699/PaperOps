@@ -371,7 +371,7 @@ def _makefile_looks_like_latex(repo_dir: Path) -> bool:
     if not makefile.is_file():
         return False
     try:
-        text = makefile.read_text(encoding="utf-8", errors="ignore").lower()
+        text = makefile.read_text(encoding="utf-8", errors="replace").lower()
     except OSError:
         return False
     return any(
@@ -408,7 +408,7 @@ def _inspect_existing_artifacts_report(
     log_tail = ""
     log_text = ""
     if existing_log is not None:
-        log_text = existing_log.read_text(encoding="utf-8", errors="ignore")
+        log_text = existing_log.read_text(encoding="utf-8", errors="replace")
         overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
             log_text
         )
@@ -527,7 +527,7 @@ def compile_latex(
             )
             pdf_found, log_found = find_existing_artifacts(repo_dir, main_tex)
             log_text = (
-                log_found.read_text(encoding="utf-8", errors="ignore")
+                log_found.read_text(encoding="utf-8", errors="replace")
                 if log_found is not None
                 else (proc.stdout + "\n" + proc.stderr)
             )
@@ -618,7 +618,7 @@ def compile_latex(
             )
             pdf_found, log_found = find_existing_artifacts(repo_dir, main_tex)
             log_text = (
-                log_found.read_text(encoding="utf-8", errors="ignore")
+                log_found.read_text(encoding="utf-8", errors="replace")
                 if log_found is not None
                 else (proc.stdout + "\n" + proc.stderr)
             )
@@ -724,7 +724,7 @@ def compile_latex(
                 proc.returncode == 0
                 and bibtex_bin
                 and aux_path.is_file()
-                and r"\bibdata" in aux_path.read_text(encoding="utf-8", errors="ignore")
+                and r"\bibdata" in aux_path.read_text(encoding="utf-8", errors="replace")
             ):
                 bib_env = dict(env)
                 bib_env["BIBINPUTS"] = f"{repo_dir}{os.pathsep}{bib_env.get('BIBINPUTS', '')}"
@@ -750,7 +750,7 @@ def compile_latex(
         built_pdf = build_dir / f"{stem}.pdf"
         built_log = build_dir / f"{stem}.log"
         log_text = (
-            built_log.read_text(encoding="utf-8", errors="ignore")
+            built_log.read_text(encoding="utf-8", errors="replace")
             if built_log.is_file()
             else (proc.stdout + "\n" + proc.stderr)
         )
@@ -960,7 +960,7 @@ def _lookup_page_via_synctex(
 
     try:
         opener = gzip.open if synctex_file.suffix == ".gz" else open
-        with opener(synctex_file, "rt", encoding="utf-8", errors="ignore") as fh:
+        with opener(synctex_file, "rt", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if line.startswith("Input:"):
                     parts = line.split(":", 2)
@@ -1053,7 +1053,7 @@ def _lookup_page_via_aux_toc(
 
     for aux_path in aux_toc_files:
         try:
-            text = aux_path.read_text(encoding="utf-8", errors="ignore")
+            text = aux_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         for m in _AUX_NEWLABEL_RE.finditer(text):
@@ -1115,7 +1115,7 @@ def _estimate_page_proportional(
     main_path = repo_dir / main_tex
     if main_path.is_file():
         try:
-            main_text = main_path.read_text(encoding="utf-8", errors="ignore")
+            main_text = main_path.read_text(encoding="utf-8", errors="replace")
             body = main_text.split(r"\begin{document}", 1)[-1]
             for raw_line in body.splitlines():
                 code = _strip_tex_comment(raw_line)
@@ -1138,7 +1138,7 @@ def _estimate_page_proportional(
         total_weight = 0
         for rel in ordered_files:
             try:
-                cnt = max(1, len((repo_dir / rel).read_text(encoding="utf-8", errors="ignore").splitlines()))
+                cnt = max(1, len((repo_dir / rel).read_text(encoding="utf-8", errors="replace").splitlines()))
             except OSError:
                 cnt = 1
             weights.append((rel, cnt))
@@ -1176,7 +1176,7 @@ def estimate_pdf_page(
         if existing_log is not None:
             try:
                 total_pages = parse_pages_from_log(
-                    existing_log.read_text(encoding="utf-8", errors="ignore")
+                    existing_log.read_text(encoding="utf-8", errors="replace")
                 )
             except OSError:
                 pass
@@ -1283,7 +1283,7 @@ def _parse_synctex_geometry(synctex_file: Path) -> dict[str, Any] | None:
 
     try:
         opener = gzip.open if synctex_file.suffix == ".gz" else open
-        with opener(synctex_file, "rt", encoding="utf-8", errors="ignore") as fh:
+        with opener(synctex_file, "rt", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if line.startswith("Input:"):
                     parts = line.split(":", 2)
@@ -1564,7 +1564,7 @@ def _is_section_heading_line(repo_dir: Path, rel_file: str, line_no: int) -> boo
     if not target.is_file():
         return False
     try:
-        lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return False
     if line_no > len(lines):
@@ -1725,7 +1725,7 @@ def pdf_to_tex_location(
     if not target_path.is_file():
         return empty
 
-    all_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    all_lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
     total = len(all_lines)
     if total == 0:
         return empty
@@ -1889,7 +1889,7 @@ def pdf_box_to_tex_range(
     if not target_path.is_file():
         return empty
 
-    all_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    all_lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
     total = len(all_lines)
     if total == 0:
         return empty

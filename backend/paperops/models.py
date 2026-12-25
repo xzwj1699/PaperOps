@@ -140,6 +140,8 @@ class SectionState(BaseModel):
     title: str
     status: SectionStatus = "unreviewed"
     open_issues: int = 0
+    open_threads: int = 0
+    open_checks: int = 0
     updated_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -312,6 +314,8 @@ class AgentPromptRequest(BaseModel):
 
 class OverviewStats(BaseModel):
     open_issues: int = 0
+    open_threads: int = 0
+    open_checks: int = 0
     critical_issues: int = 0
     open_prs: int = 0
     applied_prs: int = 0

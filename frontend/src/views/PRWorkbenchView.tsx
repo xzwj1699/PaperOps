@@ -195,6 +195,19 @@ export function PRWorkbenchView({
     return prs.filter((p) => p.status === statusFilter)
   }, [prs, statusFilter])
 
+  // Close Reject modal on Escape
+  useEffect(() => {
+    if (!rejectModalOpen) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setRejectModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [rejectModalOpen])
+
   // Focus specific PR when jumped from a comment's linked_pr_id
   useEffect(() => {
     if (!focusPrId) return
@@ -261,7 +274,13 @@ export function PRWorkbenchView({
       .catch((err) => {
         if (cancelled) return
         setPrContext(null)
-        setPrContextError(err instanceof Error ? err.message : '读取上下文失败')
+        setPrContextError(
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Failed to load context'
+            : '读取上下文失败',
+      )
       })
       .finally(() => {
         if (!cancelled) setPrContextLoading(false)
@@ -614,10 +633,14 @@ export function PRWorkbenchView({
                 </div>
                 <div>
                   <h4 className="text-xs font-semibold text-sky-200">
-                    已从你的拒绝理由提炼出品味规则 — 确认后永久生效
+                    {lang === 'en'
+                      ? 'Style rule drafted from your rejection — confirm to save permanently'
+                      : '已从你的拒绝理由提炼出品味规则 — 确认后永久生效'}
                   </h4>
                   <p className="text-[11px] text-[#8b949e]">
-                    后续审稿与 0-Token 审计将自动遵守此规则，避免同类修改反复出现。
+                    {lang === 'en'
+                      ? 'Future reviews and 0-token checks will automatically enforce this preference.'
+                      : '后续审稿与 0-Token 审计将自动遵守此规则，避免同类修改反复出现。'}
                   </p>
                 </div>
               </div>
@@ -632,7 +655,9 @@ export function PRWorkbenchView({
 
             <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-3">
               <div>
-                <label className="mb-1 block text-[10px] text-[#8b949e]">规则作用域 (Scope)</label>
+                <label className="mb-1 block text-[10px] text-[#8b949e]">
+                  {t('rules.fieldScope')}
+                </label>
                 <select
                   value={proposedRule.scope}
                   onChange={(e) =>
@@ -640,13 +665,15 @@ export function PRWorkbenchView({
                   }
                   className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs text-[#e6edf3]"
                 >
-                  <option value="personal">Personal 个人品味</option>
-                  <option value="advisor">Advisor 导师偏好</option>
-                  <option value="builtin">Builtin 通用</option>
+                  <option value="personal">{t('rules.scopePersonal')}</option>
+                  <option value="advisor">{t('rules.scopeAdvisor')}</option>
+                  <option value="builtin">{t('rules.scopeBuiltin')}</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[10px] text-[#8b949e]">分类 (Category)</label>
+                <label className="mb-1 block text-[10px] text-[#8b949e]">
+                  {t('rules.fieldCategory')}
+                </label>
                 <select
                   value={proposedRule.category}
                   onChange={(e) =>
@@ -657,16 +684,18 @@ export function PRWorkbenchView({
                   }
                   className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs text-[#e6edf3]"
                 >
-                  <option value="banned_term">禁用词 (banned_term)</option>
-                  <option value="punctuation">标点规范 (punctuation)</option>
-                  <option value="structure">行文结构 (structure)</option>
-                  <option value="claim">论断严谨 (claim)</option>
-                  <option value="figure">图表规范 (figure)</option>
-                  <option value="custom">自定义 (custom)</option>
+                  <option value="banned_term">{t('rules.catBannedTerm')}</option>
+                  <option value="punctuation">{t('rules.catPunctuation')}</option>
+                  <option value="structure">{t('rules.catStructure')}</option>
+                  <option value="claim">{t('rules.catClaim')}</option>
+                  <option value="figure">{t('rules.catFigure')}</option>
+                  <option value="custom">{t('rules.catCustom')}</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[10px] text-[#8b949e]">严重度 (Severity)</label>
+                <label className="mb-1 block text-[10px] text-[#8b949e]">
+                  {t('rules.fieldSeverity')}
+                </label>
                 <select
                   value={proposedRule.severity}
                   onChange={(e) =>
@@ -688,7 +717,7 @@ export function PRWorkbenchView({
             <div className="mt-2.5 grid grid-cols-1 gap-2.5 md:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[10px] text-[#8b949e]">
-                  匹配 Pattern (Regex / 关键词)
+                  {t('rules.fieldPattern')}
                 </label>
                 <input
                   type="text"
@@ -698,7 +727,9 @@ export function PRWorkbenchView({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10px] text-[#8b949e]">规则描述</label>
+                <label className="mb-1 block text-[10px] text-[#8b949e]">
+                  {t('rules.fieldDesc')}
+                </label>
                 <input
                   type="text"
                   value={proposedRule.description}
@@ -716,7 +747,7 @@ export function PRWorkbenchView({
                 onClick={() => setProposedRule(null)}
                 className="rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs text-[#8b949e] hover:text-[#e6edf3]"
               >
-                放弃
+                {lang === 'en' ? 'Discard' : '放弃'}
               </button>
               <button
                 type="button"
@@ -727,17 +758,17 @@ export function PRWorkbenchView({
                 {savedRuleSuccess ? (
                   <>
                     <Check className="h-3.5 w-3.5" />
-                    已沉淀到品味规则库
+                    {lang === 'en' ? 'Saved to Rules' : '已沉淀到品味规则库'}
                   </>
                 ) : savingRule ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    保存中...
+                    {t('rules.saving')}
                   </>
                 ) : (
                   <>
                     <BookmarkPlus className="h-3.5 w-3.5" />
-                    沉淀为新规则
+                    {lang === 'en' ? 'Save as Rule' : '沉淀为新规则'}
                   </>
                 )}
               </button>
@@ -786,7 +817,8 @@ export function PRWorkbenchView({
                   </button>
                 </div>
                 <h2 className="text-base font-semibold text-[#e6edf3]">
-                  {activeOption?.title || `修改 ${selectedPr.file}`}
+                  {activeOption?.title ||
+                (lang === 'en' ? `Edit ${selectedPr.file}` : `修改 ${selectedPr.file}`)}
                 </h2>
                 {activeOption?.summary && (
                   <MarkdownBody
@@ -1024,7 +1056,9 @@ export function PRWorkbenchView({
               />
             ) : (
               <div className="rounded-lg border border-[#262c36] bg-[#161b22] p-6 text-center text-xs text-[#8b949e]">
-                此 PR 未包含可预览的 Diff 选项。
+                {lang === 'en'
+                  ? 'This PR contains no previewable diff options.'
+                  : '此 PR 未包含可预览的 Diff 选项。'}
               </div>
             )}
 
@@ -1094,13 +1128,21 @@ export function PRWorkbenchView({
 
       {/* Reject + Distill Rule Modal */}
       {rejectModalOpen && selectedPr && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl">
+        <div
+          onClick={() => setRejectModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[#262c36] px-5 py-3.5">
               <div className="flex items-center gap-2">
                 <XCircle className="h-4 w-4 text-red-400" />
                 <h3 className="text-sm font-semibold text-[#e6edf3]">
-                  拒绝 PR #{selectedPr.id} 并记录偏好
+                  {lang === 'en'
+                    ? `Reject PR #${selectedPr.id} & Record Taste`
+                    : `拒绝 PR #${selectedPr.id} 并记录偏好`}
                 </h3>
               </div>
               <button
@@ -1115,13 +1157,18 @@ export function PRWorkbenchView({
             <form onSubmit={handleRejectSubmit} className="space-y-4 p-5">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#c9d1d9]">
-                  拒绝理由 <span className="text-red-400">*</span>
+                  {lang === 'en' ? 'Rejection Reason' : '拒绝理由'}{' '}
+                  <span className="text-red-400">*</span>
                 </label>
                 <textarea
                   rows={3}
                   value={rejectReason}
                   onChange={(e) => setRejectReason(e.target.value)}
-                  placeholder="例如：不要把主动语态改成被动；不要引入 'delve into' 等浮夸词；保留此处的定性直觉表述..."
+                  placeholder={
+                    lang === 'en'
+                      ? 'e.g. Keep active voice; avoid hype phrasing; preserve the qualitative intuition here...'
+                      : "例如：不要把主动语态改成被动；不要引入 'delve into' 等浮夸词；保留此处的定性直觉表述..."
+                  }
                   className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
                   required
                 />
@@ -1136,10 +1183,14 @@ export function PRWorkbenchView({
                 />
                 <div className="text-xs">
                   <div className="font-semibold text-sky-200">
-                    自动提炼为品味规则草稿 (Distill Rule)
+                    {lang === 'en'
+                      ? 'Auto-distill into a reusable style rule'
+                      : '自动提炼为品味规则草稿 (Distill Rule)'}
                   </div>
                   <p className="mt-0.5 text-[11px] text-[#8b949e]">
-                    拒绝后立即生成一条结构化规则预览卡片，一键沉淀到个人/导师规则库。
+                    {lang === 'en'
+                      ? 'Generates a structured rule card immediately so you can save it to your profile in one click.'
+                      : '拒绝后立即生成一条结构化规则预览卡片，一键沉淀到个人/导师规则库。'}
                   </p>
                 </div>
               </label>
@@ -1150,7 +1201,7 @@ export function PRWorkbenchView({
                   onClick={() => setRejectModalOpen(false)}
                   className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs text-[#c9d1d9] hover:bg-[#2a313c]"
                 >
-                  取消
+                  {t('repoModal.cancel')}
                 </button>
                 <button
                   type="submit"
@@ -1158,7 +1209,7 @@ export function PRWorkbenchView({
                   className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
                 >
                   {actionBusy === 'reject' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  确认拒绝
+                  {lang === 'en' ? 'Confirm Reject' : '确认拒绝'}
                 </button>
               </div>
             </form>

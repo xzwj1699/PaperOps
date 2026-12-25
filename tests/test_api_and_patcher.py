@@ -2253,6 +2253,115 @@ def test_synctex_filters_section_heading_par_flush_ghost_boxes(
     assert est_page == 3
 
 
+def test_security_and_concurrency_hardening(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paperops.store import PaperOpsStore
+
+    data_dir = tmp_path / "hardening_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+
+    # 1. SQLite WAL mode + busy_timeout >= 5000 configured properly
+    store = PaperOpsStore(data_dir=data_dir)
+    with store._conn() as conn:
+        journal = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+        assert str(journal).lower() == "wal"
+        assert int(timeout) >= 5000
+
+    # 2. POST /api/repos rejects file path (not dir) and main_tex / bib_file traversal
+    not_a_dir = paper_git_repo / "main.tex"
+    assert (
+        tc.post("/api/repos", json={"name": "Bad1", "path": str(not_a_dir)}).status_code == 400
+    )
+    assert (
+        tc.post(
+            "/api/repos",
+            json={"name": "Bad2", "path": str(paper_git_repo), "main_tex": "../escape.tex"},
+        ).status_code
+        == 400
+    )
+    assert (
+        tc.post(
+            "/api/repos",
+            json={"name": "Bad3", "path": str(paper_git_repo), "bib_file": "../../evil.bib"},
+        ).status_code
+        == 400
+    )
+
+    # 3. POST /api/repos/{id}/prs rejects file traversal and cross-repo issue_id
+    repo1 = _register_repo(tc, paper_git_repo)
+    repo2_dir = tmp_path / "second_paper"
+    repo2_dir.mkdir()
+    (repo2_dir / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+    repo2 = tc.post("/api/repos", json={"name": "Repo2", "path": str(repo2_dir)}).json()
+    issue_in_repo2 = tc.post(
+        f"/api/repos/{repo2['id']}/issues",
+        json={"file": "main.tex", "line_start": 1, "title": "Repo2 issue"},
+    ).json()
+
+    assert (
+        tc.post(
+            f"/api/repos/{repo1['id']}/prs",
+            json={
+                "file": "../outside.tex",
+                "line_start": 1,
+                "options": [{"label": "A", "title": "x", "original_text": "a", "proposed_text": "b"}],
+            },
+        ).status_code
+        == 400
+    )
+    assert (
+        tc.post(
+            f"/api/repos/{repo1['id']}/prs",
+            json={
+                "issue_id": issue_in_repo2["id"],
+                "file": "1-intro.tex",
+                "line_start": 1,
+                "options": [{"label": "A", "title": "x", "original_text": "a", "proposed_text": "b"}],
+            },
+        ).status_code
+        in (400, 404)
+    )
+
+    # 4. POST /api/repos/{id}/changes rejects disallowed image paths (e.g. /etc/passwd or non-image)
+    bad_chg = tc.post(
+        f"/api/repos/{repo1['id']}/changes",
+        json={
+            "summary": "Attempt disallowed attachment",
+            "files_changed": ["1-intro.tex"],
+            "after_images": ["/etc/passwd"],
+        },
+    )
+    assert bad_chg.status_code in (400, 403)
+
+    # 5. POST /api/repos/create refuses dangerous root/home targets
+    for dangerous in ("/", str(Path.home())):
+        resp = tc.post(
+            "/api/repos/create",
+            json={
+                "name": "Dangerous",
+                "directory": dangerous,
+                "template": "blank-article",
+                "compile_initial": False,
+            },
+        )
+        assert resp.status_code in (400, 409)
+
+    # 6. Overview separates open_threads vs open_checks cleanly
+    tc.post(f"/api/repos/{repo1['id']}/audit?check_dblp=false")
+    tc.post(
+        f"/api/repos/{repo1['id']}/issues",
+        json={"file": "1-intro.tex", "line_start": 2, "source": "advisor", "title": "Thread 1"},
+    )
+    ov = tc.get(f"/api/repos/{repo1['id']}/overview").json()
+    assert ov["stats"]["open_threads"] >= 1
+    assert ov["stats"]["open_checks"] >= 1
+
+
+
 
 
 

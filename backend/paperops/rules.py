@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Any, Literal
 import uuid
 
@@ -438,16 +439,59 @@ IMAGE_MEDIA_TYPES: dict[str, str] = {
 }
 
 
-def save_attachment(data_dir: Path | str, src_path: str) -> str:
+def get_allowed_image_roots(
+    data_dir: Path | str | None = None,
+    repo_paths: list[str | Path] | None = None,
+) -> list[Path]:
+    """Return the strict allowlist of directories from which PaperOps may read/copy preview images."""
+    roots: list[Path] = [
+        get_data_dir(data_dir).resolve(),
+        (Path.home() / ".gemini" / "antigravity" / "brain").resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+        Path("/tmp").resolve(),
+    ]
+    for rp in repo_paths or []:
+        try:
+            roots.append(Path(rp).expanduser().resolve())
+        except OSError:
+            continue
+    return roots
+
+
+def is_within_allowed_roots(target: Path, allowed_roots: list[Path]) -> bool:
+    for root in allowed_roots:
+        try:
+            target.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+def save_attachment(
+    data_dir: Path | str,
+    src_path: str,
+    allowed_roots: list[Path] | None = None,
+) -> str:
     """Validate and copy an image file into {data_dir}/attachments/{uuid12}{ext}, returning its API URL."""
-    src = Path(src_path).expanduser().resolve()
-    if not src.is_file():
-        raise ValueError(f"Attachment file does not exist: {src_path}")
+    raw = Path(src_path).expanduser()
+    raw_ext = raw.suffix.lower()
+    if raw_ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported image extension '{raw_ext}'. Allowed: {sorted(ALLOWED_IMAGE_EXTENSIONS)}"
+        )
+    src = raw.resolve()
     ext = src.suffix.lower()
     if ext not in ALLOWED_IMAGE_EXTENSIONS:
         raise ValueError(
             f"Unsupported image extension '{ext}'. Allowed: {sorted(ALLOWED_IMAGE_EXTENSIONS)}"
         )
+    if allowed_roots is not None and not is_within_allowed_roots(src, allowed_roots):
+        raise ValueError(
+            f"Refusing to attach image outside allowed directories: {src_path}"
+        )
+    if not src.is_file():
+        raise ValueError(f"Attachment file does not exist: {src_path}")
     attachments_dir = get_data_dir(data_dir) / "attachments"
     attachments_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid.uuid4().hex[:12]}{ext}"

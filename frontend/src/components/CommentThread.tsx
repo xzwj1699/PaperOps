@@ -112,7 +112,7 @@ export function CommentThread({
   onAgentAnswered,
   onToast,
 }: CommentThreadProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const [comments, setComments] = useState<ReviewComment[]>([])
   const [loading, setLoading] = useState(true)
   const [body, setBody] = useState('')
@@ -146,7 +146,11 @@ export function CommentThread({
         prevCountRef.current = list.length
       } catch (err) {
         if (!silent) {
-          onToast?.('error', '加载评论线程失败', err instanceof Error ? err.message : undefined)
+          onToast?.(
+            'error',
+            lang === 'en' ? 'Failed to load comments' : '加载评论线程失败',
+            err instanceof Error ? err.message : undefined,
+          )
         }
       } finally {
         if (!silent) setLoading(false)
@@ -213,22 +217,34 @@ export function CommentThread({
           onToast?.(
             'success',
             kind === 'request_pr' || kind === 'request_changes'
-              ? '已实时唤醒当前 Gemini 对话生成/修改 PR'
-              : '已实时唤醒当前 Gemini 对话',
-            '复用同一个对话热上下文，回复与关联 PR 将自动显示。',
+              ? lang === 'en'
+                ? 'Woke active Gemini chat to draft/revise PR'
+                : '已实时唤醒当前 Gemini 对话生成/修改 PR'
+              : lang === 'en'
+                ? 'Woke active Gemini chat'
+                : '已实时唤醒当前 Gemini 对话',
+            lang === 'en'
+              ? 'Reusing warm session context — reply and linked PR will appear automatically.'
+              : '复用同一个对话热上下文，回复与关联 PR 将自动显示。',
           )
         } else {
           onToast?.(
             'info',
-            '评论已入队（尚未开启实时监听）',
-            '复制「开启监听」口令发给你的 Gemini 对话一次，后续评论将自动秒回。',
+            lang === 'en' ? 'Comment queued (live watch offline)' : '评论已入队（尚未开启实时监听）',
+            lang === 'en'
+              ? 'Copy the watch command to your Gemini chat once for automatic live replies.'
+              : '复制「开启监听」口令发给你的 Gemini 对话一次，后续评论将自动秒回。',
           )
         }
       } else {
-        onToast?.('info', '留言已添加')
+        onToast?.('info', lang === 'en' ? 'Comment added' : '留言已添加')
       }
     } catch (err) {
-      onToast?.('error', '发送评论失败', err instanceof Error ? err.message : undefined)
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to post comment' : '发送评论失败',
+        err instanceof Error ? err.message : undefined,
+      )
     } finally {
       setSubmittingAction(null)
     }
@@ -241,7 +257,11 @@ export function CommentThread({
       setComments((prev) => prev.filter((c) => c.id !== commentId))
       onCommentsMutated?.()
     } catch (err) {
-      onToast?.('error', '删除评论失败', err instanceof Error ? err.message : undefined)
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to delete comment' : '删除评论失败',
+        err instanceof Error ? err.message : undefined,
+      )
     } finally {
       setDeletingId(null)
     }
@@ -252,7 +272,9 @@ export function CommentThread({
     setCopiedWatchCmd(true)
     onToast?.(
       'success',
-      '已复制监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复！',
+      lang === 'en'
+        ? 'Watch command copied — paste into your active Antigravity paper chat for live replies!'
+        : '已复制监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复！',
     )
     setTimeout(() => setCopiedWatchCmd(false), 2000)
   }

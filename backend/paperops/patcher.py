@@ -12,7 +12,7 @@ import tempfile
 from typing import Any
 
 from .models import ChangeAuthor, ChangeReceipt, PROption, PROptionLabel, PRProposal, PaperRepo
-from .rules import save_attachment
+from .rules import get_allowed_image_roots, save_attachment
 from .store import PaperOpsStore
 
 
@@ -369,10 +369,13 @@ def _normalize_repo_rel_paths(repo: PaperRepo, raw_paths: list[str]) -> list[str
 def _normalize_receipt_images(
     store: PaperOpsStore, repo: PaperRepo, images: list[str] | None
 ) -> list[str]:
-    """Copy local image paths into PaperOps attachments storage; keep existing API URLs untouched."""
+    """Copy allowlisted local image paths into PaperOps attachments storage; keep existing API URLs untouched."""
     if not images:
         return []
     repo_root = Path(repo.path).expanduser().resolve()
+    allowed_roots = get_allowed_image_roots(
+        data_dir=store.data_dir, repo_paths=[repo_root]
+    )
     urls: list[str] = []
     for raw in images:
         item = raw.strip()
@@ -386,7 +389,7 @@ def _normalize_receipt_images(
         p = Path(item).expanduser()
         if not p.is_absolute():
             p = repo_root / p
-        url = save_attachment(store.data_dir, str(p))
+        url = save_attachment(store.data_dir, str(p), allowed_roots=allowed_roots)
         urls.append(url)
     return urls
 
@@ -394,13 +397,17 @@ def _normalize_receipt_images(
 def _git_available_in_repo(repo_dir: Path) -> bool:
     if not shutil.which("git"):
         return False
-    proc = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
@@ -409,13 +416,17 @@ def _git_tracked_in_head(repo_dir: Path, rel_paths: list[str]) -> list[str]:
         return []
     tracked: list[str] = []
     for rel in rel_paths:
-        proc = subprocess.run(
-            ["git", "cat-file", "-e", f"HEAD:{rel}"],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["git", "cat-file", "-e", f"HEAD:{rel}"],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            continue
         if proc.returncode == 0:
             tracked.append(rel)
     return tracked
@@ -424,13 +435,17 @@ def _git_tracked_in_head(repo_dir: Path, rel_paths: list[str]) -> list[str]:
 def _capture_git_diff_head(repo_dir: Path, rel_paths: list[str]) -> str | None:
     if not rel_paths or not _git_available_in_repo(repo_dir):
         return None
-    proc = subprocess.run(
-        ["git", "diff", "HEAD", "--", *rel_paths],
-        cwd=str(repo_dir),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "HEAD", "--", *rel_paths],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     raw = proc.stdout
@@ -534,13 +549,17 @@ def revert_change_receipt(
         repo_dir = Path(repo.path).expanduser().resolve()
         if not _git_available_in_repo(repo_dir):
             raise PatchConflictError("Git is unavailable to revert tracked files.")
-        proc = subprocess.run(
-            ["git", "checkout", "HEAD", "--", *safe_paths],
-            cwd=str(repo_dir),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["git", "checkout", "HEAD", "--", *safe_paths],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise PatchConflictError("git checkout HEAD timed out.") from exc
         if proc.returncode != 0:
             raise PatchConflictError(
                 f"git checkout HEAD failed: {proc.stderr.strip() or proc.stdout.strip()}"

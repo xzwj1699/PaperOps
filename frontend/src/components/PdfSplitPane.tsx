@@ -404,6 +404,22 @@ export function PdfSplitPane({
     setInverseError(null)
   }, [repoId])
 
+  // Close popover on global Escape key
+  useEffect(() => {
+    if (!popoverOpen) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setPopoverOpen(false)
+        setPinnedBox(null)
+        setClickPt(null)
+        setCropDataUrl(null)
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [popoverOpen])
+
   // Track scroll container width for Fit Width scaling (instant on first measure, debounced on resize)
   useEffect(() => {
     const el = scrollContainerRef.current

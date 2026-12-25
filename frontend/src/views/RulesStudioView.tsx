@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
+  AlertCircle,
   CheckCircle2,
   Plus,
   Search,
   Sliders,
   Trash2,
   X,
-  AlertCircle,
 } from 'lucide-react'
 import { RuleCategoryBadge, RuleScopeBadge, SeverityBadge } from '../components/Badge'
 import { useI18n } from '../i18n'
@@ -26,21 +26,21 @@ interface RulesStudioViewProps {
   onDeleteRule: (ruleId: string) => Promise<void>
 }
 
-const SCOPES: Array<{ id: 'all' | RuleScope; label: string }> = [
-  { id: 'all', label: '全部规则' },
-  { id: 'builtin', label: 'Builtin 内置通用' },
-  { id: 'personal', label: 'Personal 个人品味' },
-  { id: 'advisor', label: 'Advisor 导师偏好' },
+const SCOPE_OPTIONS: Array<{ id: 'all' | RuleScope; labelKey: string }> = [
+  { id: 'all', labelKey: 'rules.allRules' },
+  { id: 'builtin', labelKey: 'rules.scopeBuiltin' },
+  { id: 'personal', labelKey: 'rules.scopePersonal' },
+  { id: 'advisor', labelKey: 'rules.scopeAdvisor' },
 ]
 
-const CATEGORIES: Array<{ id: 'all' | RuleCategory; label: string }> = [
-  { id: 'all', label: '全部分类' },
-  { id: 'banned_term', label: '禁用词' },
-  { id: 'punctuation', label: '标点规范' },
-  { id: 'structure', label: '行文结构' },
-  { id: 'claim', label: '论断严谨' },
-  { id: 'figure', label: '图表规范' },
-  { id: 'custom', label: '自定义' },
+const CATEGORY_OPTIONS: Array<{ id: 'all' | RuleCategory; labelKey: string }> = [
+  { id: 'all', labelKey: 'rules.allCategories' },
+  { id: 'banned_term', labelKey: 'rules.catBannedTerm' },
+  { id: 'punctuation', labelKey: 'rules.catPunctuation' },
+  { id: 'structure', labelKey: 'rules.catStructure' },
+  { id: 'claim', labelKey: 'rules.catClaim' },
+  { id: 'figure', labelKey: 'rules.catFigure' },
+  { id: 'custom', labelKey: 'rules.catCustom' },
 ]
 
 export function RulesStudioView({
@@ -50,7 +50,7 @@ export function RulesStudioView({
   onCreateRule,
   onDeleteRule,
 }: RulesStudioViewProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const [scopeFilter, setScopeFilter] = useState<'all' | RuleScope>('all')
   const [categoryFilter, setCategoryFilter] = useState<'all' | RuleCategory>('all')
   const [query, setQuery] = useState('')
@@ -67,6 +67,18 @@ export function RulesStudioView({
   const [testText, setTestText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!addOpen) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setAddOpen(false)
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [addOpen])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -90,10 +102,15 @@ export function RulesStudioView({
       return {
         valid: false,
         matched: false,
-        error: err instanceof Error ? err.message : '无效正则表达式',
+        error:
+          err instanceof Error
+            ? err.message
+            : lang === 'en'
+              ? 'Invalid regular expression'
+              : '无效正则表达式',
       }
     }
-  }, [pattern, testText])
+  }, [pattern, testText, lang])
 
   const handleToggle = async (rule: StyleRule) => {
     setBusyId(rule.id)
@@ -116,11 +133,19 @@ export function RulesStudioView({
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!pattern.trim() || !description.trim()) {
-      setFormError('请填写匹配 Pattern 和规则说明')
+      setFormError(
+        lang === 'en'
+          ? 'Please enter both a regex pattern and a rule description'
+          : '请填写匹配 Pattern 和规则说明',
+      )
       return
     }
     if (!regexPreview.valid) {
-      setFormError(`正则表达式语法错误: ${regexPreview.error}`)
+      setFormError(
+        lang === 'en'
+          ? `Regex syntax error: ${regexPreview.error}`
+          : `正则表达式语法错误: ${regexPreview.error}`,
+      )
       return
     }
     setSubmitting(true)
@@ -141,7 +166,13 @@ export function RulesStudioView({
       setTestText('')
       setAddOpen(false)
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : '创建规则失败')
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Failed to create rule'
+            : '创建规则失败',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -160,8 +191,12 @@ export function RulesStudioView({
               {t('rules.title')}
             </h2>
             <p className="mt-0.5 text-[11px] text-[#8b949e]">
-              双层规则体系：内置通用学术规范 + 私有个人/导师品味档案（存储于本机 <code className="text-[#c9d1d9]">~/.paperops/profiles/</code>）。已启用{' '}
-              <strong className="text-[#e6edf3]">{enabledCount}</strong> / {rules.length} 条。
+              {t('rules.descPrefix')}{' '}
+              <code className="text-[#c9d1d9]">~/.paperops/profiles/</code>
+              {lang === 'en' ? '). ' : '）。'}
+              {t('rules.descEnabled')}{' '}
+              <strong className="text-[#e6edf3]">{enabledCount}</strong> / {rules.length}{' '}
+              {t('rules.descUnit')}
             </p>
           </div>
 
@@ -177,7 +212,7 @@ export function RulesStudioView({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {SCOPES.map((s) => (
+            {SCOPE_OPTIONS.map((s) => (
               <button
                 key={s.id}
                 type="button"
@@ -188,7 +223,7 @@ export function RulesStudioView({
                     : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
                 }`}
               >
-                {s.label}
+                {t(s.labelKey)}
               </button>
             ))}
 
@@ -197,9 +232,9 @@ export function RulesStudioView({
               onChange={(e) => setCategoryFilter(e.target.value as 'all' | RuleCategory)}
               className="ml-2 rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
             >
-              {CATEGORIES.map((c) => (
+              {CATEGORY_OPTIONS.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.label}
+                  {t(c.labelKey)}
                 </option>
               ))}
             </select>
@@ -211,7 +246,7 @@ export function RulesStudioView({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索正则、说明或来源..."
+              placeholder={t('rules.searchPlaceholder')}
               className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1 pr-3 pl-8 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
             />
           </div>
@@ -221,13 +256,13 @@ export function RulesStudioView({
       {/* Rules List */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
         {loading && rules.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#8b949e]">加载规则库...</div>
+          <div className="py-16 text-center text-xs text-[#8b949e]">{t('rules.loading')}</div>
         ) : filtered.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 py-14 text-center text-xs text-[#8b949e]">
-            没有匹配的规则条目
+            {t('rules.empty')}
           </div>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-[#262c36] bg-[#161b22] divide-y divide-[#21262d]">
+          <div className="divide-y divide-[#21262d] overflow-hidden rounded-xl border border-[#262c36] bg-[#161b22]">
             {filtered.map((rule) => {
               const isBusy = busyId === rule.id
               return (
@@ -242,7 +277,15 @@ export function RulesStudioView({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleToggle(rule)}
-                    aria-label={rule.enabled ? '禁用规则' : '启用规则'}
+                    aria-label={
+                      rule.enabled
+                        ? lang === 'en'
+                          ? 'Disable rule'
+                          : '禁用规则'
+                        : lang === 'en'
+                          ? 'Enable rule'
+                          : '启用规则'
+                    }
                     className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
                       rule.enabled ? 'bg-emerald-600' : 'bg-[#30363d]'
                     }`}
@@ -271,7 +314,9 @@ export function RulesStudioView({
                         </code>
                       )}
                       {rule.source_note && (
-                        <span className="text-[#8b949e]">来源: {rule.source_note}</span>
+                        <span className="text-[#8b949e]">
+                          {t('rules.sourcePrefix')} {rule.source_note}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -280,7 +325,7 @@ export function RulesStudioView({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleDelete(rule)}
-                    title="删除此规则"
+                    title={t('rules.deleteTitle')}
                     className="rounded-md p-1.5 text-[#8b949e] hover:bg-red-500/15 hover:text-red-300 disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -294,12 +339,18 @@ export function RulesStudioView({
 
       {/* Add Custom Rule Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl">
+        <div
+          onClick={() => setAddOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+          >
             <div className="flex items-center justify-between border-b border-[#262c36] px-5 py-3.5">
               <div className="flex items-center gap-2">
                 <Plus className="h-4 w-4 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-[#e6edf3]">新增品味 / 正则审计规则</h3>
+                <h3 className="text-sm font-semibold text-[#e6edf3]">{t('rules.modalTitle')}</h3>
               </div>
               <button
                 type="button"
@@ -319,34 +370,40 @@ export function RulesStudioView({
 
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="mb-1 block text-xs text-[#c9d1d9]">作用域</label>
+                  <label className="mb-1 block text-xs text-[#c9d1d9]">
+                    {t('rules.fieldScope')}
+                  </label>
                   <select
                     value={scope}
                     onChange={(e) => setScope(e.target.value as RuleScope)}
                     className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
                   >
-                    <option value="personal">Personal 个人</option>
-                    <option value="advisor">Advisor 导师</option>
-                    <option value="builtin">Builtin 通用</option>
+                    <option value="personal">{t('rules.scopePersonal')}</option>
+                    <option value="advisor">{t('rules.scopeAdvisor')}</option>
+                    <option value="builtin">{t('rules.scopeBuiltin')}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-[#c9d1d9]">分类</label>
+                  <label className="mb-1 block text-xs text-[#c9d1d9]">
+                    {t('rules.fieldCategory')}
+                  </label>
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value as RuleCategory)}
                     className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
                   >
-                    <option value="banned_term">禁用词</option>
-                    <option value="punctuation">标点规范</option>
-                    <option value="structure">行文结构</option>
-                    <option value="claim">论断严谨</option>
-                    <option value="figure">图表规范</option>
-                    <option value="custom">自定义</option>
+                    <option value="banned_term">{t('rules.catBannedTerm')}</option>
+                    <option value="punctuation">{t('rules.catPunctuation')}</option>
+                    <option value="structure">{t('rules.catStructure')}</option>
+                    <option value="claim">{t('rules.catClaim')}</option>
+                    <option value="figure">{t('rules.catFigure')}</option>
+                    <option value="custom">{t('rules.catCustom')}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-[#c9d1d9]">严重度</label>
+                  <label className="mb-1 block text-xs text-[#c9d1d9]">
+                    {t('rules.fieldSeverity')}
+                  </label>
                   <select
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as IssueSeverity)}
@@ -362,13 +419,13 @@ export function RulesStudioView({
 
               <div>
                 <label className="mb-1 block text-xs text-[#c9d1d9]">
-                  正则 / 关键词 Pattern <span className="text-red-400">*</span>
+                  {t('rules.fieldPattern')} <span className="text-red-400">*</span>
                 </label>
                 <input
                   type="text"
                   value={pattern}
                   onChange={(e) => setPattern(e.target.value)}
-                  placeholder="例如: \b(delve into|paradigm shift|seamless)\b"
+                  placeholder="\\b(delve into|paradigm shift|seamless)\\b"
                   className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
                   required
                 />
@@ -381,45 +438,51 @@ export function RulesStudioView({
 
               <div>
                 <label className="mb-1 block text-xs text-[#c9d1d9]">
-                  规则描述与修改建议 <span className="text-red-400">*</span>
+                  {t('rules.fieldDesc')} <span className="text-red-400">*</span>
                 </label>
                 <textarea
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="例如：避免使用浮夸 AI 腔词汇，改用具体技术动词表述。"
+                  placeholder={
+                    lang === 'en'
+                      ? 'e.g. Avoid hype LLM phrasing; replace with concrete technical verbs.'
+                      : '例如：避免使用浮夸 AI 腔词汇，改用具体技术动词表述。'
+                  }
                   className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
                   required
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs text-[#c9d1d9]">备注来源 (可选)</label>
+                <label className="mb-1 block text-xs text-[#c9d1d9]">
+                  {t('rules.fieldSource')}
+                </label>
                 <input
                   type="text"
                   value={sourceNote}
                   onChange={(e) => setSourceNote(e.target.value)}
-                  placeholder="例如：Advisor feedback on Intro draft"
+                  placeholder="Advisor feedback on Intro draft"
                   className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
                 />
               </div>
 
               {/* Live regex tester */}
-              <div className="rounded-lg border border-[#262c36] bg-[#0d1117] p-3">
-                <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                  <span className="text-[#8b949e]">实时正则测试（可选）</span>
+              <div className="space-y-1.5 rounded-lg border border-[#262c36] bg-[#0d1117]/70 p-3">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#8b949e]">{t('rules.fieldTest')}</span>
                   {testText && regexPreview.valid && (
                     <span
                       className={`inline-flex items-center gap-1 font-medium ${
-                        regexPreview.matched ? 'text-emerald-400' : 'text-[#8b949e]'
+                        regexPreview.matched ? 'text-amber-300' : 'text-[#8b949e]'
                       }`}
                     >
                       {regexPreview.matched ? (
                         <>
-                          <CheckCircle2 className="h-3 w-3" /> 命中测试文本
+                          <CheckCircle2 className="h-3 w-3" /> {t('rules.testMatched')}
                         </>
                       ) : (
-                        '未命中'
+                        t('rules.testUnmatched')
                       )}
                     </span>
                   )}
@@ -428,8 +491,8 @@ export function RulesStudioView({
                   type="text"
                   value={testText}
                   onChange={(e) => setTestText(e.target.value)}
-                  placeholder="输入一句 LaTeX 原文验证 Pattern 是否命中..."
-                  className="w-full rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1 font-mono text-[11px] text-[#c9d1d9] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                  placeholder={t('rules.testPlaceholder')}
+                  className="w-full rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
                 />
               </div>
 
@@ -439,14 +502,14 @@ export function RulesStudioView({
                   onClick={() => setAddOpen(false)}
                   className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs text-[#c9d1d9] hover:bg-[#2a313c]"
                 >
-                  取消
+                  {t('repoModal.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || !regexPreview.valid}
                   className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                 >
-                  {submitting ? '保存中...' : '创建规则'}
+                  {submitting ? t('rules.saving') : t('rules.createSubmit')}
                 </button>
               </div>
             </form>

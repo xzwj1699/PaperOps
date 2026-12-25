@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Loader2, Sparkles, Terminal, X } from 'lucide-react'
 import { api } from '../api/client'
+import { useI18n } from '../i18n'
 import type { SectionState } from '../types'
 
 interface AgentPromptModalProps {
@@ -16,11 +17,41 @@ interface AgentPromptModalProps {
 }
 
 const PERSONA_OPTIONS = [
-  { id: 'advisor', label: 'Advisor 导师视角', desc: '叙事主线、动机锋利度与审稿致命弱点' },
-  { id: 'pc', label: 'PC 顶会审稿人', desc: '实验严谨性、论断支撑度与基线公平性' },
-  { id: 'de_ai', label: 'De-AI 去味润色', desc: '消除机械模板句、空洞副词与冗余总结' },
-  { id: 'bib', label: 'BibTeX 规范', desc: '补全会议年份、页码与 ArXiv 转正式版' },
-  { id: 'anon', label: '双盲匿名检查', desc: '排查机构、仓库、致谢与元信息泄露' },
+  {
+    id: 'advisor',
+    labelZh: 'Advisor 导师视角',
+    labelEn: 'Advisor',
+    descZh: '叙事主线、动机锋利度与审稿致命弱点',
+    descEn: 'Narrative arc, motivation sharpness, and fatal weaknesses',
+  },
+  {
+    id: 'pc',
+    labelZh: 'PC 顶会审稿人',
+    labelEn: 'PC Reviewer',
+    descZh: '实验严谨性、论断支撑度与基线公平性',
+    descEn: 'Evaluation rigor, claim support, and baseline fairness',
+  },
+  {
+    id: 'de_ai',
+    labelZh: 'De-AI 去味润色',
+    labelEn: 'De-AI Polish',
+    descZh: '消除机械模板句、空洞副词与冗余总结',
+    descEn: 'Remove template phrasing, empty adverbs, and formulaic summaries',
+  },
+  {
+    id: 'bib',
+    labelZh: 'BibTeX 规范',
+    labelEn: 'BibTeX',
+    descZh: '补全会议年份、页码与 ArXiv 转正式版',
+    descEn: 'Upgrade arXiv preprints and fix missing citation metadata',
+  },
+  {
+    id: 'anon',
+    labelZh: '双盲匿名检查',
+    labelEn: 'Double-Blind',
+    descZh: '排查机构、仓库、致谢与元信息泄露',
+    descEn: 'Detect institution, repo, funding, and metadata leaks',
+  },
 ]
 
 export function AgentPromptModal({
@@ -34,6 +65,7 @@ export function AgentPromptModal({
   onClose,
   onCopied,
 }: AgentPromptModalProps) {
+  const { lang } = useI18n()
   const [mode, setMode] = useState<'review' | 'pr'>(initialMode)
   const [personas, setPersonas] = useState<string[]>(['advisor', 'pc', 'de_ai'])
   const [sectionFile, setSectionFile] = useState<string>(initialSectionFile ?? '')
@@ -72,12 +104,18 @@ export function AgentPromptModal({
       const hasChineseDirective =
         rawPrompt.includes('中文') || rawPrompt.toLowerCase().includes('chinese')
       setPrompt(
-        hasChineseDirective
+        lang === 'en' || hasChineseDirective
           ? rawPrompt
           : `【语言要求】请务必使用简洁自然的中文撰写所有 Issue 标题、审阅依据、PR 标题/摘要及评论回复（仅引用论文英文原文与 LaTeX Diff 代码保留英文）。\n\n${rawPrompt}`,
       )
     } catch (err) {
-      setError(err instanceof Error ? err.message : '生成 Agent 指令失败')
+      setError(
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Failed to generate agent prompt'
+            : '生成 Agent 指令失败',
+      )
     } finally {
       setLoading(false)
     }
@@ -93,6 +131,18 @@ export function AgentPromptModal({
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, repoId, initialMode, initialSectionFile, initialIssueIds])
+
+  useEffect(() => {
+    if (!open) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [open, onClose])
 
   if (!open) return null
 
@@ -124,8 +174,14 @@ export function AgentPromptModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-3xl flex-col rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#262c36] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -134,10 +190,14 @@ export function AgentPromptModal({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[#e6edf3]">
-                Agent-Native 审稿 / PR 指令生成器
+                {lang === 'en'
+                  ? 'Agent-Native Review / PR Prompt Generator'
+                  : 'Agent-Native 审稿 / PR 指令生成器'}
               </h2>
               <p className="text-[11px] text-[#8b949e]">
-                复制后直接粘贴到当前 AI Coding Agent 会话执行，0 额外 API Key 消耗
+                {lang === 'en'
+                  ? 'Copy & paste directly into your active AI Coding Agent session with zero extra API keys'
+                  : '复制后直接粘贴到当前 AI Coding Agent 会话执行，0 额外 API Key 消耗'}
                 {repoName ? ` · ${repoName}` : ''}
               </p>
             </div>
@@ -164,7 +224,7 @@ export function AgentPromptModal({
                     : 'text-[#8b949e] hover:text-[#e6edf3]'
                 }`}
               >
-                审稿发现 Issues (Review)
+                {lang === 'en' ? 'Review Issues' : '审稿发现 Issues (Review)'}
               </button>
               <button
                 type="button"
@@ -175,19 +235,21 @@ export function AgentPromptModal({
                     : 'text-[#8b949e] hover:text-[#e6edf3]'
                 }`}
               >
-                生成最小改动 PR (Plan A/B)
+                {lang === 'en' ? 'Draft Minimal-Diff PR (Plan A/B)' : '生成最小改动 PR (Plan A/B)'}
               </button>
             </div>
 
             {sections.length > 0 && (
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-[#8b949e]">限定章节:</span>
+                <span className="text-[11px] text-[#8b949e]">
+                  {lang === 'en' ? 'Section:' : '限定章节:'}
+                </span>
                 <select
                   value={sectionFile}
                   onChange={(e) => setSectionFile(e.target.value)}
                   className="rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
                 >
-                  <option value="">全部章节 (All .tex)</option>
+                  <option value="">{lang === 'en' ? 'All Sections (.tex)' : '全部章节 (All .tex)'}</option>
                   {sections.map((s) => (
                     <option key={s.file} value={s.file}>
                       {s.file} — {s.title}
@@ -199,12 +261,14 @@ export function AgentPromptModal({
 
             {issueIds.length > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                已关联 {issueIds.length} 条 Issues
+                {lang === 'en'
+                  ? `Linked ${issueIds.length} issue(s)`
+                  : `已关联 ${issueIds.length} 条 Issues`}
                 <button
                   type="button"
                   onClick={() => setIssueIds([])}
                   className="ml-0.5 hover:text-white"
-                  title="清空关联 Issues"
+                  title={lang === 'en' ? 'Clear linked issues' : '清空关联 Issues'}
                 >
                   ×
                 </button>
@@ -221,14 +285,14 @@ export function AgentPromptModal({
                     key={p.id}
                     type="button"
                     onClick={() => togglePersona(p.id)}
-                    title={p.desc}
+                    title={lang === 'en' ? p.descEn : p.descZh}
                     className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
                       active
                         ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
                         : 'border-[#30363d] bg-[#161b22] text-[#8b949e] hover:text-[#e6edf3]'
                     }`}
                   >
-                    {p.label}
+                    {lang === 'en' ? p.labelEn : p.labelZh}
                   </button>
                 )
               })}
@@ -245,7 +309,7 @@ export function AgentPromptModal({
               ) : (
                 <Terminal className="h-3.5 w-3.5 text-sky-400" />
               )}
-              重新生成指令
+              {lang === 'en' ? 'Regenerate' : '重新生成指令'}
             </button>
           </div>
         </div>
@@ -259,7 +323,7 @@ export function AgentPromptModal({
           ) : loading && !prompt ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#8b949e]">
               <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-              正在拼装上下文与品味规则...
+              {lang === 'en' ? 'Assembling context and style rules...' : '正在拼装上下文与品味规则...'}
             </div>
           ) : (
             <pre className="whitespace-pre-wrap rounded-lg border border-[#30363d] bg-[#0d1117] p-4 font-mono text-[12px] leading-relaxed text-[#c9d1d9]">
@@ -271,7 +335,9 @@ export function AgentPromptModal({
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-[#262c36] px-5 py-3">
           <span className="text-[11px] text-[#8b949e]">
-            执行完毕后刷新页面，新的 Issues 或 Plan A/B PR 将自动出现在工作台。
+            {lang === 'en'
+              ? 'Refresh after execution to inspect new threads or Plan A/B PR proposals.'
+              : '执行完毕后刷新页面，新的 Issues 或 Plan A/B PR 将自动出现在工作台。'}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -279,7 +345,7 @@ export function AgentPromptModal({
               onClick={onClose}
               className="rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#c9d1d9] hover:bg-[#2a313c]"
             >
-              关闭
+              {lang === 'en' ? 'Close' : '关闭'}
             </button>
             <button
               type="button"
@@ -290,12 +356,12 @@ export function AgentPromptModal({
               {copied ? (
                 <>
                   <Check className="h-3.5 w-3.5" />
-                  已复制到剪贴板
+                  {lang === 'en' ? 'Copied' : '已复制到剪贴板'}
                 </>
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
-                  一键复制指令
+                  {lang === 'en' ? 'Copy Prompt' : '一键复制指令'}
                 </>
               )}
             </button>

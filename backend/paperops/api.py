@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -31,7 +32,6 @@ from .llm_runner import (
     auto_archive_when_idle,
     build_agent_prompt,
     build_batch_inbox_prompt,
-    build_comment_reply_prompt,
     dispatch_antigravity_conversation,
     get_agent_mode,
     is_antigravity_connected,
@@ -102,11 +102,12 @@ from .rules import (
     ALLOWED_IMAGE_EXTENSIONS,
     IMAGE_MEDIA_TYPES,
     delete_rule,
+    get_allowed_image_roots,
     get_data_dir,
+    is_within_allowed_roots,
     load_all_rules,
     load_settings,
     patch_rule,
-    save_attachment,
     save_settings,
     upsert_rule,
 )
@@ -183,6 +184,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
 
     # --- Live Single-Conversation Watcher State (per-repo & global "*") ---
     _WATCHER_TTL_SECONDS = 180.0
+    _watcher_lock = threading.Lock()
     _watcher_last_seen: dict[str, float] = {}
     _watcher_state: dict[str, WatcherState] = {}
     _watch_waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
@@ -195,28 +197,31 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             keys_to_check.append(repo_id)
         keys_to_check.append("*")
 
-        for key in keys_to_check:
-            ts = _watcher_last_seen.get(key)
-            state = _watcher_state.get(key, "offline")
-            if ts is not None and state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
-                return True, state
-
-        if not repo_id:
-            for key, ts in list(_watcher_last_seen.items()):
+        with _watcher_lock:
+            for key in keys_to_check:
+                ts = _watcher_last_seen.get(key)
                 state = _watcher_state.get(key, "offline")
-                if state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
+                if ts is not None and state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
                     return True, state
+
+            if not repo_id:
+                for key, ts in list(_watcher_last_seen.items()):
+                    state = _watcher_state.get(key, "offline")
+                    if state != "offline" and (now - ts) <= _WATCHER_TTL_SECONDS:
+                        return True, state
 
         return False, "offline"
 
     def _notify_watchers(repo_id: str) -> None:
-        for key in (repo_id, "*"):
-            waiters = list(_watch_waiters.get(key, ()))
-            for loop, ev in waiters:
-                try:
-                    loop.call_soon_threadsafe(ev.set)
-                except RuntimeError:
-                    pass
+        with _watcher_lock:
+            snapshot: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+            for key in (repo_id, "*"):
+                snapshot.extend(_watch_waiters.get(key, ()))
+        for loop, ev in snapshot:
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
 
     def _enrich_pending_comments(
         store: PaperOpsStore, repo_id: str
@@ -311,53 +316,62 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         watch_key: str, timeout: float
     ) -> dict[str, Any]:
         clamped = max(0.05, min(60.0, float(timeout)))
-        _watcher_last_seen[watch_key] = time.time()
-        _watcher_state[watch_key] = "listening"
+        with _watcher_lock:
+            _watcher_last_seen[watch_key] = time.time()
+            _watcher_state[watch_key] = "listening"
 
         store = _store()
         immediate_comments = _enrich_pending_comments(store, watch_key)
         immediate_reviews = _enrich_pending_review_requests(store, watch_key)
         if immediate_comments or immediate_reviews:
-            _watcher_last_seen[watch_key] = time.time()
-            _watcher_state[watch_key] = "working"
+            with _watcher_lock:
+                _watcher_last_seen[watch_key] = time.time()
+                _watcher_state[watch_key] = "working"
             return _build_watch_payload(watch_key, immediate_comments, immediate_reviews)
 
         loop = asyncio.get_running_loop()
         ev = asyncio.Event()
         entry = (loop, ev)
-        _watch_waiters.setdefault(watch_key, set()).add(entry)
+        with _watcher_lock:
+            _watch_waiters.setdefault(watch_key, set()).add(entry)
         try:
             # Double-check after registering to eliminate lost-wakeup race
             s2 = _store()
             after_comments = _enrich_pending_comments(s2, watch_key)
             after_reviews = _enrich_pending_review_requests(s2, watch_key)
             if after_comments or after_reviews:
-                _watcher_last_seen[watch_key] = time.time()
-                _watcher_state[watch_key] = "working"
+                with _watcher_lock:
+                    _watcher_last_seen[watch_key] = time.time()
+                    _watcher_state[watch_key] = "working"
                 return _build_watch_payload(watch_key, after_comments, after_reviews)
 
             try:
                 await asyncio.wait_for(ev.wait(), timeout=clamped)
             except asyncio.TimeoutError:
-                _watcher_last_seen[watch_key] = time.time()
-                _watcher_state[watch_key] = "listening"
+                with _watcher_lock:
+                    _watcher_last_seen[watch_key] = time.time()
+                    _watcher_state[watch_key] = "listening"
                 return _build_watch_payload(watch_key, [], [])
 
             s3 = _store()
             woken_comments = _enrich_pending_comments(s3, watch_key)
             woken_reviews = _enrich_pending_review_requests(s3, watch_key)
-            _watcher_last_seen[watch_key] = time.time()
             if woken_comments or woken_reviews:
-                _watcher_state[watch_key] = "working"
+                with _watcher_lock:
+                    _watcher_last_seen[watch_key] = time.time()
+                    _watcher_state[watch_key] = "working"
                 return _build_watch_payload(watch_key, woken_comments, woken_reviews)
-            _watcher_state[watch_key] = "listening"
+            with _watcher_lock:
+                _watcher_last_seen[watch_key] = time.time()
+                _watcher_state[watch_key] = "listening"
             return _build_watch_payload(watch_key, [], [])
         finally:
-            waiter_set = _watch_waiters.get(watch_key)
-            if waiter_set is not None:
-                waiter_set.discard(entry)
-                if not waiter_set:
-                    _watch_waiters.pop(watch_key, None)
+            with _watcher_lock:
+                waiter_set = _watch_waiters.get(watch_key)
+                if waiter_set is not None:
+                    waiter_set.discard(entry)
+                    if not waiter_set:
+                        _watch_waiters.pop(watch_key, None)
 
     # --- Health ---
 
@@ -378,15 +392,31 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     @app.post("/api/repos", response_model=PaperRepo)
     def create_repo(body: RepoCreateRequest) -> PaperRepo:
         repo_path = Path(body.path).expanduser()
-        if not repo_path.exists():
+        if not repo_path.is_dir():
             raise HTTPException(
-                status_code=400, detail=f"Repository path does not exist: {body.path}"
+                status_code=400, detail=f"Repository directory does not exist: {body.path}"
             )
+        repo_root = repo_path.resolve()
+        main_tex = body.main_tex.strip() or "main.tex"
+        bib_file = body.bib_file.strip() or "references.bib"
+        for field_name, rel_val in (("main_tex", main_tex), ("bib_file", bib_file)):
+            if rel_val.startswith("/") or rel_val.startswith("\\"):
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid {field_name} path: {rel_val}"
+                )
+            try:
+                (repo_root / rel_val).resolve().relative_to(repo_root)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{field_name} path escapes repository root: {rel_val}",
+                ) from exc
+
         repo = PaperRepo(
             name=body.name.strip(),
-            path=str(repo_path),
-            main_tex=body.main_tex.strip() or "main.tex",
-            bib_file=body.bib_file.strip() or "references.bib",
+            path=str(repo_root),
+            main_tex=main_tex,
+            bib_file=bib_file,
             venue=body.venue.strip() or "generic",
             advisor_authors=[a.strip() for a in body.advisor_authors if a.strip()],
             base_ref=body.base_ref.strip() if body.base_ref else None,
@@ -653,6 +683,8 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         last_compile = store.get_latest_compile_report(repo_id)
 
         active_issues = [i for i in issues if i.status in ("open", "pr_ready")]
+        active_threads = [i for i in active_issues if i.kind == "thread"]
+        active_checks = [i for i in active_issues if i.kind == "check"]
         critical_issues = [i for i in active_issues if i.severity == "critical"]
         bib_issues = [i for i in active_issues if i.source == "bib"]
         anon_issues = [i for i in active_issues if i.source == "anon"]
@@ -660,8 +692,27 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         applied_prs = [p for p in prs if p.status == "applied"]
         verified_sections = [s for s in sections if s.status == "verified"]
 
+        # Enrich sections with separated thread vs check counts
+        threads_by_file: dict[str, int] = {}
+        checks_by_file: dict[str, int] = {}
+        for iss in active_threads:
+            threads_by_file[iss.file] = threads_by_file.get(iss.file, 0) + 1
+        for iss in active_checks:
+            checks_by_file[iss.file] = checks_by_file.get(iss.file, 0) + 1
+        enriched_sections = [
+            s.model_copy(
+                update={
+                    "open_threads": threads_by_file.get(s.file, 0),
+                    "open_checks": checks_by_file.get(s.file, 0),
+                }
+            )
+            for s in sections
+        ]
+
         stats = OverviewStats(
             open_issues=len(active_issues),
+            open_threads=len(active_threads),
+            open_checks=len(active_checks),
             critical_issues=len(critical_issues),
             open_prs=len(open_prs),
             applied_prs=len(applied_prs),
@@ -673,7 +724,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         return RepoOverviewResponse(
             repo=repo,
             stats=stats,
-            sections=sections,
+            sections=enriched_sections,
             last_compile=last_compile,
             bib_issues_count=len(bib_issues),
             anon_issues_count=len(anon_issues),
@@ -728,6 +779,29 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         tex_status = discover_tex_environment()
         return report.model_copy(update={"tex_status": tex_status})
 
+    def _resolve_safe_repo_pdf(
+        repo: PaperRepo, last_compile_pdf: str | None
+    ) -> Path:
+        pdf_path_obj = find_existing_pdf(repo, last_compile_pdf)
+        if pdf_path_obj is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No compiled PDF found for this repository.",
+            )
+        resolved_pdf = pdf_path_obj.expanduser().resolve()
+        allowed_pdf_roots = [
+            Path(repo.path).expanduser().resolve(),
+            _current_data_dir().resolve(),
+        ]
+        if resolved_pdf.suffix.lower() != ".pdf" or not any(
+            _is_within_root(resolved_pdf, root) for root in allowed_pdf_roots
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="PDF path is outside allowed repository or build directories.",
+            )
+        return resolved_pdf
+
     @app.post("/api/repos/{repo_id}/open-pdf")
     def open_repo_pdf(repo_id: str) -> dict[str, Any]:
         store = _store()
@@ -736,16 +810,10 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
 
         last_compile = store.get_latest_compile_report(repo_id)
-        pdf_path_obj = find_existing_pdf(
+        resolved_pdf = _resolve_safe_repo_pdf(
             repo, last_compile.pdf_path if last_compile else None
         )
-        if pdf_path_obj is None:
-            raise HTTPException(
-                status_code=404,
-                detail="No compiled PDF found for this repository. Run compile first.",
-            )
-
-        pdf_path = str(pdf_path_obj)
+        pdf_path = str(resolved_pdf)
         opened = open_local_pdf(pdf_path)
         return {"opened": opened, "pdf_path": pdf_path}
 
@@ -757,17 +825,11 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
 
         last_compile = store.get_latest_compile_report(repo_id)
-        pdf_path_obj = find_existing_pdf(
+        resolved_pdf = _resolve_safe_repo_pdf(
             repo, last_compile.pdf_path if last_compile else None
         )
-        if pdf_path_obj is None:
-            raise HTTPException(
-                status_code=404,
-                detail="No compiled PDF found for this repository.",
-            )
-
         return FileResponse(
-            str(pdf_path_obj),
+            str(resolved_pdf),
             media_type="application/pdf",
             headers={
                 "Content-Disposition": "inline",
@@ -803,7 +865,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
                 status_code=404, detail=f"File not found in repository: {file}"
             )
 
-        all_lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+        all_lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
         total_lines = len(all_lines)
         resolved_start = min(max(1, line_start), max(1, total_lines))
         resolved_end = min(
@@ -1120,11 +1182,19 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="PR proposal must include at least one option."
             )
+        rel_file, _ = _resolve_safe_source_path(repo, body.file)
+        if body.issue_id:
+            linked_issue = store.get_issue(body.issue_id)
+            if linked_issue is None or linked_issue.repo_id != repo_id:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Linked issue not found in repo: {body.issue_id}",
+                )
 
         options: list[PROption] = []
         for opt in body.options:
             diff = opt.unified_diff or compute_unified_diff(
-                body.file, opt.original_text, opt.proposed_text
+                rel_file, opt.original_text, opt.proposed_text
             )
             options.append(
                 PROption(
@@ -1142,7 +1212,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         )
         hit, ratio, blocked = evaluate_pr_protection(
             repo=repo,
-            file=body.file,
+            file=rel_file,
             line_start=body.line_start,
             line_end=max(body.line_start, body.line_end),
             original_text=selected.original_text,
@@ -1152,7 +1222,7 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         pr = PRProposal(
             repo_id=repo_id,
             issue_id=body.issue_id,
-            file=body.file,
+            file=rel_file,
             line_start=body.line_start,
             line_end=max(body.line_start, body.line_end),
             author_persona=body.author_persona,
@@ -1544,19 +1614,12 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
                 detail=f"Disallowed resolved file extension: {resolved_ext or 'none'}",
             )
 
-        allowed_roots: list[Path] = [
-            store.data_dir.resolve(),
-            (Path.home() / ".gemini" / "antigravity" / "brain").resolve(),
-            Path(tempfile.gettempdir()).resolve(),
-            Path("/tmp").resolve(),
-        ]
-        for r in store.list_repos():
-            try:
-                allowed_roots.append(Path(r.path).expanduser().resolve())
-            except OSError:
-                continue
+        allowed_roots = get_allowed_image_roots(
+            data_dir=store.data_dir,
+            repo_paths=[r.path for r in store.list_repos()],
+        )
 
-        if not any(_is_within_root(target, root) for root in allowed_roots):
+        if not is_within_allowed_roots(target, allowed_roots):
             raise HTTPException(
                 status_code=403,
                 detail="Image path is outside allowed PaperOps directories.",
@@ -1623,13 +1686,14 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
     @app.post("/api/watch/heartbeat")
     def watch_heartbeat(body: WatcherHeartbeatRequest) -> dict[str, Any]:
         key = body.repo_id.strip() or "*"
-        if body.state == "offline":
-            _watcher_last_seen.pop(key, None)
-            _watcher_state.pop(key, None)
-            return {"repo_id": key, "watcher_connected": False, "watcher_state": "offline"}
-        _watcher_last_seen[key] = time.time()
-        _watcher_state[key] = body.state
-        return {"repo_id": key, "watcher_connected": True, "watcher_state": body.state}
+        with _watcher_lock:
+            if body.state == "offline":
+                _watcher_last_seen.pop(key, None)
+                _watcher_state.pop(key, None)
+                return {"repo_id": key, "watcher_connected": False, "watcher_state": "offline"}
+            _watcher_last_seen[key] = time.time()
+            _watcher_state[key] = body.state
+            return {"repo_id": key, "watcher_connected": True, "watcher_state": body.state}
 
     @app.post("/api/agent/prompt")
     def generate_agent_prompt(body: AgentPromptRequest) -> dict[str, str]:

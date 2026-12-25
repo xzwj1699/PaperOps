@@ -417,6 +417,29 @@ export default function App() {
     }
   }, [pdfWidthPct])
 
+  // Global Cmd+B / Ctrl+B shortcut to toggle sidebar collapse (when not editing text)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      if (e.key.toLowerCase() !== 'b') return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('.cm-editor')))
+      ) {
+        return
+      }
+      e.preventDefault()
+      setSidebarCollapsed((prev) => !prev)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
+
   // Draggable left sidebar resize handler (180px - 320px)
   useEffect(() => {
     if (!isDraggingSidebar) return
@@ -1468,6 +1491,8 @@ export default function App() {
               <OverviewView
                 repoId={activeRepoId}
                 overview={overview}
+                issues={issues}
+                changes={changes}
                 loading={loadingRepoData}
                 onUpdateSection={handleUpdateSection}
                 onOpenPdf={handleOpenPdf}
@@ -1651,7 +1676,13 @@ export default function App() {
         initialIssueIds={promptModalState.issueIds}
         onClose={() => setPromptModalState((s) => ({ ...s, open: false }))}
         onCopied={() =>
-          pushToast('success', '已复制 Agent 指令到剪贴板', '可直接粘贴到当前 AI Agent 会话运行')
+          pushToast(
+            'success',
+            lang === 'en' ? 'Agent prompt copied to clipboard' : '已复制 Agent 指令到剪贴板',
+            lang === 'en'
+              ? 'Paste directly into your active AI Agent chat'
+              : '可直接粘贴到当前 AI Agent 会话运行',
+          )
         }
       />
 

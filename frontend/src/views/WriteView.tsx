@@ -324,6 +324,17 @@ export function WriteView({
     }
   }, [treeCollapsed])
 
+  // Guard browser refresh / tab close when there are unsaved LaTeX edits
+  useEffect(() => {
+    if (!dirty) return
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
+  }, [dirty])
+
   useEffect(() => {
     if (!draggingTree) return
     const prevCursor = document.body.style.cursor

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from typing import Any, Iterator
 
 from .models import (
@@ -27,9 +28,47 @@ from .models import (
 from .rules import get_data_dir
 
 
-_SECTION_TITLE_RE = re.compile(
-    r"\\(?:section|chapter|subsection|title)\*?\{([^}]{1,120})\}"
+_SECTION_CMD_RE = re.compile(
+    r"\\(?:section|chapter|subsection|title)\*?(?:\[[^\]]*\])?\{"
 )
+_LATEX_FORMAT_MACRO_RE = re.compile(
+    r"\\(?:emph|textsc|texttt|textbf|textit|textrm|textsf)\{([^{}]*)\}"
+)
+
+
+def _extract_section_title(uncommented: str) -> str | None:
+    """Extract balanced-brace heading title from LaTeX section/chapter/title commands."""
+    match = _SECTION_CMD_RE.search(uncommented)
+    if not match:
+        return None
+    start = match.end()
+    depth = 1
+    end = start
+    limit = min(len(uncommented), start + 240)
+    while end < limit and depth > 0:
+        ch = uncommented[end]
+        if ch == "\\" and end + 1 < limit:
+            end += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    if depth != 0:
+        return None
+    extracted = uncommented[start:end]
+    for _ in range(4):
+        next_ext = _LATEX_FORMAT_MACRO_RE.sub(r"\1", extracted)
+        if next_ext == extracted:
+            break
+        extracted = next_ext
+    extracted = re.sub(r"\s+", " ", extracted).strip()
+    return extracted or None
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
 _IGNORED_DIRS = {
     ".git",
     ".venv",
@@ -58,7 +97,7 @@ def detect_repo_defaults(repo_path: Path) -> tuple[str, str]:
         found_doc = None
         for rel in tex_candidates:
             try:
-                content = (repo_path / rel).read_text(encoding="utf-8", errors="ignore")
+                content = (repo_path / rel).read_text(encoding="utf-8", errors="replace")
                 if r"\documentclass" in content:
                     found_doc = rel
                     break
@@ -139,16 +178,14 @@ def discover_tex_sections(repo_path: Path) -> list[tuple[str, str]]:
         rel = path.relative_to(repo_path).as_posix()
         title = path.stem.replace("_", " ").replace("-", " ").title()
         try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            text = path.read_text(encoding="utf-8", errors="replace")
             # Strip % comments before searching for section heading
             uncommented = "\n".join(
                 line.split("%", 1)[0] for line in text.splitlines()[:120]
             )
-            match = _SECTION_TITLE_RE.search(uncommented)
-            if match:
-                extracted = re.sub(r"\s+", " ", match.group(1)).strip()
-                if extracted:
-                    title = extracted
+            extracted = _extract_section_title(uncommented)
+            if extracted:
+                title = extracted
         except OSError:
             pass
         results.append((rel, title))
@@ -166,15 +203,20 @@ class PaperOpsStore:
             self.data_dir = get_data_dir(data_dir)
             self.db_path = self.data_dir / "paperops.db"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        resolved_key = str(self.db_path.resolve())
+        with _INIT_LOCK:
+            if resolved_key not in _INITIALIZED_DBS or not self.db_path.exists():
+                self._init_schema()
+                _INITIALIZED_DBS.add(resolved_key)
 
     @contextmanager
     def _conn(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
         try:
             yield conn
             conn.commit()
@@ -505,21 +547,6 @@ class PaperOpsStore:
             ).fetchone()
             return self._row_to_issue(row) if row else None
 
-    def dismiss_issues_by_rule(self, repo_id: str, rule_id: str) -> int:
-        """Mark all open/pr_ready issues matching rule_id in repo_id as dismissed."""
-        with self._conn() as conn:
-            cur = conn.execute(
-                """
-                UPDATE issues
-                SET status = 'dismissed'
-                WHERE repo_id = ?
-                  AND rule_id = ?
-                  AND status IN ('open', 'pr_ready')
-                """,
-                (repo_id, rule_id),
-            )
-            return int(cur.rowcount)
-
     def list_issues(
         self,
         repo_id: str,
@@ -733,8 +760,8 @@ class PaperOpsStore:
             )
             if pr.issue_id:
                 conn.execute(
-                    "UPDATE issues SET status = 'pr_ready' WHERE id = ? AND status = 'open'",
-                    (pr.issue_id,),
+                    "UPDATE issues SET status = 'pr_ready' WHERE id = ? AND repo_id = ? AND status = 'open'",
+                    (pr.issue_id, pr.repo_id),
                 )
         return pr
 
@@ -1031,14 +1058,14 @@ class PaperOpsStore:
                         """
                         UPDATE comments
                         SET status = 'answered', linked_pr_id = COALESCE(?, linked_pr_id)
-                        WHERE id = ?
+                        WHERE id = ? AND repo_id = ?
                         """,
-                        (comment.linked_pr_id, resolve_comment_id),
+                        (comment.linked_pr_id, resolve_comment_id, comment.repo_id),
                     )
                 else:
                     conn.execute(
-                        "UPDATE comments SET status = 'answered' WHERE id = ?",
-                        (resolve_comment_id,),
+                        "UPDATE comments SET status = 'answered' WHERE id = ? AND repo_id = ?",
+                        (resolve_comment_id, comment.repo_id),
                     )
         return comment
 

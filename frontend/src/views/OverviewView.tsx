@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  AlertCircle,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -12,18 +11,30 @@ import {
   FileText,
   GitPullRequest,
   Loader2,
-  ShieldAlert,
+  MessageSquare,
+  ShieldCheck,
   Sparkles,
   Terminal,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { SectionStatusControl } from '../components/SectionStatusControl'
 import { useI18n } from '../i18n'
-import type { HighlightBox, NavTab, RepoOverview, SectionState, SectionStatus } from '../types'
+import type {
+  ChangeReceipt,
+  HighlightBox,
+  Issue,
+  NavTab,
+  RepoOverview,
+  SectionState,
+  SectionStatus,
+} from '../types'
+import { getIssueKind } from '../utils/issueKind'
 
 interface OverviewViewProps {
   repoId: string
   overview: RepoOverview | null
+  issues: Issue[]
+  changes?: ChangeReceipt[]
   loading: boolean
   onUpdateSection: (file: string, status: SectionStatus) => Promise<void>
   onOpenPdf: () => Promise<void>
@@ -41,33 +52,45 @@ const NEXT_STATUS: Record<SectionStatus, SectionStatus> = {
   verified: 'unreviewed',
 }
 
-const STATUS_META: Record<
-  SectionStatus,
-  { label: string; icon: typeof Circle; pillCls: string; activeBtn: string }
-> = {
-  unreviewed: {
-    label: '未审',
-    icon: Circle,
-    pillCls: 'border-zinc-700 bg-zinc-800/80 text-zinc-400',
-    activeBtn: 'bg-zinc-700 text-zinc-100',
-  },
-  in_progress: {
-    label: '进行中',
-    icon: Clock,
-    pillCls: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
-    activeBtn: 'bg-amber-500/25 text-amber-200 border border-amber-500/40',
-  },
-  verified: {
-    label: '已人工定稿',
-    icon: CheckCircle2,
-    pillCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
-    activeBtn: 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/50',
-  },
+const STATUS_ICON_META: Record<SectionStatus, { labelKey: string; icon: typeof Circle }> = {
+  unreviewed: { labelKey: 'overview.unreviewed', icon: Circle },
+  in_progress: { labelKey: 'overview.inProgress', icon: Clock },
+  verified: { labelKey: 'overview.verified', icon: CheckCircle2 },
+}
+
+function cleanLatexTitle(raw: string): string {
+  if (!raw) return ''
+  let s = raw
+  // Strip common inline LaTeX formatting wrappers (handles nesting up to 3 levels)
+  const wrapperRe =
+    /\\(?:emph|texttt|textsc|textbf|textit|textsf|textrm|textnormal|mbox|underline|sysname|name)\{([^{}]*)\}/g
+  for (let i = 0; i < 3; i++) {
+    const next = s.replace(wrapperRe, '$1')
+    if (next === s) break
+    s = next
+  }
+  return s
+    .replace(/\\(?:xspace|hfill|linebreak|newline)\b/g, ' ')
+    .replace(/~/g, ' ')
+    .replace(/\\&/g, '&')
+    .replace(/\\%/g, '%')
+    .replace(/\\_/g, '_')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function fileMatchesSection(issueFile: string, sectionFile: string): boolean {
+  const a = issueFile.replace(/^\.?\//, '')
+  const b = sectionFile.replace(/^\.?\//, '')
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)
 }
 
 export function OverviewView({
   repoId,
   overview,
+  issues,
+  changes = [],
   loading,
   onUpdateSection,
   onOpenPdf,
@@ -93,10 +116,47 @@ export function OverviewView({
     [overview?.sections, optimisticStatuses],
   )
 
+  const openMetrics = useMemo(() => {
+    let openThreads = 0
+    let criticalThreads = 0
+    let openChecks = 0
+    let anonChecks = 0
+
+    for (const item of issues) {
+      if (item.status !== 'open' && item.status !== 'pr_ready') continue
+      if (getIssueKind(item) === 'thread') {
+        openThreads += 1
+        if (item.severity === 'critical') criticalThreads += 1
+      } else {
+        openChecks += 1
+        if (item.source === 'anon') anonChecks += 1
+      }
+    }
+
+    const appliedChanges = changes.filter((c) => c.status === 'applied').length
+    return { openThreads, criticalThreads, openChecks, anonChecks, appliedChanges }
+  }, [issues, changes])
+
+  const sectionIssueCounts = useMemo(() => {
+    const map = new Map<string, { threads: number; checks: number }>()
+    for (const sec of effectiveSections) {
+      let threads = 0
+      let checks = 0
+      for (const item of issues) {
+        if (item.status !== 'open' && item.status !== 'pr_ready') continue
+        if (!fileMatchesSection(item.file, sec.file)) continue
+        if (getIssueKind(item) === 'thread') threads += 1
+        else checks += 1
+      }
+      map.set(sec.file, { threads, checks })
+    }
+    return map
+  }, [effectiveSections, issues])
+
   if (loading && !overview) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-[#8b949e]">
-        正在加载论文总览与章节进度...
+        {t('overview.loading')}
       </div>
     )
   }
@@ -105,14 +165,12 @@ export function OverviewView({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[#8b949e]">
         <FileText className="h-8 w-8 text-[#484f58]" />
-        <p>请先在左侧选择或添加一个论文仓库</p>
+        <p>{t('overview.selectRepo')}</p>
       </div>
     )
   }
 
   const { stats, last_compile: compile } = overview
-  const bibCount = stats.bib_issues ?? overview.bib_issues_count ?? 0
-  const anonCount = stats.anon_issues ?? overview.anon_issues_count ?? 0
   const totalSections = effectiveSections.length || stats.total_sections
   const verifiedCount =
     effectiveSections.length > 0
@@ -120,6 +178,7 @@ export function OverviewView({
       : stats.verified_sections
   const progressPct =
     totalSections > 0 ? Math.round((verifiedCount / totalSections) * 100) : 0
+  const appliedCount = Math.max(stats.applied_prs, openMetrics.appliedChanges)
 
   const handleSetStatus = async (sec: SectionState, next: SectionStatus) => {
     const current = optimisticStatuses[sec.file] ?? sec.status
@@ -135,7 +194,6 @@ export function OverviewView({
         return copy
       })
     } catch {
-      // Revert only if backend PATCH fails
       setOptimisticStatuses((prev) => {
         const copy = { ...prev }
         delete copy[sec.file]
@@ -151,11 +209,11 @@ export function OverviewView({
       const boxes = ctx.highlight_boxes ?? []
       onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? 1, {
         openPane: true,
-        label: sec.title || sec.file,
+        label: cleanLatexTitle(sec.title) || sec.file,
         highlightBoxes: boxes,
       })
     } catch {
-      onJumpToPdf(null, { openPane: true, label: sec.title || sec.file })
+      onJumpToPdf(null, { openPane: true, label: cleanLatexTitle(sec.title) || sec.file })
     } finally {
       setLocatingFile(null)
     }
@@ -163,69 +221,77 @@ export function OverviewView({
 
   return (
     <div className="space-y-5 p-6">
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {/* Open Issues */}
+      {/* Responsive KPI Grid (never cramps or wraps "14 页" awkwardly!) */}
+      <div
+        data-overview-kpi-grid="true"
+        className="grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-3"
+      >
+        {/* Card 1: Threads (kind === 'thread' ONLY) */}
         <button
           type="button"
+          data-kpi-card="threads"
           onClick={() => onNavigate('issues')}
           className="group rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
         >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('overview.openIssues')}</span>
-            <AlertCircle className="h-4 w-4 text-amber-400" />
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
+            <span className="truncate">{t('overview.openIssues')}</span>
+            <MessageSquare className="h-4 w-4 shrink-0 text-sky-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-[#e6edf3]">
-              {stats.open_issues}
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
+              {openMetrics.openThreads}
             </span>
-            {stats.critical_issues > 0 ? (
-              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-300">
-                {stats.critical_issues} Critical
+            {openMetrics.criticalThreads > 0 ? (
+              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-red-300">
+                {openMetrics.criticalThreads} Critical
               </span>
             ) : (
-              <span className="text-[11px] text-emerald-400">0 Critical</span>
+              <span className="text-[11px] whitespace-nowrap text-emerald-400">0 Critical</span>
             )}
           </div>
-          <div className="mt-1.5 text-[11px] text-[#8b949e] group-hover:text-sky-400">
+          <div className="mt-1.5 truncate text-[11px] text-[#8b949e] group-hover:text-sky-400">
             {t('overview.goIssues')}
           </div>
         </button>
 
-        {/* Open PRs */}
+        {/* Card 2: Changes (Proposals + Applied) */}
         <button
           type="button"
+          data-kpi-card="changes"
           onClick={() => onNavigate('prs')}
           className="group rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
         >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('overview.openPrs')}</span>
-            <GitPullRequest className="h-4 w-4 text-emerald-400" />
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
+            <span className="truncate">{t('overview.openPrs')}</span>
+            <GitPullRequest className="h-4 w-4 shrink-0 text-emerald-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-[#e6edf3]">
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
               {stats.open_prs}
             </span>
-            <span className="text-[11px] text-[#8b949e]">
-              {t('overview.appliedPrs', { n: stats.applied_prs })}
+            <span className="text-[11px] whitespace-nowrap text-[#8b949e]">
+              {t('overview.appliedPrs', { n: appliedCount })}
             </span>
           </div>
-          <div className="mt-1.5 text-[11px] text-[#8b949e] group-hover:text-emerald-400">
+          <div className="mt-1.5 truncate text-[11px] text-[#8b949e] group-hover:text-emerald-400">
             {t('overview.goPrs')}
           </div>
         </button>
 
-        {/* Section Progress */}
-        <div className="rounded-xl border border-[#262c36] bg-[#161b22] p-4">
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('overview.sectionProgress')}</span>
-            <CheckCircle2 className="h-4 w-4 text-sky-400" />
+        {/* Card 3: Section Progress */}
+        <div
+          data-kpi-card="progress"
+          className="rounded-xl border border-[#262c36] bg-[#161b22] p-4"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
+            <span className="truncate">{t('overview.sectionProgress')}</span>
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-[#e6edf3]">
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
               {progressPct}%
             </span>
-            <span className="text-[11px] text-[#8b949e]">
+            <span className="text-[11px] whitespace-nowrap text-[#8b949e]">
               {t('overview.sectionsFraction', {
                 v: verifiedCount,
                 t: totalSections,
@@ -240,37 +306,40 @@ export function OverviewView({
           </div>
         </div>
 
-        {/* PDF & Overfull */}
-        <div className="rounded-xl border border-[#262c36] bg-[#161b22] p-4">
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('overview.pdfLayout')}</span>
-            <FileText className="h-4 w-4 text-purple-400" />
+        {/* Card 4: PDF Layout */}
+        <div
+          data-kpi-card="pdf"
+          className="rounded-xl border border-[#262c36] bg-[#161b22] p-4"
+        >
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
+            <span className="truncate">{t('overview.pdfLayout')}</span>
+            <FileText className="h-4 w-4 shrink-0 text-purple-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight text-[#e6edf3]">
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
               {compile?.pages != null ? t('overview.pagesUnit', { n: compile.pages }) : '—'}
             </span>
             {compile && (
               <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
                   compile.overfull_count > 0
                     ? 'bg-amber-500/15 text-amber-300'
                     : 'bg-emerald-500/15 text-emerald-300'
                 }`}
               >
-                {compile.overfull_count} Overfull
+                {compile.overfull_count} ovf
               </span>
             )}
           </div>
-          <div className="mt-1.5 flex items-center justify-between text-[11px]">
-            <span className="text-[#8b949e]">
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate text-[#8b949e]">
               {compile ? t('overview.engine', { e: compile.engine }) : t('overview.notCompiled')}
             </span>
             {compile?.pdf_path && (
               <button
                 type="button"
                 onClick={() => void onOpenPdf()}
-                className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
+                className="inline-flex shrink-0 items-center gap-1 font-medium whitespace-nowrap text-sky-400 hover:text-sky-300"
               >
                 {t('topbar.openPdf')} <ExternalLink className="h-3 w-3" />
               </button>
@@ -278,34 +347,32 @@ export function OverviewView({
           </div>
         </div>
 
-        {/* Bib & Anon Alerts */}
+        {/* Card 5: Pre-Submission Checks */}
         <button
           type="button"
+          data-kpi-card="checks"
           onClick={() => onNavigate('bib-anon')}
           className="group rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
         >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('overview.bibAnonAlerts')}</span>
-            <ShieldAlert className="h-4 w-4 text-rose-400" />
+          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
+            <span className="truncate">{t('overview.bibAnonAlerts')}</span>
+            <ShieldCheck className="h-4 w-4 shrink-0 text-amber-400" />
           </div>
-          <div className="mt-2 flex items-baseline gap-2.5">
-            <div className="flex items-baseline gap-1">
-              <span className="text-2xl font-bold tracking-tight text-[#e6edf3]">{bibCount}</span>
-              <span className="text-[11px] text-cyan-300">Bib</span>
-            </div>
-            <span className="text-[#30363d]">/</span>
-            <div className="flex items-baseline gap-1">
-              <span
-                className={`text-2xl font-bold tracking-tight ${
-                  anonCount > 0 ? 'text-rose-400' : 'text-[#e6edf3]'
-                }`}
-              >
-                {anonCount}
-              </span>
-              <span className="text-[11px] text-rose-300">Anon</span>
-            </div>
+          <div className="mt-2 flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
+              {openMetrics.openChecks}
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                openMetrics.anonChecks > 0
+                  ? 'bg-rose-500/15 text-rose-300'
+                  : 'bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
+              {t('overview.checksAnonPill', { n: openMetrics.anonChecks })}
+            </span>
           </div>
-          <div className="mt-1.5 text-[11px] text-[#8b949e] group-hover:text-rose-300">
+          <div className="mt-1.5 truncate text-[11px] text-[#8b949e] group-hover:text-amber-300">
             {t('overview.goBibAnon')}
           </div>
         </button>
@@ -339,26 +406,29 @@ export function OverviewView({
 
         {effectiveSections.length === 0 ? (
           <div className="px-5 py-10 text-center text-xs text-[#8b949e]">
-            未发现章节文件。点击顶部「一键审计 (0 Token)」扫描仓库中的 .tex 文件。
+            {t('overview.noSections')}
           </div>
         ) : (
           <div className="divide-y divide-[#21262d]">
             {effectiveSections.map((sec) => {
               const isLocating = locatingFile === sec.file
               const nextStatus = NEXT_STATUS[sec.status] ?? 'in_progress'
-              const StatusIcon = STATUS_META[sec.status]?.icon ?? Circle
+              const StatusIcon = STATUS_ICON_META[sec.status]?.icon ?? Circle
+              const nextLabel = t(STATUS_ICON_META[nextStatus].labelKey)
+              const cleanTitle = cleanLatexTitle(sec.title) || sec.file
+              const counts = sectionIssueCounts.get(sec.file) ?? { threads: 0, checks: 0 }
 
               return (
                 <div
                   key={sec.file}
                   data-section-row={sec.file}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 transition hover:bg-[#1c222d]/60"
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-3 transition hover:bg-[#1c222d]/60"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <div className="flex min-w-[200px] flex-1 items-center gap-3">
                     <button
                       type="button"
                       onClick={() => void handleSetStatus(sec, nextStatus)}
-                      title={`点击快速切换为「${STATUS_META[nextStatus].label}」`}
+                      title={t('overview.quickCycleTip', { label: nextLabel })}
                       className="shrink-0 rounded-full p-1 transition hover:bg-[#262c36] active:scale-95"
                     >
                       <StatusIcon
@@ -372,30 +442,40 @@ export function OverviewView({
                       />
                     </button>
 
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-xs font-semibold text-[#e6edf3]">
-                          {sec.title || sec.file}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-xs font-semibold text-[#e6edf3]">
+                          {cleanTitle}
                         </span>
-                        <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-[#8b949e]">
+                        <span className="shrink-0 whitespace-nowrap rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-[#8b949e]">
                           {sec.file}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {/* Open issues count */}
-                    {sec.open_issues > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Clean Thread / Check Pill */}
+                    {counts.threads > 0 ? (
                       <button
                         type="button"
                         onClick={() => onNavigate('issues')}
-                        className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                        className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-sky-200 hover:bg-sky-500/25"
                       >
-                        {sec.open_issues} Issues
+                        {t('overview.sectionThreads', { n: counts.threads })}
+                      </button>
+                    ) : counts.checks > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('bib-anon')}
+                        className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#8b949e] hover:border-amber-500/40 hover:text-amber-200"
+                      >
+                        {t('overview.sectionChecks', { n: counts.checks })}
                       </button>
                     ) : (
-                      <span className="text-[11px] text-[#484f58]">0 Issues</span>
+                      <span className="text-[11px] whitespace-nowrap text-[#484f58]">
+                        {t('overview.sectionClean')}
+                      </span>
                     )}
 
                     {/* Apple/Linear-Style Sliding Pill Segmented Control */}
@@ -409,7 +489,7 @@ export function OverviewView({
                       type="button"
                       disabled={isLocating}
                       onClick={() => void handleJumpSectionPdf(sec)}
-                      className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/10 px-2 py-1 text-[11px] font-medium text-purple-200 hover:bg-purple-500/20 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/10 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-purple-200 hover:bg-purple-500/20 disabled:opacity-50"
                     >
                       {isLocating ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -419,11 +499,12 @@ export function OverviewView({
                       {t('overview.locatePdf')}
                     </button>
 
-                    {/* Quick Agent Review Prompt for this section */}
+                    {/* Review Section (opens SummonReviewModal pre-scoped to this .tex file) */}
                     <button
                       type="button"
+                      data-section-review={sec.file}
                       onClick={() => onGenerateSectionPrompt(sec.file)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
+                      className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
                     >
                       <Sparkles className="h-3 w-3 text-sky-400" />
                       {t('overview.reviewPrompt')}
@@ -442,7 +523,7 @@ export function OverviewView({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] px-5 py-3">
             <div className="flex items-center gap-2 text-xs">
               <Terminal className="h-4 w-4 text-purple-400" />
-              <span className="font-semibold text-[#e6edf3]">最近编译与排版诊断</span>
+              <span className="font-semibold text-[#e6edf3]">{t('overview.compileDiag')}</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   compile.ok
@@ -472,7 +553,7 @@ export function OverviewView({
                 ) : (
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
-                {showLogTail ? '收起日志' : '展开日志尾部'}
+                {showLogTail ? t('overview.collapseLog') : t('overview.expandLog')}
               </button>
             </div>
           </div>
@@ -480,7 +561,7 @@ export function OverviewView({
           {compile.overfull_lines.length > 0 && (
             <div className="border-b border-[#21262d] px-5 py-3">
               <div className="mb-1.5 text-[11px] font-medium text-amber-300">
-                Overfull \hbox 溢出警告 ({compile.overfull_lines.length})
+                {t('overview.overfullWarn', { n: compile.overfull_lines.length })}
               </div>
               <div className="max-h-36 space-y-1 overflow-y-auto rounded-md bg-[#0d1117] p-2.5 font-mono text-[11px] text-amber-200/90">
                 {compile.overfull_lines.map((line, i) => (
@@ -493,7 +574,7 @@ export function OverviewView({
           {showLogTail && (
             <div className="p-4">
               <pre className="max-h-60 overflow-auto rounded-md border border-[#262c36] bg-[#0d1117] p-3 font-mono text-[11px] leading-relaxed text-[#8b949e]">
-                {compile.log_tail || '(无日志输出)'}
+                {compile.log_tail || t('overview.noLogOutput')}
               </pre>
             </div>
           )}

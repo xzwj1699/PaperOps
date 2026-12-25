@@ -372,7 +372,7 @@ def tex_install(engine: str, dry_run: bool, as_json: bool) -> None:
         return
 
     console.print(f"[bold]Installing {engine}...[/bold]\n  $ {cmd}")
-    proc = subprocess.run(["sh", "-c", cmd], check=False)
+    proc = subprocess.run(["sh", "-c", cmd], timeout=600, check=False)
     status = discover_tex_environment()
     payload = {
         "engine": engine,
@@ -697,6 +697,23 @@ def pr_apply(
         )
     except (GuardBlockedError, PatchConflictError, PatchNotFoundError) as exc:
         raise click.ClickException(str(exc)) from exc
+
+    chosen_opt = next(
+        (o for o in updated.options if o.label == updated.selected_option),
+        updated.options[0] if updated.options else None,
+    )
+    pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+    record_change_receipt(
+        store=store,
+        repo=repo,
+        summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+        files_changed=[updated.file],
+        issue_id=updated.issue_id,
+        pr_id=updated.id,
+        author="user",
+        diff_text=chosen_opt.unified_diff if chosen_opt else None,
+        resolve_issue=True,
+    )
 
     if as_json:
         _emit_json(updated)

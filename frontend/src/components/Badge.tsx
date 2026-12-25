@@ -90,25 +90,40 @@ const PR_STATUS_STYLES: Record<PRStatus, { label: string; cls: string }> = {
   reverted: { label: 'Reverted', cls: 'bg-zinc-500/15 text-zinc-300 border-zinc-500/40' },
 }
 
-const SECTION_STATUS_STYLES: Record<SectionStatus, { label: string; cls: string }> = {
-  unreviewed: { label: '未审', cls: 'bg-zinc-800 text-zinc-400 border-zinc-700' },
-  in_progress: { label: '进行中', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40' },
-  verified: { label: '已人工定稿', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' },
+const SECTION_STATUS_STYLES: Record<SectionStatus, { labelKey: string; cls: string }> = {
+  unreviewed: { labelKey: 'overview.unreviewed', cls: 'bg-zinc-800 text-zinc-400 border-zinc-700' },
+  in_progress: {
+    labelKey: 'overview.inProgress',
+    cls: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
+  },
+  verified: {
+    labelKey: 'overview.verified',
+    cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
+  },
 }
 
-const RULE_SCOPE_STYLES: Record<RuleScope, { label: string; cls: string }> = {
-  builtin: { label: 'Builtin 内置', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/35' },
-  personal: { label: 'Personal 个人', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' },
-  advisor: { label: 'Advisor 导师', cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35' },
+const RULE_SCOPE_STYLES: Record<RuleScope, { labelKey: string; cls: string }> = {
+  builtin: {
+    labelKey: 'rules.scopeBuiltin',
+    cls: 'bg-slate-500/15 text-slate-300 border-slate-500/35',
+  },
+  personal: {
+    labelKey: 'rules.scopePersonal',
+    cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
+  },
+  advisor: {
+    labelKey: 'rules.scopeAdvisor',
+    cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
+  },
 }
 
-const RULE_CATEGORY_LABELS: Record<RuleCategory, string> = {
-  banned_term: '禁用词',
-  punctuation: '标点规范',
-  structure: '行文结构',
-  claim: '论断严谨性',
-  figure: '图表规范',
-  custom: '自定义',
+const RULE_CATEGORY_LABEL_KEYS: Record<RuleCategory, string> = {
+  banned_term: 'rules.catBannedTerm',
+  punctuation: 'rules.catPunctuation',
+  structure: 'rules.catStructure',
+  claim: 'rules.catClaim',
+  figure: 'rules.catFigure',
+  custom: 'rules.catCustom',
 }
 
 export function SeverityBadge({ severity }: { severity: IssueSeverity }) {
@@ -160,31 +175,35 @@ export function PRStatusBadge({ status }: { status: PRStatus }) {
 }
 
 export function SectionStatusBadge({ status }: { status: SectionStatus }) {
+  const { t } = useI18n()
   const s = SECTION_STATUS_STYLES[status] ?? SECTION_STATUS_STYLES.unreviewed
   return (
     <span
       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${s.cls}`}
     >
-      {s.label}
+      {t(s.labelKey)}
     </span>
   )
 }
 
 export function RuleScopeBadge({ scope }: { scope: RuleScope }) {
+  const { t } = useI18n()
   const s = RULE_SCOPE_STYLES[scope] ?? RULE_SCOPE_STYLES.builtin
   return (
     <span
       className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
     >
-      {s.label}
+      {t(s.labelKey)}
     </span>
   )
 }
 
 export function RuleCategoryBadge({ category }: { category: RuleCategory }) {
+  const { t } = useI18n()
+  const key = RULE_CATEGORY_LABEL_KEYS[category]
   return (
     <span className="inline-flex items-center rounded bg-[#21262d] px-2 py-0.5 text-[11px] text-[#8b949e]">
-      {RULE_CATEGORY_LABELS[category] ?? category}
+      {key ? t(key) : category}
     </span>
   )
 }

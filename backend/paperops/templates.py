@@ -386,46 +386,53 @@ def _init_scaffold_git(target_dir: Path) -> bool:
     env.setdefault("GIT_COMMITTER_NAME", env["GIT_AUTHOR_NAME"])
     env.setdefault("GIT_COMMITTER_EMAIL", env["GIT_AUTHOR_EMAIL"])
 
-    init_proc = subprocess.run(
-        ["git", "init", "-b", "main"],
-        cwd=str(target_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if init_proc.returncode != 0:
-        fallback = subprocess.run(
-            ["git", "init"],
+    try:
+        init_proc = subprocess.run(
+            ["git", "init", "-b", "main"],
             cwd=str(target_dir),
             env=env,
             capture_output=True,
             text=True,
+            timeout=15,
             check=False,
         )
-        if fallback.returncode != 0:
+        if init_proc.returncode != 0:
+            fallback = subprocess.run(
+                ["git", "init"],
+                cwd=str(target_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if fallback.returncode != 0:
+                return False
+
+        add_proc = subprocess.run(
+            ["git", "add", "."],
+            cwd=str(target_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if add_proc.returncode != 0:
             return False
 
-    add_proc = subprocess.run(
-        ["git", "add", "."],
-        cwd=str(target_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if add_proc.returncode != 0:
+        commit_proc = subprocess.run(
+            ["git", "commit", "-m", "chore: initial paper scaffold"],
+            cwd=str(target_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        return commit_proc.returncode == 0
+    except subprocess.TimeoutExpired:
         return False
-
-    commit_proc = subprocess.run(
-        ["git", "commit", "-m", "chore: initial paper scaffold"],
-        cwd=str(target_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return commit_proc.returncode == 0
 
 
 def scaffold_paper_repo(
@@ -450,6 +457,11 @@ def scaffold_paper_repo(
         raise ScaffoldError("Paper name must not be empty.")
 
     target_dir = Path(directory).expanduser().resolve()
+    home_dir = Path.home().resolve()
+    if target_dir == Path("/") or target_dir == home_dir:
+        raise ScaffoldError(
+            f"Refusing to scaffold directly into protected directory: {directory}"
+        )
     if target_dir.exists():
         if not target_dir.is_dir():
             raise ScaffoldConflictError(f"Target path is not a directory: {directory}")

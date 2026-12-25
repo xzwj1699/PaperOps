@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Check,
   CloudDownload,
@@ -60,6 +60,18 @@ export function TexSetupModal({ open, texStatus, onClose, onRecheck }: TexSetupM
   const { t } = useI18n()
   const [checking, setChecking] = useState(false)
 
+  useEffect(() => {
+    if (!open) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [open, onClose])
+
   if (!open) return null
 
   const handleRecheck = async () => {
@@ -75,8 +87,14 @@ export function TexSetupModal({ open, texStatus, onClose, onRecheck }: TexSetupM
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#262c36] px-5 py-4">
           <div className="flex items-start gap-3">

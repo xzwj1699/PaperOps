@@ -50,7 +50,7 @@ export function ToastContainer({
             <button
               onClick={() => onDismiss(t.id)}
               className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-              aria-label="关闭通知"
+              aria-label="Dismiss notification"
             >
               <X className="h-3.5 w-3.5" />
             </button>

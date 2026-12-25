@@ -23,7 +23,12 @@ from .patcher import (
     evaluate_pr_protection,
     record_change_receipt,
 )
-from .rules import load_all_rules, load_settings, save_attachment
+from .rules import (
+    get_allowed_image_roots,
+    load_all_rules,
+    load_settings,
+    save_attachment,
+)
 from .store import PaperOpsStore
 
 
@@ -218,7 +223,7 @@ def _read_safe_file_lines(repo: PaperRepo, rel_file: str) -> tuple[str, list[str
         raise ValueError(f"Path escapes repository root: {rel_file}") from exc
     if not candidate.is_file():
         raise ValueError(f"File not found in repository: {rel_file}")
-    lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
     return rel_clean, lines
 
 
@@ -421,11 +426,16 @@ def dispatch_tool_call(
             raise ValueError(f"Target {target_type} not found: {target_id}")
 
         attachment_urls: list[str] = []
+        allowed_roots = get_allowed_image_roots(
+            data_dir=store.data_dir, repo_paths=[repo.path]
+        )
         for src in args.get("attachments") or []:
             src_str = str(src).strip()
             if not src_str:
                 continue
-            url = save_attachment(store.data_dir, src_str)
+            url = save_attachment(
+                store.data_dir, src_str, allowed_roots=allowed_roots
+            )
             attachment_urls.append(url)
             body += f"\n\n![{Path(src_str).stem}]({url})"
 

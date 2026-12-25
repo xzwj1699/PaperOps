@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import time
 import webbrowser
 
@@ -55,6 +54,7 @@ def _git(repo_dir: Path, *args: str, author_name: str, author_email: str) -> Non
         env=env,
         capture_output=True,
         text=True,
+        timeout=15,
         check=True,
     )
 
