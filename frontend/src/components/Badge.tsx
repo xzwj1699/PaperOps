@@ -130,9 +130,9 @@ export function SeverityBadge({ severity }: { severity: IssueSeverity }) {
   const s = SEVERITY_STYLES[severity] ?? SEVERITY_STYLES.minor
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${s.dot}`} />
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${s.dot}`} />
       {s.label}
     </span>
   )
@@ -145,7 +145,7 @@ export function SourceBadge({ source }: { source: IssueSource | string }) {
   const cls = s?.cls ?? 'bg-slate-500/15 text-slate-300 border-slate-500/35'
   return (
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium ${cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium ${cls}`}
     >
       {label}
     </span>
@@ -156,7 +156,7 @@ export function IssueStatusBadge({ status }: { status: IssueStatus }) {
   const s = ISSUE_STATUS_STYLES[status] ?? ISSUE_STATUS_STYLES.open
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
     >
       {s.label}
     </span>
@@ -167,7 +167,7 @@ export function PRStatusBadge({ status }: { status: PRStatus }) {
   const s = PR_STATUS_STYLES[status] ?? PR_STATUS_STYLES.open
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
     >
       {s.label}
     </span>
@@ -179,7 +179,7 @@ export function SectionStatusBadge({ status }: { status: SectionStatus }) {
   const s = SECTION_STATUS_STYLES[status] ?? SECTION_STATUS_STYLES.unreviewed
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${s.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium ${s.cls}`}
     >
       {t(s.labelKey)}
     </span>
@@ -191,7 +191,7 @@ export function RuleScopeBadge({ scope }: { scope: RuleScope }) {
   const s = RULE_SCOPE_STYLES[scope] ?? RULE_SCOPE_STYLES.builtin
   return (
     <span
-      className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}
     >
       {t(s.labelKey)}
     </span>
@@ -202,7 +202,7 @@ export function RuleCategoryBadge({ category }: { category: RuleCategory }) {
   const { t } = useI18n()
   const key = RULE_CATEGORY_LABEL_KEYS[category]
   return (
-    <span className="inline-flex items-center rounded bg-[#21262d] px-2 py-0.5 text-[11px] text-[#8b949e]">
+    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-[#21262d] px-2 py-0.5 text-[11px] text-[#8b949e]">
       {key ? t(key) : category}
     </span>
   )
