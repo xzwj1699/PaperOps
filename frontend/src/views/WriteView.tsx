@@ -168,9 +168,9 @@ export function WriteView({
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
 
-  // File tree resize/collapse
+  // File tree resize/collapse (140px - 380px)
   const [treeWidth, setTreeWidth] = useState<number>(() =>
-    readNum(STORAGE_TREE_W_KEY, DEFAULT_TREE_W, 170, 280),
+    readNum(STORAGE_TREE_W_KEY, DEFAULT_TREE_W, 140, 380),
   )
   const [treeCollapsed, setTreeCollapsed] = useState<boolean>(() =>
     readBool(STORAGE_TREE_COLLAPSED_KEY, false),
@@ -186,7 +186,8 @@ export function WriteView({
   const [previewFigure, setPreviewFigure] = useState<string | null>(null)
   const [copiedFigure, setCopiedFigure] = useState<string | null>(null)
 
-  // CodeMirror refs
+  // Layout & CodeMirror refs
+  const writeContainerRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
@@ -215,17 +216,22 @@ export function WriteView({
 
   useEffect(() => {
     if (!draggingTree) return
+    const prevCursor = document.body.style.cursor
+    document.body.style.cursor = 'col-resize'
+    document.body.classList.add('select-none')
     const handleMove = (e: MouseEvent) => {
-      const host = editorHostRef.current?.parentElement?.parentElement
+      const host = writeContainerRef.current
       if (!host) return
       const rect = host.getBoundingClientRect()
-      const next = Math.min(280, Math.max(170, e.clientX - rect.left))
+      const next = Math.min(380, Math.max(140, e.clientX - rect.left))
       setTreeWidth(next)
     }
     const handleUp = () => setDraggingTree(false)
     window.addEventListener('mousemove', handleMove)
     window.addEventListener('mouseup', handleUp)
     return () => {
+      document.body.style.cursor = prevCursor
+      document.body.classList.remove('select-none')
       window.removeEventListener('mousemove', handleMove)
       window.removeEventListener('mouseup', handleUp)
     }
@@ -536,6 +542,7 @@ export function WriteView({
 
   return (
     <div
+      ref={writeContainerRef}
       data-write-view="true"
       className={`flex h-full min-h-0 overflow-hidden bg-[#0d1117] ${
         draggingTree ? 'cursor-col-resize select-none' : ''
