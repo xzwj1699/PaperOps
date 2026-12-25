@@ -12,7 +12,6 @@ import {
   FileText,
   GitPullRequest,
   Hammer,
-  Layers,
   Loader2,
   PanelRightClose,
   Plus,
@@ -97,10 +96,13 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   onMouseDownPage,
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const textLayerRef = useRef<HTMLDivElement | null>(null)
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
+  const textLayerTaskRef = useRef<pdfjsLib.TextLayer | null>(null)
   const lastRenderedKeyRef = useRef<string>('')
   const [pageBaseDims, setPageBaseDims] = useState<{ width: number; height: number } | null>(null)
   const [hasPainted, setHasPainted] = useState(false)
+  const [renderedTextScale, setRenderedTextScale] = useState<number>(committedRenderScale)
 
   const effBaseW = pageBaseDims?.width ?? baseWidth
   const effBaseH = pageBaseDims?.height ?? baseHeight
@@ -112,9 +114,12 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     setPageBaseDims(null)
     setHasPainted(false)
     lastRenderedKeyRef.current = ''
+    if (textLayerRef.current) {
+      textLayerRef.current.replaceChildren()
+    }
   }, [pdfDoc])
 
-  // Double-buffered offscreen Retina rasterization (triggered only on debounced committedRenderScale)
+  // Double-buffered offscreen Retina rasterization + selectable PDF.js TextLayer
   useEffect(() => {
     if (!shouldRender) return
     if (!canvasRef.current) return
@@ -133,6 +138,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             // ignore
           }
           renderTaskRef.current = null
+        }
+        if (textLayerTaskRef.current) {
+          try {
+            textLayerTaskRef.current.cancel()
+          } catch {
+            // ignore
+          }
+          textLayerTaskRef.current = null
         }
 
         const page = await pdfDoc.getPage(pageNum)
@@ -181,11 +194,33 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             visCtx.drawImage(offscreen, 0, 0)
           }
         }
-        lastRenderedKeyRef.current = key
         setHasPainted(true)
+
+        // Render native selectable PDF.js TextLayer over the rasterized page
+        const textLayerEl = textLayerRef.current
+        if (textLayerEl && !cancelled) {
+          const textContent = await page.getTextContent()
+          if (cancelled) return
+          textLayerEl.replaceChildren()
+          textLayerEl.style.setProperty('--total-scale-factor', String(committedRenderScale))
+          const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: textContent,
+            container: textLayerEl,
+            viewport,
+          })
+          textLayerTaskRef.current = textLayer
+          await textLayer.render()
+          if (!cancelled) {
+            setRenderedTextScale(committedRenderScale)
+          }
+        }
+
+        if (!cancelled) {
+          lastRenderedKeyRef.current = key
+        }
       } catch (err: unknown) {
         const name = (err as { name?: string })?.name
-        if (!cancelled && name !== 'RenderingCancelledException') {
+        if (!cancelled && name !== 'RenderingCancelledException' && name !== 'AbortException') {
           // keep previously painted bitmap gracefully
         }
       }
@@ -203,6 +238,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         }
         renderTaskRef.current = null
       }
+      if (textLayerTaskRef.current) {
+        try {
+          textLayerTaskRef.current.cancel()
+        } catch {
+          // ignore
+        }
+        textLayerTaskRef.current = null
+      }
     }
   }, [pdfDoc, pageNum, committedRenderScale, shouldRender])
 
@@ -215,11 +258,22 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
     return { x, y, w, h }
   }, [draftBox, pageNum])
 
+  const textInteractive = !annotateMode && !draftBox
+  const textScaleRatio =
+    renderedTextScale > 0 && Math.abs(displayScale - renderedTextScale) > 0.001
+      ? displayScale / renderedTextScale
+      : null
+
   return (
     <div
       ref={(el) => registerPageEl(pageNum, el)}
       data-pdf-page={pageNum}
-      onMouseDown={(e) => onMouseDownPage(pageNum, e)}
+      onMouseDownCapture={(e) => {
+        if (e.altKey) onMouseDownPage(pageNum, e)
+      }}
+      onMouseDown={(e) => {
+        if (!e.altKey) onMouseDownPage(pageNum, e)
+      }}
       style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
       className={`relative mx-auto shrink-0 overflow-hidden rounded bg-white shadow-xl ring-1 ring-[#262c36] ${
         annotateMode ? 'cursor-crosshair select-none' : 'cursor-default'
@@ -234,9 +288,22 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         className="block h-full w-full"
       />
 
+      {/* Native PDF.js Selectable TextLayer (GPU-scaled smoothly during divider drag) */}
+      <div
+        ref={textLayerRef}
+        data-pdf-text-layer={pageNum}
+        style={{
+          ['--total-scale-factor' as string]: renderedTextScale,
+          transform: textScaleRatio !== null ? `scale(${textScaleRatio})` : undefined,
+        }}
+        className={`paperops-text-layer z-10 ${
+          textInteractive ? 'pointer-events-auto select-text' : 'pointer-events-none select-none'
+        }`}
+      />
+
       {/* Subtle page number watermark ONLY before first paint (never flickers on resize) */}
       {!hasPainted && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#11161f] text-xs text-[#6e7681]">
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[#11161f] text-xs text-[#6e7681]">
           <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-sky-400" />
           P.{pageNum}
         </div>
@@ -254,7 +321,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             width: `${Math.max(14, box.width * displayScale)}px`,
             height: `${Math.max(11, box.height * displayScale)}px`,
           }}
-          className="pointer-events-none absolute rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)]"
+          className="pointer-events-none absolute z-20 rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)]"
         />
       ))}
 
@@ -268,7 +335,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             width: `${Math.max(2, draftRect.w * displayScale)}px`,
             height: `${Math.max(2, draftRect.h * displayScale)}px`,
           }}
-          className="pointer-events-none absolute rounded-sm border-2 border-dashed border-sky-400 bg-sky-400/15"
+          className="pointer-events-none absolute z-20 rounded-sm border-2 border-dashed border-sky-400 bg-sky-400/15"
         />
       )}
 
@@ -282,7 +349,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             width: `${Math.max(14, pinnedBox.width * displayScale)}px`,
             height: `${Math.max(11, pinnedBox.height * displayScale)}px`,
           }}
-          className="pointer-events-none absolute rounded-sm border-2 border-sky-400 bg-sky-400/18 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
+          className="pointer-events-none absolute z-20 rounded-sm border-2 border-sky-400 bg-sky-400/18 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
         />
       )}
 
@@ -293,7 +360,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             left: `${clickPt.x * displayScale - 4}px`,
             top: `${clickPt.y * displayScale - 4}px`,
           }}
-          className="pointer-events-none absolute h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
+          className="pointer-events-none absolute z-20 h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
         />
       )}
     </div>
@@ -320,7 +387,6 @@ export function PdfSplitPane({
 }: PdfSplitPaneProps) {
   const { t } = useI18n()
 
-  const [renderMode, setRenderMode] = useState<'pdfjs' | 'iframe'>('pdfjs')
   const [zoom, setZoom] = useState<ZoomSetting>('fit')
   const [annotateMode, setAnnotateMode] = useState(false)
   const [pageInput, setPageInput] = useState(String(pdfPage))
@@ -438,11 +504,11 @@ export function PdfSplitPane({
     const observer = new ResizeObserver(updateWidth)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [renderMode, pdfAvailable])
+  }, [pdfAvailable])
 
-  // Load PDF document via pdfjs-dist when in pdfjs mode
+  // Load PDF document via pdfjs-dist
   useEffect(() => {
-    if (!pdfAvailable || renderMode !== 'pdfjs') {
+    if (!pdfAvailable) {
       setPdfDoc(null)
       return
     }
@@ -487,7 +553,7 @@ export function PdfSplitPane({
       void loadingTask.destroy()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [repoId, pdfNonce, pdfAvailable, renderMode])
+  }, [repoId, pdfNonce, pdfAvailable])
 
   const registerPageEl = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) pageElsRef.current.set(pageNum, el)
@@ -502,7 +568,7 @@ export function PdfSplitPane({
   // IntersectionObserver for lazy rendering visible + nearby pages (rootMargin: 600px)
   useEffect(() => {
     const root = scrollContainerRef.current
-    if (!root || !pdfDoc || renderMode !== 'pdfjs') return
+    if (!root || !pdfDoc) return
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -528,7 +594,7 @@ export function PdfSplitPane({
 
     pageElsRef.current.forEach((el) => observer.observe(el))
     return () => observer.disconnect()
-  }, [pdfDoc, docPages, renderMode])
+  }, [pdfDoc, docPages])
 
   // Track currently most visible page on scroll and update top-bar page indicator live
   const handleScroll = useCallback(() => {
@@ -624,21 +690,21 @@ export function PdfSplitPane({
 
   // Programmatic jump when parent changes pdfPage (button click, issue expand, PR select, etc.)
   useEffect(() => {
-    if (renderMode !== 'pdfjs' || !pdfDoc) return
+    if (!pdfDoc) return
     if (pdfPage !== lastScrollReportedPageRef.current) {
       scrollToTargetPage(pdfPage, highlightBoxes, 'smooth')
     }
-  }, [pdfPage, pdfDoc, renderMode, highlightBoxes, scrollToTargetPage])
+  }, [pdfPage, pdfDoc, highlightBoxes, scrollToTargetPage])
 
   // Also center highlight box when highlightBoxes updates (even on the same page!)
   useEffect(() => {
-    if (renderMode !== 'pdfjs' || !pdfDoc || highlightBoxes.length === 0) return
+    if (!pdfDoc || highlightBoxes.length === 0) return
     const targetPage = highlightBoxes[0].page
     const timer = window.setTimeout(() => {
       scrollToTargetPage(targetPage, highlightBoxes, 'smooth')
     }, 40)
     return () => window.clearTimeout(timer)
-  }, [highlightBoxes, pdfDoc, renderMode, scrollToTargetPage])
+  }, [highlightBoxes, pdfDoc, scrollToTargetPage])
 
   // Autofocus comment textarea as soon as inverse SyncTeX resolves
   useEffect(() => {
@@ -664,7 +730,7 @@ export function PdfSplitPane({
     if (clamped !== pdfPage) {
       onPageChange(clamped)
     }
-    if (renderMode === 'pdfjs' && pdfDoc) {
+    if (pdfDoc) {
       scrollToTargetPage(clamped, highlightBoxes, 'smooth')
     }
   }
@@ -1007,24 +1073,22 @@ export function PdfSplitPane({
             </button>
           </div>
 
-          {/* Zoom selector (PDF.js mode) */}
-          {renderMode === 'pdfjs' && (
-            <select
-              value={zoom}
-              onChange={(e) => setZoom(e.target.value as ZoomSetting)}
-              aria-label="PDF Zoom"
-              className="rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
-            >
-              <option value="fit">{t('pdf.fitWidth')}</option>
-              <option value="0.75">75%</option>
-              <option value="1">100%</option>
-              <option value="1.25">125%</option>
-              <option value="1.5">150%</option>
-            </select>
-          )}
+          {/* Zoom selector */}
+          <select
+            value={zoom}
+            onChange={(e) => setZoom(e.target.value as ZoomSetting)}
+            aria-label="PDF Zoom"
+            className="rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
+          >
+            <option value="fit">{t('pdf.fitWidth')}</option>
+            <option value="0.75">75%</option>
+            <option value="1">100%</option>
+            <option value="1.25">125%</option>
+            <option value="1.5">150%</option>
+          </select>
 
           {/* Drag-to-Draw-Box Commenting Toggle */}
-          {renderMode === 'pdfjs' && pdfAvailable && (
+          {pdfAvailable && (
             <button
               type="button"
               onClick={() => setAnnotateMode((v) => !v)}
@@ -1037,19 +1101,6 @@ export function PdfSplitPane({
             >
               <SquareDashedMousePointer className="h-3 w-3" />
               {t('pdf.annotate')}
-            </button>
-          )}
-
-          {/* Mode Toggle: PDF.js vs Native iframe */}
-          {pdfAvailable && (
-            <button
-              type="button"
-              onClick={() => setRenderMode((m) => (m === 'pdfjs' ? 'iframe' : 'pdfjs'))}
-              title="Toggle PDF.js Canvas / Native iframe"
-              className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#c9d1d9] hover:bg-[#2a313c]"
-            >
-              <Layers className="h-3 w-3 text-purple-300" />
-              {renderMode === 'pdfjs' ? t('pdf.modePdfjs') : t('pdf.modeIframe')}
             </button>
           )}
 
@@ -1089,7 +1140,7 @@ export function PdfSplitPane({
       </div>
 
       {/* Box Comment Mode Tip Bar */}
-      {renderMode === 'pdfjs' && annotateMode && pdfAvailable && (
+      {annotateMode && pdfAvailable && (
         <div className="flex items-center justify-between border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-200">
           <span className="flex items-center gap-1.5">
             <SquareDashedMousePointer className="h-3.5 w-3.5 text-sky-300" />
@@ -1124,16 +1175,6 @@ export function PdfSplitPane({
               {t('topbar.compile')}
             </button>
           </div>
-        ) : renderMode === 'iframe' ? (
-          <>
-            <iframe
-              key={`${repoId}-${pdfNonce}-${pdfPage}`}
-              src={pdfSrc}
-              title="PaperOps PDF Preview"
-              className="h-full w-full border-0 bg-slate-950"
-            />
-            {isDragging && <div className="absolute inset-0 z-10 cursor-col-resize bg-transparent" />}
-          </>
         ) : (
           <>
             <div
@@ -1161,13 +1202,14 @@ export function PdfSplitPane({
                     <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
                     {pdfError}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setRenderMode('iframe')}
+                  <a
+                    href={pdfSrc}
+                    target="_blank"
+                    rel="noreferrer"
                     className="rounded border border-red-400/40 px-2 py-0.5 text-[11px] hover:bg-red-500/20"
                   >
-                    {t('pdf.modeIframe')}
-                  </button>
+                    {t('pdf.openTab')}
+                  </a>
                 </div>
               )}
 
