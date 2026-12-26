@@ -80,6 +80,7 @@ interface PdfPageCanvasProps {
   registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void
   registerCanvasEl: (pageNum: number, el: HTMLCanvasElement | null) => void
   onMouseDownPage: (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => void
+  onDoubleClickPage: (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => void
 }
 
 const PdfPageCanvas = memo(function PdfPageCanvas({
@@ -98,6 +99,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   registerPageEl,
   registerCanvasEl,
   onMouseDownPage,
+  onDoubleClickPage,
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const textLayerRef = useRef<HTMLDivElement | null>(null)
@@ -278,6 +280,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
       onMouseDown={(e) => {
         if (!e.altKey) onMouseDownPage(pageNum, e)
       }}
+      onDoubleClick={(e) => onDoubleClickPage(pageNum, e)}
       style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
       className={`relative mx-auto shrink-0 overflow-hidden rounded bg-white shadow-xl ring-1 ring-[#262c36] ${
         annotateMode ? 'cursor-crosshair select-none' : 'cursor-default'
@@ -1049,6 +1052,40 @@ export function PdfSplitPane({
     [annotateMode, captureBoxThumbnail, positionPopoverNearClientRect, renderScale, repoId],
   )
 
+  // Overleaf-style Double-Click on PDF -> Instant Jump to Code in WriteView
+  const handleDoubleClickPage = useCallback(
+    async (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => {
+      if (annotateMode || e.altKey || !onEditSource) return
+      const pageEl = pageElsRef.current.get(pageNum)
+      if (!pageEl || renderScale <= 0) return
+
+      const rect = pageEl.getBoundingClientRect()
+      const xPt = Math.max(
+        0,
+        Math.min(rect.width / renderScale, (e.clientX - rect.left) / renderScale),
+      )
+      const yPt = Math.max(
+        0,
+        Math.min(rect.height / renderScale, (e.clientY - rect.top) / renderScale),
+      )
+
+      try {
+        const res = await api.inverseSyncTex(repoId, pageNum, xPt, yPt)
+        if (res.found && res.file && res.line != null) {
+          try {
+            window.getSelection()?.removeAllRanges()
+          } catch {
+            // ignore
+          }
+          onEditSource(res.file, res.line)
+        }
+      } catch {
+        // ignore when synctex cannot resolve double-click coordinate
+      }
+    },
+    [annotateMode, onEditSource, renderScale, repoId],
+  )
+
   const closePopover = () => {
     setPopoverOpen(false)
     setPinnedBox(null)
@@ -1372,6 +1409,7 @@ export function PdfSplitPane({
                       registerPageEl={registerPageEl}
                       registerCanvasEl={registerCanvasEl}
                       onMouseDownPage={handleMouseDownPage}
+                      onDoubleClickPage={handleDoubleClickPage}
                     />
                   ))}
                 </div>

@@ -193,6 +193,14 @@ export interface TexStatus {
   install_hints?: string[]
 }
 
+export interface CompileDiagnostic {
+  severity: 'error' | 'warning'
+  kind: 'latex_error' | 'overfull' | 'undef_ref' | 'undef_cite' | 'warning' | string
+  file?: string | null
+  line?: number | null
+  message: string
+}
+
 export interface CompileReport {
   repo_id?: string
   ok: boolean
@@ -208,6 +216,7 @@ export interface CompileReport {
   error_code?: string | null
   engine_used?: string | null
   tex_status?: TexStatus | null
+  diagnostics?: CompileDiagnostic[]
 }
 
 export interface OverviewStats {
@@ -423,6 +432,55 @@ export interface WriteJumpTarget {
   file: string
   line: number
   nonce: number
+}
+
+export interface CitationSymbol {
+  key: string
+  title: string
+  author: string
+  year: string
+  file: string
+  line: number
+}
+
+export interface LabelSymbol {
+  key: string
+  kind: string
+  file: string
+  line: number
+  context: string
+}
+
+export interface MacroSymbol {
+  name: string
+  file: string
+  line: number
+}
+
+export interface RepoSymbolsResponse {
+  citations: CitationSymbol[]
+  labels: LabelSymbol[]
+  figures: string[]
+  macros: MacroSymbol[]
+}
+
+export interface SearchMatch {
+  line: number
+  column: number
+  length: number
+  text: string
+}
+
+export interface SearchFileResult {
+  file: string
+  matches: SearchMatch[]
+}
+
+export interface RepoSearchResponse {
+  query: string
+  total_matches: number
+  truncated: boolean
+  files: SearchFileResult[]
 }
 
 export type PersonaSourceTag = 'advisor' | 'pc' | 'de_ai' | 'external'

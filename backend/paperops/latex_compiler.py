@@ -12,7 +12,7 @@ import sys
 from typing import Any
 import zlib
 
-from .models import CompileReport, PaperRepo, utc_now_iso
+from .models import CompileDiagnostic, CompileReport, PaperRepo, utc_now_iso
 from .rules import get_data_dir
 
 
@@ -224,6 +224,546 @@ def discover_tex_environment(
     }
 
 
+_LOG_ERROR_LINE_RE = re.compile(r"^l\.(\d+)\b(.*)$")
+_FILE_LINE_ERROR_RE = re.compile(
+    r"^(\.?/?[^\s:]+\.(?:tex|sty|cls|bib|ltx)):(\d+):\s*(.+)$"
+)
+_OVERFULL_LINES_RE = re.compile(
+    r"at lines?\s*(\d+)(?:--(\d+))?",
+    re.IGNORECASE,
+)
+_UNDEF_REF_RE = re.compile(
+    r"Reference\s+[`'\"]([^`'\"]+)[`'\"]\s+.*?undefined(?:\s+on input line\s+(\d+))?",
+    re.IGNORECASE,
+)
+_UNDEF_CITE_RE = re.compile(
+    r"Citation\s+[`'\"]([^`'\"]+)[`'\"]\s+.*?undefined(?:\s+on input line\s+(\d+))?",
+    re.IGNORECASE,
+)
+_INPUT_LINE_RE = re.compile(r"on input line\s+(\d+)", re.IGNORECASE)
+_LOG_TOKEN_FILE_EXTS = (
+    ".tex",
+    ".bib",
+    ".sty",
+    ".cls",
+    ".bbl",
+    ".ltx",
+    ".def",
+    ".cfg",
+    ".clo",
+    ".fd",
+    ".aux",
+    ".toc",
+    ".out",
+)
+_REPO_DIAG_EXTS = (".tex", ".bib", ".sty", ".cls", ".ltx")
+_NOISY_SUMMARY_WARNINGS = (
+    "there were undefined references",
+    "there were multiply-defined labels",
+    "label(s) may have changed",
+)
+
+
+def _resolve_log_file_token(
+    raw_token: str,
+    repo_root: Path | None,
+) -> str | None:
+    token = raw_token.strip().strip('"').strip("'")
+    if not token:
+        return None
+    low = token.lower()
+    if not any(low.endswith(ext) for ext in _REPO_DIAG_EXTS):
+        return None
+    if repo_root is not None:
+        try:
+            cand = (
+                Path(token).expanduser().resolve()
+                if Path(token).is_absolute()
+                else (repo_root / token).resolve()
+            )
+            rel = cand.relative_to(repo_root).as_posix()
+            if cand.is_file():
+                return rel
+            # Also allow synthetic relative paths in unit tests when inside repo_root
+            if not Path(token).is_absolute() and not rel.startswith(".."):
+                return rel
+        except ValueError:
+            return None
+        return None
+    # No repo_root provided: accept clean relative paths (skip system absolute paths)
+    cleaned = token[2:] if token.startswith("./") else token
+    if cleaned.startswith("/") or ".." in Path(cleaned).parts:
+        return None
+    return cleaned
+
+
+def _update_log_file_stack(
+    line: str,
+    stack: list[str | None],
+    repo_root: Path | None,
+) -> None:
+    """Update the TeX .log parenthesis file-inclusion stack for a single log line."""
+    n = len(line)
+    i = 0
+    while i < n:
+        ch = line[i]
+        if ch == "(":
+            j = i + 1
+            if j < n and line[j] == '"':
+                end_q = line.find('"', j + 1)
+                token = line[j + 1 : end_q] if end_q != -1 else line[j + 1 :]
+                resolved = _resolve_log_file_token(token, repo_root)
+                stack.append(resolved)
+                i = (end_q + 1) if end_q != -1 else n
+                continue
+            # Scan token up to whitespace or closing/opening paren
+            k = j
+            while k < n and line[k] not in " \t\r\n()[]":
+                k += 1
+            token = line[j:k]
+            resolved = _resolve_log_file_token(token, repo_root)
+            stack.append(resolved)
+            i = k
+            continue
+        if ch == ")":
+            if stack:
+                stack.pop()
+        i += 1
+
+
+def _top_repo_file(stack: list[str | None], fallback: str | None) -> str | None:
+    for item in reversed(stack):
+        if item is not None:
+            return item
+    return fallback
+
+
+def parse_compile_diagnostics(
+    log_text: str,
+    repo_path: Path | str | None = None,
+    main_tex: str = "main.tex",
+) -> list[CompileDiagnostic]:
+    """Parse structured LaTeX errors, overfull hboxes, and undefined ref/cite warnings from a TeX .log."""
+    if not log_text:
+        return []
+
+    repo_root = Path(repo_path).expanduser().resolve() if repo_path else None
+    fallback_file = main_tex.strip() or None
+    lines = log_text.splitlines()
+    stack: list[str | None] = []
+    diagnostics: list[CompileDiagnostic] = []
+    seen_keys: set[tuple[str, str, str | None, int | None, str]] = set()
+
+    def _push(
+        severity: str,
+        kind: str,
+        file_rel: str | None,
+        line_num: int | None,
+        message: str,
+    ) -> None:
+        clean_msg = re.sub(r"\s+", " ", message).strip()[:300]
+        if not clean_msg:
+            return
+        key = (severity, kind, file_rel, line_num, clean_msg)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        diagnostics.append(
+            CompileDiagnostic(
+                severity=severity,  # type: ignore[arg-type]
+                kind=kind,  # type: ignore[arg-type]
+                file=file_rel,
+                line=line_num,
+                message=clean_msg,
+            )
+        )
+
+    i = 0
+    total = len(lines)
+    while i < total:
+        raw = lines[i]
+        stripped = raw.strip()
+
+        # 1. File:line: error format (-file-line-error)
+        fle = _FILE_LINE_ERROR_RE.match(stripped)
+        if fle:
+            resolved_f = _resolve_log_file_token(fle.group(1), repo_root) or _top_repo_file(
+                stack, fallback_file
+            )
+            line_num = int(fle.group(2))
+            msg = fle.group(3).strip()
+            # Skip non-error informational lines that might match
+            if not msg.lower().startswith("warning"):
+                _push("error", "latex_error", resolved_f, line_num, msg)
+                i += 1
+                continue
+
+        # 2. Classic TeX "! ..." error + lookahead for "l.<N>"
+        if raw.startswith("! "):
+            err_msg = raw[2:].strip()
+            err_line: int | None = None
+            cur_file = _top_repo_file(stack, fallback_file)
+            look = i + 1
+            while look < min(total, i + 15):
+                lm = _LOG_ERROR_LINE_RE.match(lines[look].strip())
+                if lm:
+                    err_line = int(lm.group(1))
+                    ctx = lm.group(2).strip()
+                    if ctx and ctx not in err_msg:
+                        err_msg = f"{err_msg} ({ctx[:80]})"
+                    break
+                if lines[look].startswith("! "):
+                    break
+                look += 1
+            _push("error", "latex_error", cur_file, err_line, err_msg)
+            i += 1
+            continue
+
+        # 3. Overfull \hbox
+        if _OVERFULL_RE.search(raw):
+            cur_file = _top_repo_file(stack, fallback_file)
+            om = _OVERFULL_LINES_RE.search(raw)
+            line_num = int(om.group(1)) if (om and om.group(1)) else None
+            _push("warning", "overfull", cur_file, line_num, stripped)
+            i += 1
+            continue
+
+        # 4. LaTeX / Package / Class warnings (stitch wrapped continuation lines)
+        if _WARNING_RE.search(raw):
+            cur_file = _top_repo_file(stack, fallback_file)
+            combined = stripped
+            consumed = 0
+            while (
+                not combined.endswith(".")
+                and i + consumed + 1 < total
+                and consumed < 2
+            ):
+                nxt = lines[i + consumed + 1].strip()
+                if (
+                    not nxt
+                    or nxt.startswith("!")
+                    or nxt.startswith("(")
+                    or _WARNING_RE.search(nxt)
+                    or _OVERFULL_RE.search(nxt)
+                ):
+                    break
+                combined = f"{combined} {nxt}"
+                consumed += 1
+
+            low_comb = combined.lower()
+            ref_m = _UNDEF_REF_RE.search(combined)
+            cite_m = _UNDEF_CITE_RE.search(combined)
+            line_m = _INPUT_LINE_RE.search(combined)
+            line_num = int(line_m.group(1)) if line_m else None
+
+            if ref_m:
+                r_line = int(ref_m.group(2)) if ref_m.group(2) else line_num
+                _push("warning", "undef_ref", cur_file, r_line, combined)
+            elif cite_m:
+                c_line = int(cite_m.group(2)) if cite_m.group(2) else line_num
+                _push("warning", "undef_cite", cur_file, c_line, combined)
+            elif not any(noise in low_comb for noise in _NOISY_SUMMARY_WARNINGS):
+                _push("warning", "warning", cur_file, line_num, combined)
+
+            i += 1 + consumed
+            continue
+
+        # Regular log line: update TeX file-inclusion stack
+        _update_log_file_stack(raw, stack, repo_root)
+        i += 1
+
+    # Cap at 200 diagnostics while preserving all errors
+    if len(diagnostics) > 200:
+        errors = [d for d in diagnostics if d.severity == "error"]
+        warnings = [d for d in diagnostics if d.severity != "error"]
+        keep_w = max(0, 200 - len(errors))
+        diagnostics = errors + warnings[:keep_w]
+    return diagnostics
+
+
+# --- LaTeX Symbol Index (Citations, Labels, Figures, Macros) ---
+
+_BIB_ENTRY_START_RE = re.compile(
+    r"@([A-Za-z]+)\s*[{(]\s*([^,\s{}()]+)\s*,", re.MULTILINE
+)
+_BIB_FIELD_RE = re.compile(
+    r"\b(title|author|year)\s*=\s*", re.IGNORECASE
+)
+_LABEL_RE = re.compile(r"\\label\{([^{}]+)\}")
+_CONTEXT_CMD_RE = re.compile(
+    r"\\(?:caption|section|subsection|subsubsection|paragraph|chapter)\*?(?:\[[^\]]*\])?\{"
+)
+_MACRO_NEWCMD_RE = re.compile(
+    r"\\(?:re|provide)?newcommand\*?\s*(?:\{\s*(\\[A-Za-z]+)\s*\}|(\\[A-Za-z]+))(?:\s*\[\s*0\s*\])?(?!\s*\[\s*[1-9])"
+)
+_MACRO_DEF_RE = re.compile(r"\\def\s*(\\[A-Za-z]+)\s*\{")
+_LABEL_KIND_PREFIXES = {
+    "fig": "fig",
+    "figure": "fig",
+    "tab": "tab",
+    "table": "tab",
+    "tbl": "tab",
+    "sec": "sec",
+    "subsec": "sec",
+    "section": "sec",
+    "ch": "sec",
+    "chap": "sec",
+    "app": "sec",
+    "eq": "eq",
+    "eqn": "eq",
+    "equation": "eq",
+    "alg": "alg",
+    "algo": "alg",
+    "lst": "lst",
+    "listing": "lst",
+    "thm": "thm",
+    "lem": "thm",
+    "def": "thm",
+    "prop": "thm",
+}
+
+
+def _extract_balanced_brace_value(text: str, open_brace_idx: int) -> tuple[str, int]:
+    """Extract text inside balanced `{...}` starting at open_brace_idx."""
+    depth = 0
+    end = open_brace_idx
+    n = len(text)
+    while end < n:
+        ch = text[end]
+        if ch == "\\" and end + 1 < n:
+            end += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : end], end + 1
+        end += 1
+    return text[open_brace_idx + 1 :], n
+
+
+def _clean_bib_value(raw: str) -> str:
+    val = raw.strip()
+    while (val.startswith("{") and val.endswith("}")) or (
+        val.startswith('"') and val.endswith('"')
+    ):
+        if val.startswith("{"):
+            # Only strip outer braces if they balance to the very end
+            inner, end_pos = _extract_balanced_brace_value(val, 0)
+            if end_pos == len(val):
+                val = inner.strip()
+                continue
+            break
+        val = val[1:-1].strip()
+    val = val.replace("{", "").replace("}", "")
+    return re.sub(r"\s+", " ", val).strip()
+
+
+def _parse_bib_citations(bib_path: Path, rel_posix: str) -> list[dict[str, Any]]:
+    try:
+        text = bib_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    citations: list[dict[str, Any]] = []
+    n = len(text)
+    for m in _BIB_ENTRY_START_RE.finditer(text):
+        entry_type = m.group(1).lower()
+        if entry_type in ("comment", "preamble", "string"):
+            continue
+        key = m.group(2).strip()
+        if not key:
+            continue
+        line_num = text.count("\n", 0, m.start()) + 1
+
+        # Slice the entry body by balancing braces/parens from the entry opener
+        opener_idx = text.find("{", m.start())
+        open_ch, close_ch = "{", "}"
+        paren_idx = text.find("(", m.start())
+        if paren_idx != -1 and (opener_idx == -1 or paren_idx < opener_idx):
+            opener_idx = paren_idx
+            open_ch, close_ch = "(", ")"
+        if opener_idx == -1:
+            continue
+        depth = 0
+        end_idx = opener_idx
+        while end_idx < n:
+            c = text[end_idx]
+            if c == open_ch:
+                depth += 1
+            elif c == close_ch:
+                depth -= 1
+                if depth == 0:
+                    end_idx += 1
+                    break
+            end_idx += 1
+        body = text[m.end() : end_idx]
+
+        fields: dict[str, str] = {"title": "", "author": "", "year": ""}
+        for fm in _BIB_FIELD_RE.finditer(body):
+            fname = fm.group(1).lower()
+            if fields[fname]:
+                continue
+            pos = fm.end()
+            while pos < len(body) and body[pos] in " \t\r\n":
+                pos += 1
+            if pos >= len(body):
+                continue
+            if body[pos] == "{":
+                raw_val, _ = _extract_balanced_brace_value(body, pos)
+            elif body[pos] == '"':
+                q_end = pos + 1
+                while q_end < len(body):
+                    if body[q_end] == "\\" and q_end + 1 < len(body):
+                        q_end += 2
+                        continue
+                    if body[q_end] == '"':
+                        break
+                    q_end += 1
+                raw_val = body[pos + 1 : q_end]
+            else:
+                b_end = pos
+                while b_end < len(body) and body[b_end] not in ",}\r\n":
+                    b_end += 1
+                raw_val = body[pos:b_end]
+            fields[fname] = _clean_bib_value(raw_val)
+
+        citations.append(
+            {
+                "key": key,
+                "title": fields["title"],
+                "author": fields["author"],
+                "year": fields["year"],
+                "file": rel_posix,
+                "line": line_num,
+            }
+        )
+    return citations
+
+
+def _strip_tex_comment(line: str) -> str:
+    return re.sub(r"(?<!\\)%.*$", "", line)
+
+
+def _infer_label_kind(key: str) -> str:
+    if ":" in key:
+        prefix = key.split(":", 1)[0].strip().lower()
+        return _LABEL_KIND_PREFIXES.get(prefix, prefix[:8] or "label")
+    if "-" in key:
+        prefix = key.split("-", 1)[0].strip().lower()
+        if prefix in _LABEL_KIND_PREFIXES:
+            return _LABEL_KIND_PREFIXES[prefix]
+    return "label"
+
+
+def _extract_label_context(lines: list[str], zero_idx: int) -> str:
+    start = max(0, zero_idx - 12)
+    window_lines = [_strip_tex_comment(lines[k]) for k in range(start, zero_idx + 1)]
+    window = "\n".join(window_lines)
+    matches = list(_CONTEXT_CMD_RE.finditer(window))
+    if not matches:
+        return ""
+    last = matches[-1]
+    inner, _ = _extract_balanced_brace_value(window, last.end() - 1)
+    # Remove any nested \label{...} and collapse whitespace
+    cleaned = _LABEL_RE.sub("", inner)
+    cleaned = re.sub(r"\\(?:emph|textbf|textit|texttt|textsc)\{([^{}]*)\}", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:120]
+
+
+def extract_repo_symbols(
+    repo_path: Path | str, main_tex: str = "main.tex"
+) -> dict[str, Any]:
+    """Build a fast LaTeX symbol index: citations (.bib), labels (.tex), figures, and custom macros."""
+    from .store import list_repo_source_files
+
+    repo_root = Path(repo_path).expanduser().resolve()
+    files_map = list_repo_source_files(repo_root, main_tex=main_tex)
+
+    citations: list[dict[str, Any]] = []
+    seen_cites: set[str] = set()
+    for rel_bib in files_map["bib_files"]:
+        for item in _parse_bib_citations(repo_root / rel_bib, rel_bib):
+            if item["key"] not in seen_cites:
+                seen_cites.add(item["key"])
+                citations.append(item)
+
+    labels: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    macros: list[dict[str, Any]] = []
+    seen_macros: set[str] = set()
+
+    for rel_tex in files_map["tex_files"]:
+        path = repo_root / rel_tex
+        try:
+            raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for idx, raw_line in enumerate(raw_lines):
+            code = _strip_tex_comment(raw_line)
+            if not code:
+                continue
+            if "\\label{" in code:
+                for lm in _LABEL_RE.finditer(code):
+                    lkey = lm.group(1).strip()
+                    if not lkey or lkey in seen_labels:
+                        continue
+                    seen_labels.add(lkey)
+                    labels.append(
+                        {
+                            "key": lkey,
+                            "kind": _infer_label_kind(lkey),
+                            "file": rel_tex,
+                            "line": idx + 1,
+                            "context": _extract_label_context(raw_lines, idx),
+                        }
+                    )
+            if "command" in code or "\\def" in code:
+                for mm in _MACRO_NEWCMD_RE.finditer(code):
+                    mname = mm.group(1) or mm.group(2)
+                    if mname and mname not in seen_macros:
+                        seen_macros.add(mname)
+                        macros.append({"name": mname, "file": rel_tex, "line": idx + 1})
+                for mm in _MACRO_DEF_RE.finditer(code):
+                    mname = mm.group(1)
+                    if mname not in seen_macros:
+                        seen_macros.add(mname)
+                        macros.append({"name": mname, "file": rel_tex, "line": idx + 1})
+
+    # Also collect custom zero-arg macros from repo .sty files
+    for rel_other in files_map["other_files"]:
+        if not rel_other.lower().endswith(".sty"):
+            continue
+        path = repo_root / rel_other
+        try:
+            raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for idx, raw_line in enumerate(raw_lines):
+            code = _strip_tex_comment(raw_line)
+            if not code or ("command" not in code and "\\def" not in code):
+                continue
+            for mm in _MACRO_NEWCMD_RE.finditer(code):
+                mname = mm.group(1) or mm.group(2)
+                if mname and mname not in seen_macros:
+                    seen_macros.add(mname)
+                    macros.append({"name": mname, "file": rel_other, "line": idx + 1})
+            for mm in _MACRO_DEF_RE.finditer(code):
+                mname = mm.group(1)
+                if mname not in seen_macros:
+                    seen_macros.add(mname)
+                    macros.append({"name": mname, "file": rel_other, "line": idx + 1})
+
+    return {
+        "citations": citations,
+        "labels": labels,
+        "figures": files_map["figure_files"],
+        "macros": macros,
+    }
+
+
 def parse_latex_log(log_text: str) -> tuple[int, list[str], int, str]:
     """Parse LaTeX log text for overfull hboxes, warnings count, and tail lines."""
     lines = log_text.splitlines()
@@ -405,12 +945,16 @@ def _inspect_existing_artifacts_report(
     overfull_count = 0
     overfull_lines: list[str] = []
     warnings_count = 0
+    diagnostics: list[CompileDiagnostic] = []
     log_tail = ""
     log_text = ""
     if existing_log is not None:
         log_text = existing_log.read_text(encoding="utf-8", errors="replace")
         overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
             log_text
+        )
+        diagnostics = parse_compile_diagnostics(
+            log_text, repo_path=repo_dir, main_tex=main_tex
         )
 
     if guidance:
@@ -436,6 +980,7 @@ def _inspect_existing_artifacts_report(
             overfull_count=overfull_count,
             overfull_lines=overfull_lines,
             warnings_count=warnings_count,
+            diagnostics=diagnostics,
             log_tail=log_tail,
             missing_compiler=True,
             error_code=error_code or "NO_TEX_COMPILER",
@@ -453,6 +998,7 @@ def _inspect_existing_artifacts_report(
         overfull_count=overfull_count,
         overfull_lines=overfull_lines,
         warnings_count=warnings_count,
+        diagnostics=diagnostics,
         log_tail=log_tail,
         missing_compiler=False,
         error_code=None,
@@ -532,6 +1078,9 @@ def compile_latex(
                 else (proc.stdout + "\n" + proc.stderr)
             )
             ov_cnt, ov_lines, warn_cnt, tail = parse_latex_log(log_text)
+            diagnostics = parse_compile_diagnostics(
+                log_text, repo_path=repo_dir, main_tex=main_tex
+            )
             pages = count_pdf_pages(pdf_found) if pdf_found is not None else None
             if pages is None:
                 pages = parse_pages_from_log(log_text)
@@ -545,6 +1094,7 @@ def compile_latex(
                 overfull_count=ov_cnt,
                 overfull_lines=ov_lines,
                 warnings_count=warn_cnt,
+                diagnostics=diagnostics,
                 log_tail=tail,
                 missing_compiler=False,
                 error_code=None if proc.returncode == 0 else "COMPILE_FAILED",
@@ -623,6 +1173,9 @@ def compile_latex(
                 else (proc.stdout + "\n" + proc.stderr)
             )
             ov_cnt, ov_lines, warn_cnt, tail = parse_latex_log(log_text)
+            diagnostics = parse_compile_diagnostics(
+                log_text, repo_path=repo_dir, main_tex=main_tex
+            )
             pages = count_pdf_pages(pdf_found) if pdf_found is not None else None
             if pages is None:
                 pages = parse_pages_from_log(log_text)
@@ -636,6 +1189,7 @@ def compile_latex(
                 overfull_count=ov_cnt,
                 overfull_lines=ov_lines,
                 warnings_count=warn_cnt,
+                diagnostics=diagnostics,
                 log_tail=tail,
                 missing_compiler=False,
                 error_code=None if proc.returncode == 0 else "COMPILE_FAILED",
@@ -757,6 +1311,9 @@ def compile_latex(
         overfull_count, overfull_lines, warnings_count, log_tail = parse_latex_log(
             log_text
         )
+        diagnostics = parse_compile_diagnostics(
+            log_text, repo_path=repo_dir, main_tex=main_tex
+        )
         pdf_path = str(built_pdf) if built_pdf.is_file() else None
         pages = count_pdf_pages(built_pdf) if built_pdf.is_file() else None
 
@@ -780,6 +1337,7 @@ def compile_latex(
             overfull_count=overfull_count,
             overfull_lines=overfull_lines,
             warnings_count=warnings_count,
+            diagnostics=diagnostics,
             log_tail=log_tail,
             missing_compiler=False,
             error_code=None if ok else "COMPILE_FAILED",

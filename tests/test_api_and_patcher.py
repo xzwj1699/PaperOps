@@ -2772,6 +2772,146 @@ def test_pr_queue_overlap_batch_apply_dismiss_and_supersedes(
     assert prs_after_mcp[mcp_out["pr"]["id"]]["status"] == "open"
 
 
+def test_tier1_symbols_search_and_compile_diagnostics(
+    tmp_path: Path, paper_git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paperops.latex_compiler import parse_compile_diagnostics
+
+    data_dir = tmp_path / "tier1_data"
+    monkeypatch.setenv("PAPEROPS_DATA_DIR", str(data_dir))
+
+    # Add custom macro, labeled figure, and distinct-case text for symbol/search tests
+    (paper_git_repo / "main.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\newcommand{\\sysname}{\\textsc{TurboIndex}}\n"
+        "\\def\\codec{\\textsc{QFQ}}\n"
+        "\\begin{document}\n"
+        "\\input{1-intro}\n"
+        "\\input{2-design}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+    (paper_git_repo / "1-intro.tex").write_text(
+        "\\section{Introduction}\\label{sec:intro}\n"
+        "PipeANN achieves fast disk graph search \\cite{smith2024}.\n"
+        "Lowercase pipeann check on line three.\n",
+        encoding="utf-8",
+    )
+    (paper_git_repo / "2-design.tex").write_text(
+        "\\section{System Design}\\label{sec:design}\n"
+        "\\begin{figure}[t]\n"
+        "\\includegraphics{figures/arch.pdf}\n"
+        "\\caption{Architecture overview of PipeANN integration.}\\label{fig:arch}\n"
+        "\\end{figure}\n",
+        encoding="utf-8",
+    )
+    (paper_git_repo / "figures").mkdir(exist_ok=True)
+    (paper_git_repo / "figures" / "arch.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+    (paper_git_repo / "references.bib").write_text(
+        "@inproceedings{smith2024,\n"
+        "  author = {Alice Smith and Bob Lee},\n"
+        "  title = {{Fast Disk-Graph Vector Search}},\n"
+        "  booktitle = {OSDI},\n"
+        "  year = {2024}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(data_dir=data_dir)
+    tc = TestClient(app)
+    repo = _register_repo(tc, paper_git_repo)
+    repo_id = repo["id"]
+
+    # 1. GET /api/repos/{id}/symbols
+    syms_resp = tc.get(f"/api/repos/{repo_id}/symbols")
+    assert syms_resp.status_code == 200, syms_resp.text
+    syms = syms_resp.json()
+
+    cite_keys = {c["key"]: c for c in syms["citations"]}
+    assert "smith2024" in cite_keys
+    assert cite_keys["smith2024"]["year"] == "2024"
+    assert "Fast Disk-Graph Vector Search" in cite_keys["smith2024"]["title"]
+
+    label_map = {lb["key"]: lb for lb in syms["labels"]}
+    assert "sec:intro" in label_map
+    assert label_map["sec:intro"]["file"] == "1-intro.tex"
+    assert "Introduction" in (label_map["sec:intro"].get("context") or "")
+    assert "fig:arch" in label_map
+    assert label_map["fig:arch"]["kind"] == "fig"
+    assert "Architecture overview" in (label_map["fig:arch"].get("context") or "")
+
+    assert any(f.endswith("figures/arch.pdf") for f in syms["figures"])
+    macro_names = {m["name"] for m in syms["macros"]}
+    assert "\\sysname" in macro_names
+    assert "\\codec" in macro_names
+
+    # 2. GET /api/repos/{id}/search (plain, case_sensitive, regex, empty, invalid regex -> 400)
+    empty_s = tc.get(f"/api/repos/{repo_id}/search", params={"q": ""}).json()
+    assert empty_s["total_matches"] == 0 and empty_s["files"] == []
+
+    plain_s = tc.get(f"/api/repos/{repo_id}/search", params={"q": "PipeANN"}).json()
+    assert plain_s["total_matches"] >= 3  # 2 in 1-intro.tex (case-insensitive) + 1 in 2-design.tex
+    matched_files = {f["file"] for f in plain_s["files"]}
+    assert {"1-intro.tex", "2-design.tex"}.issubset(matched_files)
+
+    case_s = tc.get(
+        f"/api/repos/{repo_id}/search",
+        params={"q": "PipeANN", "case_sensitive": "true"},
+    ).json()
+    assert case_s["total_matches"] == 2  # excludes lowercase "pipeann"
+
+    regex_s = tc.get(
+        f"/api/repos/{repo_id}/search",
+        params={"q": r"\\label\{(sec|fig):[a-z]+\}", "regex": "true"},
+    ).json()
+    assert regex_s["total_matches"] == 3
+
+    bad_regex = tc.get(
+        f"/api/repos/{repo_id}/search",
+        params={"q": "[unclosed", "regex": "true"},
+    )
+    assert bad_regex.status_code == 400
+
+    # 3. parse_compile_diagnostics extracts ! error + file stack, Overfull \hbox, undef ref/cite
+    sample_log = (
+        "(./main.tex\n"
+        "(./1-intro.tex\n"
+        "! Undefined control sequence.\n"
+        "l.2 PipeANN achieves \\badmacro\n"
+        "                              fast search.\n"
+        "Overfull \\hbox (14.2pt too wide) in paragraph at lines 2--3\n"
+        "LaTeX Warning: Reference `sec:missing' on page 1 undefined on input line 3.\n"
+        "LaTeX Warning: Citation `ghost2025' on page 1 undefined on input line 2.\n"
+        ")\n"
+        ")\n"
+    )
+    diags = parse_compile_diagnostics(sample_log, repo_path=paper_git_repo)
+    kinds = {d.kind for d in diags}
+    assert "latex_error" in kinds
+    assert "overfull" in kinds
+    assert "undef_ref" in kinds
+    assert "undef_cite" in kinds
+
+    err_diag = next(d for d in diags if d.kind == "latex_error")
+    assert err_diag.severity == "error"
+    assert err_diag.file == "1-intro.tex"
+    assert err_diag.line == 2
+    assert "Undefined control sequence" in err_diag.message
+
+    ovf_diag = next(d for d in diags if d.kind == "overfull")
+    assert ovf_diag.file == "1-intro.tex"
+    assert ovf_diag.line == 2
+
+    ref_diag = next(d for d in diags if d.kind == "undef_ref")
+    assert ref_diag.file == "1-intro.tex"
+    assert ref_diag.line == 3
+
+    cite_diag = next(d for d in diags if d.kind == "undef_cite")
+    assert cite_diag.file == "1-intro.tex"
+    assert cite_diag.line == 2
+
+
+
 
 
 

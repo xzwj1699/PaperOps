@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import {
+  Decoration,
+  type DecorationSet,
   drawSelection,
   dropCursor,
   EditorView,
@@ -14,6 +16,12 @@ import {
 } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import {
+  autocompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from '@codemirror/autocomplete'
+import {
   bracketMatching,
   foldGutter,
   foldKeymap,
@@ -24,9 +32,14 @@ import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/sea
 import { oneDark } from '@codemirror/theme-one-dark'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import {
+  AlertTriangle,
   ArrowLeft,
   BookMarked,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Copy,
   ExternalLink,
   FileCode2,
@@ -41,14 +54,22 @@ import {
   PanelLeftOpen,
   RefreshCw,
   Save,
+  Search,
+  Sparkles,
   WrapText,
+  X,
+  XCircle,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import type {
+  CompileDiagnostic,
   CompileReport,
+  CreateIssuePayload,
   HighlightBox,
   RepoFilesResponse,
+  RepoSearchResponse,
+  RepoSymbolsResponse,
   WriteJumpTarget,
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
@@ -87,6 +108,72 @@ function pickInitialFile(files: RepoFilesResponse, mainTex?: string): string | n
   if (introMatch) return introMatch
   if (mainTex && tex.includes(mainTex)) return mainTex
   return tex[0]
+}
+
+const flashLineEffect = StateEffect.define<number | null>()
+
+const flashLineField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decos, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(flashLineEffect)) {
+        const lineNo = effect.value
+        if (lineNo == null || lineNo < 1 || lineNo > tr.state.doc.lines) {
+          return Decoration.none
+        }
+        const info = tr.state.doc.line(lineNo)
+        return Decoration.set([
+          Decoration.line({ class: 'cm-paperops-flash' }).range(info.from),
+        ])
+      }
+    }
+    return decos.map(tr.changes)
+  },
+  provide: (field) => EditorView.decorations.from(field),
+})
+
+const EMPTY_SYMBOLS: RepoSymbolsResponse = {
+  citations: [],
+  labels: [],
+  figures: [],
+  macros: [],
+}
+
+function buildSearchHighlightParts(
+  text: string,
+  column: number,
+  length: number,
+  query: string,
+  caseSensitive: boolean,
+  isRegex: boolean,
+): { before: string; match: string; after: string } | null {
+  if (!text || length <= 0) return null
+  // Support both 1-based and 0-based column indexing cleanly
+  let start = Math.max(0, column - 1)
+  if (!isRegex && query) {
+    const q = caseSensitive ? query : query.toLowerCase()
+    const sub1 = text.slice(start, start + length)
+    const sub0 = text.slice(Math.max(0, column), Math.max(0, column) + length)
+    const cmp1 = caseSensitive ? sub1 : sub1.toLowerCase()
+    const cmp0 = caseSensitive ? sub0 : sub0.toLowerCase()
+    if (cmp1 !== q && cmp0 === q) {
+      start = Math.max(0, column)
+    }
+  } else if (column === 0) {
+    start = 0
+  }
+  if (start >= text.length) return null
+  const end = Math.min(text.length, start + length)
+  const ctxBefore = 12
+  const sliceStart = Math.max(0, start - ctxBefore)
+  const prefix = sliceStart > 0 ? '…' : ''
+  return {
+    before: prefix + text.slice(sliceStart, start),
+    match: text.slice(start, end),
+    after: text.slice(end, Math.min(text.length, end + 60)),
+  }
 }
 
 const GITHUB_DARK_CM_THEME = EditorView.theme({
@@ -241,6 +328,7 @@ function FigurePdfCanvas({
 interface WriteViewProps {
   repoId: string
   mainTex?: string
+  compile?: CompileReport | null
   jumpTarget?: WriteJumpTarget | null
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
@@ -248,16 +336,19 @@ interface WriteViewProps {
     page: number | null | undefined,
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
   ) => void
+  onCreateIssueFromError?: (payload: CreateIssuePayload) => Promise<void>
   onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
 export function WriteView({
   repoId,
   mainTex,
+  compile,
   jumpTarget,
   onClearJumpTarget,
   onCompiled,
   onJumpToPdf,
+  onCreateIssueFromError,
   onToast,
 }: WriteViewProps) {
   const { lang, t } = useI18n()
@@ -277,6 +368,21 @@ export function WriteView({
   const [saving, setSaving] = useState<'save' | 'compile' | null>(null)
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
+
+  // Left pane tabs: Files vs Cross-File Search (Cmd+Shift+F)
+  const [leftTab, setLeftTab] = useState<'files' | 'search'>('files')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
+  const [searchRegex, setSearchRegex] = useState(false)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searchResult, setSearchResult] = useState<RepoSearchResponse | null>(null)
+  const [collapsedSearchFiles, setCollapsedSearchFiles] = useState<Record<string, boolean>>({})
+
+  // Compile Diagnostics Drawer
+  const [diagExpanded, setDiagExpanded] = useState(false)
+  const [sendingDiagKey, setSendingDiagKey] = useState<string | null>(null)
+  const [sentDiagKeys, setSentDiagKeys] = useState<Record<string, boolean>>({})
 
   // File tree resize/collapse (140px - 380px)
   const [treeWidth, setTreeWidth] = useState<number>(() =>
@@ -300,11 +406,16 @@ export function WriteView({
   const writeContainerRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
   const savedContentRef = useRef<string>('')
-  const pendingJumpLineRef = useRef<number | null>(null)
+  const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
+  const flashTimerRef = useRef<number | null>(null)
+  const symbolsRef = useRef<RepoSymbolsResponse>(EMPTY_SYMBOLS)
+  const figureFilesRef = useRef<string[]>([])
   const activeFileRef = useRef<string | null>(null)
   activeFileRef.current = activeFile
+  figureFilesRef.current = files.figure_files ?? []
 
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
 
@@ -358,23 +469,197 @@ export function WriteView({
     }
   }, [draggingTree])
 
-  const scrollEditorToLine = useCallback((lineNumber: number) => {
+  const scrollEditorToLine = useCallback((lineNumber: number, flash = false) => {
     const view = editorViewRef.current
     if (!view) return
     const clamped = Math.min(Math.max(1, lineNumber), view.state.doc.lines)
     const lineInfo = view.state.doc.line(clamped)
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current)
+      flashTimerRef.current = null
+    }
+    if (flash) {
+      // Clear any previous flash before re-applying so repeated jumps to the same line re-animate
+      view.dispatch({ effects: flashLineEffect.of(null) })
+    }
     view.dispatch({
       selection: { anchor: lineInfo.from },
-      effects: EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
+      effects: [
+        EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
+        ...(flash ? [flashLineEffect.of(clamped)] : []),
+      ],
     })
     view.focus()
     setCursorLine(clamped)
+    if (flash) {
+      flashTimerRef.current = window.setTimeout(() => {
+        editorViewRef.current?.dispatch({ effects: flashLineEffect.of(null) })
+        flashTimerRef.current = null
+      }, 1250)
+    }
   }, [])
+
+  // Fetch LaTeX semantic symbols for CodeMirror autocomplete (\cite, \ref, \includegraphics, \macros)
+  const loadSymbols = useCallback(async () => {
+    try {
+      const res = await api.getRepoSymbols(repoId)
+      symbolsRef.current = {
+        citations: res.citations ?? [],
+        labels: res.labels ?? [],
+        figures: res.figures ?? [],
+        macros: res.macros ?? [],
+      }
+    } catch {
+      // keep existing symbol index silently if backend endpoint is unavailable
+    }
+  }, [repoId])
+
+  useEffect(() => {
+    symbolsRef.current = EMPTY_SYMBOLS
+    void loadSymbols()
+  }, [loadSymbols])
+
+  // Global Cmd+Shift+F / Ctrl+Shift+F shortcut -> Cross-File Global Search
+  useEffect(() => {
+    const handleGlobalSearchShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setTreeCollapsed(false)
+        setLeftTab('search')
+        window.setTimeout(() => {
+          searchInputRef.current?.focus()
+          searchInputRef.current?.select()
+        }, 20)
+      }
+    }
+    window.addEventListener('keydown', handleGlobalSearchShortcut)
+    return () => window.removeEventListener('keydown', handleGlobalSearchShortcut)
+  }, [])
+
+  // Debounced cross-file search against GET /api/repos/{id}/search
+  useEffect(() => {
+    const q = searchQuery.trim()
+    if (!q) {
+      setSearchResult(null)
+      setSearchError(null)
+      setSearchLoading(false)
+      return
+    }
+    let cancelled = false
+    setSearchLoading(true)
+    setSearchError(null)
+    const timer = window.setTimeout(() => {
+      void api
+        .searchRepo(repoId, q, {
+          caseSensitive: searchCaseSensitive,
+          regex: searchRegex,
+          limit: 200,
+        })
+        .then((res) => {
+          if (!cancelled) {
+            setSearchResult(res)
+            setSearchError(null)
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSearchResult(null)
+            setSearchError(err instanceof Error ? err.message : 'Search failed')
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSearchLoading(false)
+        })
+    }, 200)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [repoId, searchQuery, searchCaseSensitive, searchRegex])
 
   // Mount / destroy CodeMirror 6 instance once
   useEffect(() => {
     const host = editorHostRef.current
     if (!host) return
+
+    const latexCompletionSource = (ctx: CompletionContext): CompletionResult | null => {
+      const line = ctx.state.doc.lineAt(ctx.pos)
+      const before = line.text.slice(0, ctx.pos - line.from)
+      const syms = symbolsRef.current
+
+      // 1. \cite{...}, \citep{...}, \citet[p. 4]{key1, key2...}
+      const citeMatch = before.match(
+        /\\(?:[a-zA-Z]*cite[a-zA-Z*]*)\s*(?:\[[^\]]*\]\s*)*\{([^}]*)$/,
+      )
+      if (citeMatch) {
+        const inside = citeMatch[1]
+        const lastComma = inside.lastIndexOf(',')
+        const rawPart = lastComma >= 0 ? inside.slice(lastComma + 1) : inside
+        const trimmedPart = rawPart.trimStart()
+        const from = ctx.pos - trimmedPart.length
+        const options: Completion[] = syms.citations.map((c) => {
+          const meta = [c.year, c.title].filter(Boolean).join(' · ')
+          return {
+            label: c.key,
+            detail: meta || c.author || undefined,
+            info: c.author
+              ? `${c.author}${c.year ? ` (${c.year})` : ''}${c.title ? ` — ${c.title}` : ''}`
+              : c.title || undefined,
+            type: 'constant',
+          }
+        })
+        if (options.length === 0) return null
+        return { from, options, validFor: /^[^,}\s]*$/ }
+      }
+
+      // 2. \ref{...}, \eqref{...}, \cref{...}, \Cref{...}, \autoref{...}, \pageref{...}
+      const refMatch = before.match(/\\(?:eq|c|C|auto|page|v|name)?ref\*?\s*\{([^}]*)$/)
+      if (refMatch) {
+        const inside = refMatch[1]
+        const lastComma = inside.lastIndexOf(',')
+        const rawPart = lastComma >= 0 ? inside.slice(lastComma + 1) : inside
+        const trimmedPart = rawPart.trimStart()
+        const from = ctx.pos - trimmedPart.length
+        const options: Completion[] = syms.labels.map((l) => ({
+          label: l.key,
+          detail: [l.kind, `${l.file}:${l.line}`].filter(Boolean).join(' · '),
+          info: l.context || undefined,
+          type: 'variable',
+        }))
+        if (options.length === 0) return null
+        return { from, options, validFor: /^[^,}\s]*$/ }
+      }
+
+      // 3. \includegraphics[...]{...}
+      const figMatch = before.match(/\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)$/)
+      if (figMatch) {
+        const inside = figMatch[1]
+        const from = ctx.pos - inside.length
+        const figList = syms.figures.length > 0 ? syms.figures : figureFilesRef.current
+        const options: Completion[] = figList.map((f) => ({
+          label: f,
+          type: 'text',
+        }))
+        if (options.length === 0) return null
+        return { from, options, validFor: /^[^}]*$/ }
+      }
+
+      // 4. Custom \macro commands defined in repo
+      const macroMatch = before.match(/(\\[a-zA-Z@]*)$/)
+      if (macroMatch && (ctx.explicit || macroMatch[1].length >= 2)) {
+        const from = ctx.pos - macroMatch[1].length
+        const options: Completion[] = syms.macros.map((m) => ({
+          label: m.name.startsWith('\\') ? m.name : `\\${m.name}`,
+          detail: `${m.file}:${m.line}`,
+          type: 'keyword',
+        }))
+        if (options.length === 0) return null
+        return { from, options, validFor: /^\\[a-zA-Z@]*$/ }
+      }
+
+      return null
+    }
 
     const state = EditorState.create({
       doc: '',
@@ -391,6 +676,12 @@ export function WriteView({
         highlightActiveLine(),
         highlightSelectionMatches(),
         search({ top: true }),
+        autocompletion({
+          override: [latexCompletionSource],
+          activateOnTyping: true,
+          maxRenderedOptions: 40,
+        }),
+        flashLineField,
         StreamLanguage.define(stex),
         oneDark,
         GITHUB_DARK_CM_THEME,
@@ -430,6 +721,10 @@ export function WriteView({
     editorViewRef.current = view
 
     return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current)
+        flashTimerRef.current = null
+      }
       view.destroy()
       editorViewRef.current = null
     }
@@ -448,7 +743,7 @@ export function WriteView({
 
   // Load file content into CodeMirror
   const loadFile = useCallback(
-    async (path: string, targetLine?: number | null) => {
+    async (path: string, targetLine?: number | null, flash = false) => {
       setLoadingFile(true)
       setFileError(null)
       setActiveFile(path)
@@ -463,10 +758,12 @@ export function WriteView({
             changes: { from: 0, to: view.state.doc.length, insert: res.content },
             selection: { anchor: 0 },
           })
-          const lineToGo = targetLine ?? pendingJumpLineRef.current
+          const pending = pendingJumpLineRef.current
           pendingJumpLineRef.current = null
+          const lineToGo = targetLine ?? pending?.line ?? null
+          const shouldFlash = flash || (pending?.flash ?? false)
           if (lineToGo && lineToGo > 0) {
-            scrollEditorToLine(lineToGo)
+            scrollEditorToLine(lineToGo, shouldFlash)
           } else {
             setCursorLine(1)
           }
@@ -494,7 +791,7 @@ export function WriteView({
         if (selectInitial) {
           const initial = jumpTarget?.file ?? pickInitialFile(res, mainTex)
           if (initial) {
-            await loadFile(initial, jumpTarget?.line ?? null)
+            await loadFile(initial, jumpTarget?.line ?? null, Boolean(jumpTarget))
             if (jumpTarget) onClearJumpTarget?.()
           }
         }
@@ -511,12 +808,16 @@ export function WriteView({
     [jumpTarget, lang, loadFile, mainTex, onClearJumpTarget, onToast, repoId],
   )
 
-  // Reload tree on repo change
+  // Reload tree & reset search on repo change
   useEffect(() => {
     setActiveFile(null)
     setDirty(false)
     setFileError(null)
     setPreviewFigure(null)
+    setSearchQuery('')
+    setSearchResult(null)
+    setSearchError(null)
+    setSentDiagKeys({})
     savedContentRef.current = ''
     if (editorViewRef.current) {
       editorViewRef.current.dispatch({
@@ -527,19 +828,34 @@ export function WriteView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId])
 
-  // Handle external PDF -> Editor jump target
+  // Handle external PDF -> Editor jump target (always flashes target line 1.2s)
   useEffect(() => {
     if (!jumpTarget) return
     if (jumpTarget.file === activeFileRef.current && editorViewRef.current && !loadingFile) {
-      scrollEditorToLine(jumpTarget.line)
+      setPreviewFigure(null)
+      scrollEditorToLine(jumpTarget.line, true)
       onClearJumpTarget?.()
       return
     }
-    pendingJumpLineRef.current = jumpTarget.line
-    void loadFile(jumpTarget.file, jumpTarget.line).then(() => {
+    pendingJumpLineRef.current = { line: jumpTarget.line, flash: true }
+    void loadFile(jumpTarget.file, jumpTarget.line, true).then(() => {
       onClearJumpTarget?.()
     })
   }, [jumpTarget, loadFile, loadingFile, onClearJumpTarget, scrollEditorToLine])
+
+  const jumpToFileAndLine = useCallback(
+    (file: string, line: number) => {
+      setPreviewFigure(null)
+      if (file === activeFileRef.current && editorViewRef.current && !loadingFile) {
+        scrollEditorToLine(line, true)
+        return
+      }
+      if (dirty && !window.confirm(t('write.discardConfirm'))) return
+      pendingJumpLineRef.current = { line, flash: true }
+      void loadFile(file, line, true)
+    },
+    [dirty, loadFile, loadingFile, scrollEditorToLine, t],
+  )
 
   const handleSelectFile = (path: string) => {
     if (path === activeFile) {
@@ -561,6 +877,7 @@ export function WriteView({
         const res = await api.saveRepoFile(repoId, file, content, compileAfter)
         savedContentRef.current = content
         setDirty(false)
+        void loadSymbols()
         if (compileAfter) {
           onCompiled(res.compile_report ?? null)
           if (res.compile_report) {
@@ -598,7 +915,7 @@ export function WriteView({
         setSaving(null)
       }
     },
-    [lang, onCompiled, onToast, repoId],
+    [lang, loadSymbols, onCompiled, onToast, repoId],
   )
 
   saveHandlerRef.current = handleSave
@@ -674,6 +991,76 @@ export function WriteView({
     return `/api/repos/${encodeURIComponent(repoId)}/asset?path=${encodeURIComponent(previewFigure)}`
   }, [repoId, previewFigure])
 
+  // Normalize structured compile diagnostics (with graceful fallback to overfull_lines)
+  const diagnostics: CompileDiagnostic[] = useMemo(() => {
+    if (!compile) return []
+    if (compile.diagnostics && compile.diagnostics.length > 0) {
+      return compile.diagnostics
+    }
+    if (compile.overfull_lines && compile.overfull_lines.length > 0) {
+      return compile.overfull_lines.map((msg) => {
+        const lineMatch = msg.match(/lines?\s+(\d+)/i)
+        return {
+          severity: 'warning' as const,
+          kind: 'overfull' as const,
+          file: mainTex ?? null,
+          line: lineMatch ? parseInt(lineMatch[1], 10) : null,
+          message: msg,
+        }
+      })
+    }
+    return []
+  }, [compile, mainTex])
+
+  const diagErrorCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === 'error').length,
+    [diagnostics],
+  )
+  const diagWarningCount = useMemo(
+    () => diagnostics.filter((d) => d.severity !== 'error').length,
+    [diagnostics],
+  )
+
+  // Auto-open diagnostics drawer when a new compile fails with errors
+  useEffect(() => {
+    if (compile && (!compile.ok || diagErrorCount > 0)) {
+      setDiagExpanded(true)
+    }
+  }, [compile, diagErrorCount])
+
+  const handleAskAgentFixDiagnostic = async (diag: CompileDiagnostic, key: string) => {
+    if (!onCreateIssueFromError) return
+    const targetFile = diag.file || activeFile || mainTex || 'main.tex'
+    const targetLine = diag.line && diag.line > 0 ? diag.line : 1
+    setSendingDiagKey(key)
+    try {
+      const prompt =
+        lang === 'en'
+          ? `LaTeX compilation failed (${diag.kind}) at ${targetFile}:${targetLine}: ${diag.message}\nPlease inspect this LaTeX error and propose a minimal fix PR.`
+          : `LaTeX 编译报错（${diag.kind}），位置 ${targetFile}:${targetLine}：${diag.message}\n请排查原因并提交最小改动 PR 修复该编译错误。`
+      await onCreateIssueFromError({
+        file: targetFile,
+        file_path: targetFile,
+        line_start: targetLine,
+        line_end: targetLine,
+        source: 'audit',
+        severity: 'critical',
+        title:
+          lang === 'en'
+            ? `Compile error: ${diag.message.slice(0, 72)}`
+            : `编译报错：${diag.message.slice(0, 64)}`,
+        rationale: diag.message,
+        snippet: '',
+        initial_comment: prompt,
+        comment_kind: 'request_pr',
+        trigger_agent: true,
+      })
+      setSentDiagKeys((prev) => ({ ...prev, [key]: true }))
+    } finally {
+      setSendingDiagKey(null)
+    }
+  }
+
   return (
     <div
       ref={writeContainerRef}
@@ -690,29 +1077,61 @@ export function WriteView({
             style={{ width: `${treeWidth}px` }}
             className="flex shrink-0 flex-col border-r border-[#262c36] bg-[#0f141c]"
           >
-            <div className="flex items-center justify-between border-b border-[#262c36] px-3 py-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#e6edf3]">
-                <FolderOpen className="h-3.5 w-3.5 text-sky-400" />
-                <span>{t('write.filesTitle')}</span>
+            <div className="flex items-center justify-between gap-1 border-b border-[#262c36] px-2 py-2">
+              <div className="flex items-center rounded-md border border-[#262c36] bg-[#0b0f15] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  data-write-left-tab="files"
+                  onClick={() => setLeftTab('files')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                    leftTab === 'files'
+                      ? 'bg-[#21262d] text-[#e6edf3] shadow-xs'
+                      : 'text-[#8b949e] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  <FolderOpen className="h-3 w-3 text-sky-400" />
+                  <span>{t('write.tabFiles')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-write-left-tab="search"
+                  onClick={() => {
+                    setLeftTab('search')
+                    window.setTimeout(() => searchInputRef.current?.focus(), 20)
+                  }}
+                  title={`${t('write.tabSearch')} (⌘⇧F)`}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                    leftTab === 'search'
+                      ? 'bg-[#21262d] text-[#e6edf3] shadow-xs'
+                      : 'text-[#8b949e] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  <Search className="h-3 w-3 text-sky-400" />
+                  <span>{t('write.tabSearch')}</span>
+                </button>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setCreatingFile((v) => !v)}
-                  title={t('write.newFile')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                >
-                  <FilePlus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={loadingTree}
-                  onClick={() => void refreshFileTree(false)}
-                  title={t('topbar.refresh')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
-                </button>
+              <div className="flex items-center gap-0.5">
+                {leftTab === 'files' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setCreatingFile((v) => !v)}
+                      title={t('write.newFile')}
+                      className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                    >
+                      <FilePlus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingTree}
+                      onClick={() => void refreshFileTree(false)}
+                      title={t('topbar.refresh')}
+                      className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setTreeCollapsed(true)}
@@ -724,6 +1143,175 @@ export function WriteView({
               </div>
             </div>
 
+            {leftTab === 'search' ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                {/* Search Input + Aa / .* Toggles */}
+                <div className="space-y-1.5 border-b border-[#262c36] bg-[#161b22]/60 p-2">
+                  <div className="relative flex items-center">
+                    <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      data-write-search-input="true"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={t('write.searchPlaceholder')}
+                      className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 font-mono text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-search-case="true"
+                        onClick={() => setSearchCaseSensitive((v) => !v)}
+                        title={t('write.searchCaseSensitive')}
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                          searchCaseSensitive
+                            ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                            : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
+                        }`}
+                      >
+                        Aa
+                      </button>
+                      <button
+                        type="button"
+                        data-search-regex="true"
+                        onClick={() => setSearchRegex((v) => !v)}
+                        title={t('write.searchRegex')}
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                          searchRegex
+                            ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                            : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
+                        }`}
+                      >
+                        .*
+                      </button>
+                    </div>
+                    {searchLoading && (
+                      <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+                    )}
+                    {!searchLoading && searchResult && (
+                      <span className="truncate text-[10px] text-[#8b949e]">
+                        {t('write.searchSummary', {
+                          n: searchResult.total_matches,
+                          files: searchResult.files.length,
+                        })}
+                      </span>
+                    )}
+                  </div>
+
+                  {searchError && (
+                    <div className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] text-red-200">
+                      {searchError}
+                    </div>
+                  )}
+
+                  {searchResult?.truncated && (
+                    <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
+                      {t('write.searchTruncated', { n: searchResult.total_matches })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Grouped Search Results */}
+                <div className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]">
+                  {!searchQuery.trim() ? (
+                    <div className="px-2 py-6 text-center text-[11px] text-[#6e7681]">
+                      {t('write.searchEmpty')}
+                    </div>
+                  ) : !searchLoading && !searchError && searchResult && searchResult.files.length === 0 ? (
+                    <div className="px-2 py-6 text-center text-[11px] text-[#6e7681]">
+                      {t('write.searchNoResults')}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {(searchResult?.files ?? []).map((group) => {
+                        const isCollapsed = Boolean(collapsedSearchFiles[group.file])
+                        return (
+                          <div key={group.file} className="space-y-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedSearchFiles((prev) => ({
+                                  ...prev,
+                                  [group.file]: !prev[group.file],
+                                }))
+                              }
+                              className="flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[10px] font-semibold text-[#c9d1d9] hover:bg-[#161b22]"
+                            >
+                              <span className="flex min-w-0 items-center gap-1">
+                                {isCollapsed ? (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-[#6e7681]" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3 shrink-0 text-[#6e7681]" />
+                                )}
+                                <span className="truncate">{group.file}</span>
+                              </span>
+                              <span className="shrink-0 rounded-full bg-[#21262d] px-1.5 py-0.2 text-[9px] text-[#8b949e]">
+                                {group.matches.length}
+                              </span>
+                            </button>
+
+                            {!isCollapsed && (
+                              <div className="space-y-0.5 pl-2">
+                                {group.matches.map((m, idx) => {
+                                  const parts = buildSearchHighlightParts(
+                                    m.text,
+                                    m.column,
+                                    m.length,
+                                    searchQuery.trim(),
+                                    searchCaseSensitive,
+                                    searchRegex,
+                                  )
+                                  return (
+                                    <button
+                                      key={`${group.file}-${m.line}-${m.column}-${idx}`}
+                                      type="button"
+                                      data-write-search-match={`${group.file}:${m.line}`}
+                                      onClick={() => jumpToFileAndLine(group.file, m.line)}
+                                      className="flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left font-mono text-[10.5px] leading-snug text-[#8b949e] transition hover:bg-sky-500/15 hover:text-[#e6edf3]"
+                                    >
+                                      <span className="shrink-0 text-[10px] text-sky-400/80">
+                                        L{m.line}
+                                      </span>
+                                      <span className="min-w-0 truncate">
+                                        {parts ? (
+                                          <>
+                                            {parts.before}
+                                            <mark className="rounded-xs bg-amber-400/30 px-0.5 text-amber-200">
+                                              {parts.match}
+                                            </mark>
+                                            {parts.after}
+                                          </>
+                                        ) : (
+                                          m.text
+                                        )}
+                                      </span>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
             {/* Inline + New File Input */}
             {creatingFile && (
               <form
@@ -901,6 +1489,8 @@ export function WriteView({
                 </div>
               )}
             </div>
+              </>
+            )}
           </aside>
 
           {/* Draggable Tree Divider */}
@@ -1149,6 +1739,150 @@ export function WriteView({
             className={`h-full w-full ${fileError ? 'hidden' : ''}`}
           />
         </div>
+
+        {/* Clickable Compile Diagnostics Drawer */}
+        {!previewFigure && (
+          <div
+            data-write-diagnostics="true"
+            className="shrink-0 border-t border-[#262c36] bg-[#11161f]"
+          >
+            <button
+              type="button"
+              data-write-diagnostics-toggle="true"
+              onClick={() => setDiagExpanded((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] transition hover:bg-[#161b22]"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="font-semibold text-[#c9d1d9]">{t('write.diagTitle')}</span>
+                {!compile ? (
+                  <span className="text-[#6e7681]">{t('write.diagNoData')}</span>
+                ) : compile.ok && diagErrorCount === 0 && diagWarningCount === 0 ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    {t('write.diagOk')} · {compile.pages ?? '?'}p · {compile.overfull_count} ovf
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {diagErrorCount > 0 && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.2 text-[10px] font-semibold text-red-200">
+                        <XCircle className="h-3 w-3 text-red-400" />
+                        {t('write.diagErrors', { n: diagErrorCount })}
+                      </span>
+                    )}
+                    {diagWarningCount > 0 && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.2 text-[10px] font-semibold text-amber-200">
+                        <AlertTriangle className="h-3 w-3 text-amber-400" />
+                        {t('write.diagWarnings', { n: diagWarningCount })}
+                      </span>
+                    )}
+                    {compile.ok && diagErrorCount === 0 && (
+                      <span className="text-[10px] text-[#8b949e]">
+                        {compile.pages != null ? `${compile.pages}p` : ''} · {compile.overfull_count} ovf
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              <span className="shrink-0 text-[#6e7681]">
+                {diagExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
+              </span>
+            </button>
+
+            {diagExpanded && (
+              <div className="max-h-44 overflow-y-auto border-t border-[#21262d] bg-[#0d1117] px-2 py-1.5">
+                {diagnostics.length === 0 ? (
+                  <div className="px-2 py-2 text-[11px] text-[#6e7681]">
+                    {compile ? t('write.diagEmpty') : t('write.diagNoData')}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {diagnostics.map((diag, idx) => {
+                      const diagKey = `${diag.severity}-${diag.kind}-${diag.file ?? ''}-${diag.line ?? ''}-${idx}`
+                      const canJump = Boolean(diag.file && diag.line && diag.line > 0)
+                      const isError = diag.severity === 'error'
+                      const alreadySent = Boolean(sentDiagKeys[diagKey])
+                      const isSending = sendingDiagKey === diagKey
+                      return (
+                        <div
+                          key={diagKey}
+                          data-write-diagnostic-row="true"
+                          data-diag-severity={diag.severity}
+                          className={`flex items-start justify-between gap-2 rounded-md border px-2 py-1.5 text-[11px] transition ${
+                            isError
+                              ? 'border-red-500/25 bg-red-500/5 hover:border-red-500/45'
+                              : 'border-amber-500/20 bg-amber-500/5 hover:border-amber-500/40'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            disabled={!canJump}
+                            onClick={() => {
+                              if (diag.file && diag.line) {
+                                jumpToFileAndLine(diag.file, diag.line)
+                              }
+                            }}
+                            className={`flex min-w-0 flex-1 items-start gap-2 text-left ${
+                              canJump ? 'cursor-pointer' : 'cursor-default'
+                            }`}
+                          >
+                            {isError ? (
+                              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                            ) : (
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {diag.file && (
+                                  <span className="shrink-0 rounded bg-[#21262d] px-1.5 py-0.2 font-mono text-[10px] text-sky-300">
+                                    {diag.file}
+                                    {diag.line ? `:${diag.line}` : ''}
+                                  </span>
+                                )}
+                                <span className="rounded bg-[#161b22] px-1 py-0.2 font-mono text-[9.5px] uppercase text-[#8b949e]">
+                                  {diag.kind}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 break-words font-mono text-[10.5px] leading-snug text-[#c9d1d9]">
+                                {diag.message}
+                              </p>
+                            </div>
+                          </button>
+
+                          {isError && onCreateIssueFromError && (
+                            <button
+                              type="button"
+                              data-diag-ask-agent="true"
+                              disabled={isSending || alreadySent}
+                              onClick={() => void handleAskAgentFixDiagnostic(diag, diagKey)}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition ${
+                                alreadySent
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                                  : 'border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 disabled:opacity-50'
+                              }`}
+                            >
+                              {isSending ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : alreadySent ? (
+                                <Check className="h-3 w-3 text-emerald-400" />
+                              ) : (
+                                <Sparkles className="h-3 w-3 text-sky-300" />
+                              )}
+                              {alreadySent ? t('write.diagSentAgent') : t('write.diagAskAgent')}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

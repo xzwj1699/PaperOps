@@ -13,6 +13,7 @@ from typing import Any, Iterator
 from .models import (
     ChangeReceipt,
     ChangeStatus,
+    CompileDiagnostic,
     CompileReport,
     Issue,
     PROption,
@@ -387,6 +388,10 @@ class PaperOpsStore:
                 )
             if "error_code" not in cols:
                 conn.execute("ALTER TABLE compile_reports ADD COLUMN error_code TEXT")
+            if "diagnostics_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE compile_reports ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     # --- Repos ---
 
@@ -1062,9 +1067,9 @@ class PaperOpsStore:
                 INSERT INTO compile_reports (
                     repo_id, ok, engine, engine_used, pdf_path, pages, overfull_count,
                     overfull_lines_json, warnings_count, log_tail,
-                    missing_compiler, error_code, compiled_at
+                    missing_compiler, error_code, diagnostics_json, compiled_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     report.repo_id,
@@ -1079,6 +1084,7 @@ class PaperOpsStore:
                     report.log_tail,
                     1 if report.missing_compiler else 0,
                     report.error_code,
+                    json.dumps([d.model_dump(mode="json") for d in report.diagnostics]),
                     report.compiled_at,
                 ),
             )
@@ -1097,6 +1103,14 @@ class PaperOpsStore:
             ).fetchone()
             if not row:
                 return None
+            raw_diags = (
+                json.loads(row["diagnostics_json"] or "[]")
+                if "diagnostics_json" in row.keys()
+                else []
+            )
+            diagnostics = [
+                CompileDiagnostic(**d) for d in raw_diags if isinstance(d, dict)
+            ]
             return CompileReport(
                 repo_id=row["repo_id"],
                 ok=bool(row["ok"]),
@@ -1107,6 +1121,7 @@ class PaperOpsStore:
                 overfull_count=row["overfull_count"],
                 overfull_lines=json.loads(row["overfull_lines_json"] or "[]"),
                 warnings_count=row["warnings_count"],
+                diagnostics=diagnostics,
                 log_tail=row["log_tail"],
                 missing_compiler=bool(row["missing_compiler"]),
                 error_code=row["error_code"],

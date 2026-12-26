@@ -1645,10 +1645,12 @@ export default function App() {
               <WriteView
                 repoId={activeRepoId}
                 mainTex={activeRepo?.main_tex}
+                compile={compile}
                 jumpTarget={writeJumpTarget}
                 onClearJumpTarget={() => setWriteJumpTarget(null)}
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
+                onCreateIssueFromError={handleCreateIssueFromPdf}
                 onToast={pushToast}
               />
             ) : activeTab === 'issues' && activeRepoId ? (

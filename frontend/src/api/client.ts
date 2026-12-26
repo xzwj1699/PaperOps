@@ -38,6 +38,8 @@ import type {
   RepoFileContent,
   RepoFilesResponse,
   RepoOverview,
+  RepoSearchResponse,
+  RepoSymbolsResponse,
   ReviewComment,
   ReviewerPersona,
   ReviewRequest,
@@ -120,6 +122,24 @@ export const api = {
 
   listRepoFiles(repoId: string): Promise<RepoFilesResponse> {
     return request<RepoFilesResponse>(`/api/repos/${encodeURIComponent(repoId)}/files`)
+  },
+
+  getRepoSymbols(repoId: string): Promise<RepoSymbolsResponse> {
+    return request<RepoSymbolsResponse>(`/api/repos/${encodeURIComponent(repoId)}/symbols`)
+  },
+
+  searchRepo(
+    repoId: string,
+    q: string,
+    opts?: { caseSensitive?: boolean; regex?: boolean; limit?: number },
+  ): Promise<RepoSearchResponse> {
+    const params = new URLSearchParams({ q })
+    if (opts?.caseSensitive) params.set('case_sensitive', 'true')
+    if (opts?.regex) params.set('regex', 'true')
+    if (opts?.limit) params.set('limit', String(opts.limit))
+    return request<RepoSearchResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/search?${params.toString()}`,
+    )
   },
 
   getRepoFile(repoId: string, path: string): Promise<RepoFileContent> {

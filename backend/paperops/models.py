@@ -159,6 +159,20 @@ class StyleRule(BaseModel):
     source_note: str = ""
 
 
+CompileDiagnosticSeverity = Literal["error", "warning"]
+CompileDiagnosticKind = Literal[
+    "latex_error", "overfull", "undef_ref", "undef_cite", "warning"
+]
+
+
+class CompileDiagnostic(BaseModel):
+    severity: CompileDiagnosticSeverity = "warning"
+    kind: CompileDiagnosticKind = "warning"
+    file: str | None = None
+    line: int | None = None
+    message: str
+
+
 class CompileReport(BaseModel):
     repo_id: str
     ok: bool
@@ -169,6 +183,7 @@ class CompileReport(BaseModel):
     overfull_count: int = 0
     overfull_lines: list[str] = Field(default_factory=list)
     warnings_count: int = 0
+    diagnostics: list[CompileDiagnostic] = Field(default_factory=list)
     log_tail: str = ""
     missing_compiler: bool = False
     error_code: str | None = None

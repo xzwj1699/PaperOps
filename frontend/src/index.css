@@ -139,3 +139,69 @@
   background: rgba(56, 189, 248, 0.35);
   color: transparent;
 }
+
+/* CodeMirror 6 target-line flash & GitHub Dark autocomplete styling */
+@keyframes paperopsLineFlash {
+  0% {
+    background-color: rgba(245, 158, 11, 0.42);
+    box-shadow: inset 3px 0 0 #fbbf24;
+  }
+  70% {
+    background-color: rgba(245, 158, 11, 0.22);
+    box-shadow: inset 3px 0 0 rgba(251, 191, 36, 0.7);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 transparent;
+  }
+}
+
+.cm-line.cm-paperops-flash {
+  animation: paperopsLineFlash 1.2s ease-out forwards;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete {
+  border: 1px solid #30363d !important;
+  border-radius: 8px !important;
+  background-color: #161b22 !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55) !important;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul {
+  max-height: 240px;
+  padding: 4px;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px !important;
+  border-radius: 5px;
+  color: #c9d1d9;
+}
+
+.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background-color: rgba(56, 189, 248, 0.2) !important;
+  color: #e6edf3 !important;
+}
+
+.cm-completionLabel {
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.cm-completionDetail {
+  margin-left: auto;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: normal !important;
+  font-size: 11px;
+  color: #8b949e;
+}

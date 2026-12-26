@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -21,9 +22,12 @@ from .latex_compiler import (
     compile_repo,
     discover_tex_environment,
     estimate_pdf_page,
+    extract_repo_symbols,
     extract_section_title_for_line,
+    find_existing_artifacts,
     find_existing_pdf,
     open_local_pdf,
+    parse_compile_diagnostics,
     pdf_box_to_tex_range,
     pdf_to_tex_location,
     tex_to_pdf_boxes,
@@ -494,6 +498,104 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
         return list_repo_source_files(Path(repo.path), main_tex=repo.main_tex)
 
+    @app.get("/api/repos/{repo_id}/symbols")
+    def get_repo_symbols(repo_id: str) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return extract_repo_symbols(repo.path, main_tex=repo.main_tex)
+
+    @app.get("/api/repos/{repo_id}/search")
+    def search_repo_files(
+        repo_id: str,
+        q: str = Query(default=""),
+        case_sensitive: bool = Query(default=False),
+        regex: bool = Query(default=False),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        if not q:
+            return {
+                "query": "",
+                "total_matches": 0,
+                "truncated": False,
+                "files": [],
+            }
+
+        flags = 0 if case_sensitive else re.IGNORECASE
+        if regex:
+            try:
+                pattern = re.compile(q, flags)
+            except re.error as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid regular expression: {exc}"
+                ) from exc
+        else:
+            pattern = re.compile(re.escape(q), flags)
+
+        repo_root = Path(repo.path).expanduser().resolve()
+        source_map = list_repo_source_files(repo_root, main_tex=repo.main_tex)
+        candidates = (
+            source_map["tex_files"]
+            + source_map["bib_files"]
+            + source_map["other_files"]
+        )
+
+        files_out: list[dict[str, Any]] = []
+        total_matches = 0
+        truncated = False
+
+        for rel_file in candidates:
+            target = repo_root / rel_file
+            try:
+                st = target.stat()
+                if st.st_size > _MAX_SOURCE_FILE_BYTES:
+                    continue
+                raw = target.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            file_matches: list[dict[str, Any]] = []
+            for lineno, line_text in enumerate(text.splitlines(), start=1):
+                matched_zero_len = False
+                for m in pattern.finditer(line_text):
+                    if m.start() == m.end():
+                        if matched_zero_len:
+                            continue
+                        matched_zero_len = True
+                    if total_matches >= limit:
+                        truncated = True
+                        break
+                    file_matches.append(
+                        {
+                            "line": lineno,
+                            "column": m.start(),
+                            "length": m.end() - m.start(),
+                            "text": line_text[:240],
+                        }
+                    )
+                    total_matches += 1
+                if truncated:
+                    break
+            if file_matches:
+                files_out.append({"file": rel_file, "matches": file_matches})
+            if truncated:
+                break
+
+        return {
+            "query": q,
+            "total_matches": total_matches,
+            "truncated": truncated,
+            "files": files_out,
+        }
+
     _MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024
     _WRITABLE_SOURCE_EXTS = frozenset({".tex", ".bib", ".sty", ".cls", ".bst", ".txt", ".md"})
 
@@ -703,6 +805,28 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         issues = store.list_issues(repo_id)
         prs = store.list_prs(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
+        if (
+            last_compile is not None
+            and not last_compile.diagnostics
+            and (
+                not last_compile.ok
+                or last_compile.overfull_count > 0
+                or last_compile.warnings_count > 0
+            )
+        ):
+            _, existing_log = find_existing_artifacts(Path(repo.path), repo.main_tex)
+            if existing_log is not None:
+                try:
+                    log_text = existing_log.read_text(encoding="utf-8", errors="replace")
+                    hydrated = parse_compile_diagnostics(
+                        log_text, repo_path=repo.path, main_tex=repo.main_tex
+                    )
+                    if hydrated:
+                        last_compile = last_compile.model_copy(
+                            update={"diagnostics": hydrated}
+                        )
+                except OSError:
+                    pass
 
         active_issues = [i for i in issues if i.status in ("open", "pr_ready")]
         active_threads = [i for i in active_issues if i.kind == "thread"]
