@@ -375,6 +375,7 @@ export interface RepoFilesResponse {
   bib_files: string[]
   other_files?: string[]
   figure_files?: string[]
+  dirs?: string[]
 }
 
 export interface RepoFileContent {

@@ -126,10 +126,19 @@ def test_asset_upload_mkdir_rename_ref_update_delete_and_security(tmp_path: Path
     )
     (repo_dir / "refs.bib").write_text("@misc{a, title={A}}\n", encoding="utf-8")
 
-    # 1. mkdir
+    # 1. mkdir + verify GET /files returns empty dirs while excluding .git
+    (repo_dir / ".git").mkdir()
     r = client.post(f"/api/repos/{repo_id}/files/mkdir", json={"path": "figures/nested"})
     assert r.status_code == 200 and r.json()["created"] == "figures/nested"
     assert (repo_dir / "figures" / "nested").is_dir()
+
+    r_files = client.get(f"/api/repos/{repo_id}/files")
+    assert r_files.status_code == 200, r_files.text
+    files_data = r_files.json()
+    assert "figures" in files_data["dirs"]
+    assert "figures/nested" in files_data["dirs"]
+    assert "sections" in files_data["dirs"]
+    assert all(not d.startswith(".git") and "/.git" not in d for d in files_data["dirs"])
 
     # Path traversal / .git blocked on mkdir
     assert client.post(f"/api/repos/{repo_id}/files/mkdir", json={"path": "../escape"}).status_code == 400

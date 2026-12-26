@@ -123,26 +123,37 @@ _FIGURE_ASSET_EXTS = {".png", ".jpg", ".jpeg", ".pdf", ".svg", ".eps"}
 def list_repo_source_files(
     repo_path: Path, main_tex: str = "main.tex"
 ) -> dict[str, list[str]]:
-    """Return sorted repo-relative .tex, .bib, other source, and figure files, skipping hidden/build dirs."""
+    """Return sorted repo-relative .tex, .bib, other source, figure files, and dirs, skipping hidden/build dirs."""
     if not repo_path.exists():
         return {
             "tex_files": [],
             "bib_files": [],
             "other_files": [],
             "figure_files": [],
+            "dirs": [],
         }
+    repo_root = repo_path.resolve()
     tex_files: list[str] = []
     bib_files: list[str] = []
     other_files: list[str] = []
     figure_files: list[str] = []
+    dirs: list[str] = []
     main_pdf_name = f"{Path(main_tex).stem}.pdf"
 
     for path in sorted(repo_path.rglob("*")):
-        if not path.is_file():
-            continue
         rel = path.relative_to(repo_path)
         rel_parts = rel.parts
         if any(part.startswith(".") or part in _IGNORED_DIRS for part in rel_parts):
+            continue
+        if path.is_dir():
+            if path.is_symlink():
+                try:
+                    path.resolve().relative_to(repo_root)
+                except ValueError:
+                    continue
+            dirs.append(rel.as_posix())
+            continue
+        if not path.is_file():
             continue
         rel_posix = rel.as_posix()
         suffix = path.suffix.lower()
@@ -162,6 +173,7 @@ def list_repo_source_files(
         "bib_files": bib_files,
         "other_files": other_files,
         "figure_files": figure_files,
+        "dirs": dirs,
     }
 
 

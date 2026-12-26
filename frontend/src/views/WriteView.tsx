@@ -42,6 +42,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Code2,
   Copy,
   ExternalLink,
@@ -50,6 +52,7 @@ import {
   FilePlus,
   FileSearch,
   FileText,
+  Folder,
   FolderOpen,
   FolderPlus,
   Hammer,
@@ -91,6 +94,14 @@ import type {
   WriteJumpTarget,
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
+import {
+  buildFileTree,
+  collectAllDirPaths,
+  computeDefaultExpandedDirs,
+  filterFileTree,
+  getAncestorDirs,
+  type FileTreeNode,
+} from '../utils/fileTree'
 import {
   createLatexEditingExtensions,
   insertLatexEnvironment,
@@ -400,7 +411,10 @@ export function WriteView({
     bib_files: [],
     other_files: [],
     figure_files: [],
+    dirs: [],
   })
+  const [fileFilter, setFileFilter] = useState('')
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [loadingTree, setLoadingTree] = useState(false)
   const [activeFile, setActiveFile] = useState<string | null>(null)
   const [loadingFile, setLoadingFile] = useState(false)
@@ -495,6 +509,8 @@ export function WriteView({
   const editorViewRef = useRef<EditorView | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const uploadTargetDirRef = useRef<string | null>(null)
+  const treeInitializedForRepoRef = useRef<string | null>(null)
   const symbolsBtnRef = useRef<HTMLButtonElement | null>(null)
   const envBtnRef = useRef<HTMLButtonElement | null>(null)
   const envMenuRef = useRef<HTMLDivElement | null>(null)
@@ -1007,12 +1023,19 @@ export function WriteView({
       setLoadingTree(true)
       try {
         const res = await api.listRepoFiles(repoId)
-        setFiles({
+        const nextFiles: RepoFilesResponse = {
           tex_files: res.tex_files ?? [],
           bib_files: res.bib_files ?? [],
           other_files: res.other_files ?? [],
           figure_files: res.figure_files ?? [],
-        })
+          dirs: res.dirs ?? [],
+        }
+        setFiles(nextFiles)
+        if (treeInitializedForRepoRef.current !== repoId) {
+          treeInitializedForRepoRef.current = repoId
+          const built = buildFileTree(nextFiles)
+          setExpandedDirs(computeDefaultExpandedDirs(built))
+        }
         if (selectInitial) {
           const initial = jumpTarget?.file ?? pickInitialFile(res, mainTex)
           if (initial) {
@@ -1035,10 +1058,13 @@ export function WriteView({
 
   // Reload tree & reset search on repo change
   useEffect(() => {
+    treeInitializedForRepoRef.current = null
     setActiveFile(null)
     setDirty(false)
     setFileError(null)
     setPreviewFigure(null)
+    setFileFilter('')
+    setExpandedDirs(new Set())
     setSearchQuery('')
     setSearchResult(null)
     setSearchError(null)
@@ -1268,6 +1294,78 @@ export function WriteView({
     return 'figures'
   }, [files.figure_files])
 
+  // Build hierarchical collapsible file tree + filtered view
+  const fullFileTree = useMemo(() => buildFileTree(files), [files])
+  const allDirPaths = useMemo(() => collectAllDirPaths(fullFileTree), [fullFileTree])
+  const { nodes: visibleFileTree, expandedDirs: filterExpandedDirs } = useMemo(
+    () => filterFileTree(fullFileTree, fileFilter),
+    [fullFileTree, fileFilter],
+  )
+  const allDirsExpanded =
+    allDirPaths.length > 0 && allDirPaths.every((p) => expandedDirs.has(p))
+
+  // Auto-expand ancestor folders whenever activeFile or previewFigure opens inside a subfolder
+  useEffect(() => {
+    const targetPath = previewFigure || activeFile
+    if (!targetPath) return
+    const ancestors = getAncestorDirs(targetPath)
+    if (ancestors.length === 0) return
+    setExpandedDirs((prev) => {
+      if (ancestors.every((d) => prev.has(d))) return prev
+      const next = new Set(prev)
+      for (const d of ancestors) next.add(d)
+      return next
+    })
+  }, [activeFile, previewFigure])
+
+  const toggleDirExpanded = useCallback((dirPath: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev)
+      if (next.has(dirPath)) next.delete(dirPath)
+      else next.add(dirPath)
+      return next
+    })
+  }, [])
+
+  const handleToggleAllDirs = useCallback(() => {
+    if (allDirsExpanded) {
+      setExpandedDirs(new Set())
+    } else {
+      setExpandedDirs(new Set(allDirPaths))
+    }
+  }, [allDirPaths, allDirsExpanded])
+
+  const triggerUploadInto = useCallback((dir: string | null) => {
+    uploadTargetDirRef.current = dir
+    fileInputRef.current?.click()
+  }, [])
+
+  const openNewFileInDir = useCallback((dir: string) => {
+    setCreatingFolder(false)
+    setCreatingFile(true)
+    setNewFilePath(dir ? `${dir}/` : '')
+    if (dir) {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev)
+        for (const a of getAncestorDirs(`${dir}/x`)) next.add(a)
+        return next
+      })
+    }
+  }, [])
+
+  const openNewSubfolderInDir = useCallback((dir: string) => {
+    setCreatingFile(false)
+    setCreatingFolder(true)
+    setNewFolderPath(dir ? `${dir}/` : '')
+    if (dir) {
+      setExpandedDirs((prev) => {
+        const next = new Set(prev)
+        for (const a of getAncestorDirs(`${dir}/x`)) next.add(a)
+        return next
+      })
+    }
+  }, [])
+
   const performUpload = useCallback(
     async (fileList: File[], directory: string, overwrite = false) => {
       if (fileList.length === 0) return
@@ -1331,6 +1429,17 @@ export function WriteView({
       await api.mkdirRepo(repoId, dir)
       setNewFolderPath('')
       setCreatingFolder(false)
+      setExpandedDirs((prev) => {
+        const next = new Set(prev)
+        const parts = dir.replace(/^\/+|\/+$/g, '').split('/')
+        let acc = ''
+        for (const p of parts) {
+          if (!p) continue
+          acc = acc ? `${acc}/${p}` : p
+          next.add(acc)
+        }
+        return next
+      })
       await refreshFileTree(false)
       onToast(
         'success',
@@ -1634,11 +1743,19 @@ export function WriteView({
               onChange={(e) => {
                 const selected = Array.from(e.target.files ?? [])
                 e.target.value = ''
+                const explicitDir = uploadTargetDirRef.current
+                uploadTargetDirRef.current = null
                 if (selected.length > 0) {
-                  const allImages = selected.every((f) =>
-                    /\.(png|jpe?g|gif|webp|svg|eps|pdf)$/i.test(f.name),
-                  )
-                  void performUpload(selected, allImages ? preferredFiguresDir : '', false)
+                  let targetDir = ''
+                  if (explicitDir !== null) {
+                    targetDir = explicitDir
+                  } else {
+                    const allImages = selected.every((f) =>
+                      /\.(png|jpe?g|gif|webp|svg|eps|pdf)$/i.test(f.name),
+                    )
+                    targetDir = allImages ? preferredFiguresDir : ''
+                  }
+                  void performUpload(selected, targetDir, false)
                 }
               }}
             />
@@ -2035,16 +2152,16 @@ export function WriteView({
             ) : (
               <>
             {/* Compact File Actions Bar */}
-            <div className="flex items-center justify-between border-b border-[#262c36] bg-[#11161f] px-2.5 py-1.5">
-              <span className="text-[10.5px] font-medium text-[#8b949e]">
+            <div className="flex items-center justify-between border-b border-[#262c36] bg-[#11161f] px-2 py-1.5">
+              <span className="truncate text-[10.5px] font-medium text-[#8b949e]">
                 {t('write.filesTitle')}
               </span>
-              <div className="flex items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   type="button"
                   data-write-upload-btn="true"
                   disabled={uploading}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => triggerUploadInto(null)}
                   title={t('write.uploadFiles')}
                   className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-50"
                 >
@@ -2056,27 +2173,46 @@ export function WriteView({
                 </button>
                 <button
                   type="button"
-                  data-write-mkdir-btn="true"
-                  onClick={() => {
-                    setCreatingFolder((v) => !v)
-                    setCreatingFile(false)
-                  }}
-                  title={t('write.newFolder')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     setCreatingFile((v) => !v)
                     setCreatingFolder(false)
+                    if (!creatingFile) setNewFilePath('')
                   }}
                   title={t('write.newFile')}
                   className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
                 >
                   <FilePlus className="h-3.5 w-3.5" />
                 </button>
+                <button
+                  type="button"
+                  data-write-mkdir-btn="true"
+                  onClick={() => {
+                    setCreatingFolder((v) => !v)
+                    setCreatingFile(false)
+                    if (!creatingFolder) setNewFolderPath('')
+                  }}
+                  title={t('write.newFolder')}
+                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+                {allDirPaths.length > 0 && (
+                  <button
+                    type="button"
+                    data-write-tree-toggle-all="true"
+                    onClick={handleToggleAllDirs}
+                    title={
+                      allDirsExpanded ? t('write.collapseAllDirs') : t('write.expandAllDirs')
+                    }
+                    className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                  >
+                    {allDirsExpanded ? (
+                      <ChevronsDownUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronsUpDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={loadingTree}
@@ -2086,6 +2222,30 @@ export function WriteView({
                 >
                   <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
                 </button>
+              </div>
+            </div>
+
+            {/* Compact Filename Filter Input */}
+            <div className="border-b border-[#262c36] bg-[#161b22]/50 px-2 py-1.5">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
+                <input
+                  type="text"
+                  data-write-file-filter="true"
+                  value={fileFilter}
+                  onChange={(e) => setFileFilter(e.target.value)}
+                  placeholder={t('write.fileFilterPlaceholder')}
+                  className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                />
+                {fileFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setFileFilter('')}
+                    className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2161,259 +2321,281 @@ export function WriteView({
               </form>
             )}
 
-            {/* Grouped File Lists */}
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2 text-[11px]">
-              {/* .tex files */}
-              <div>
-                <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6e7681]">
-                  {t('write.groupTex')} ({files.tex_files.length})
+            {/* Collapsible Hierarchical Directory Tree */}
+            <div
+              data-write-file-tree="true"
+              onDragOver={(e) => {
+                if (e.target === e.currentTarget) {
+                  setDropTargetDir('')
+                }
+              }}
+              className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]"
+            >
+              {visibleFileTree.length === 0 ? (
+                <div className="px-2 py-8 text-center text-[11px] text-[#6e7681]">
+                  {fileFilter.trim() ? t('write.fileFilterEmpty') : t('write.selectFileHint')}
                 </div>
-                <div className="space-y-0.5">
-                  {files.tex_files.map((f) => {
-                    const active = activeFile === f
-                    const isMain = mainTex === f
-                    return (
-                      <div
-                        key={f}
-                        className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
-                          active
-                            ? 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
-                            : 'text-[#c9d1d9] hover:bg-[#161b22]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          data-write-file={f}
-                          onClick={() => handleSelectFile(f)}
-                          title={f}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
-                        >
+              ) : (
+                (() => {
+                  const isFiltering = fileFilter.trim().length > 0
+                  const renderNodes = (nodes: FileTreeNode[], depth: number): React.ReactNode =>
+                    nodes.map((node) => {
+                      const padLeft = depth * 14 + 6
+                      if (node.kind === 'dir') {
+                        const isOpen = isFiltering
+                          ? filterExpandedDirs.has(node.path) || expandedDirs.has(node.path)
+                          : expandedDirs.has(node.path)
+                        const isDropTarget = isDragOverTree && dropTargetDir === node.path
+                        return (
+                          <div key={`dir:${node.path}`}>
+                            <div
+                              data-tree-dir={node.path}
+                              data-tree-expanded={isOpen ? 'true' : 'false'}
+                              onDragEnter={(e) => {
+                                if (!e.dataTransfer.types.includes('Files')) return
+                                e.stopPropagation()
+                                setDropTargetDir(node.path)
+                              }}
+                              onDragOver={(e) => {
+                                if (!e.dataTransfer.types.includes('Files')) return
+                                e.preventDefault()
+                                e.stopPropagation()
+                                setDropTargetDir(node.path)
+                              }}
+                              style={{ paddingLeft: `${padLeft}px` }}
+                              className={`group relative flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 transition ${
+                                isDropTarget
+                                  ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400'
+                                  : 'text-[#c9d1d9] hover:bg-[#161b22]'
+                              }`}
+                            >
+                              {depth > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  style={{ left: `${depth * 14 - 2}px` }}
+                                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#21262d]"
+                                />
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => toggleDirExpanded(node.path)}
+                                title={node.path}
+                                className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium"
+                              >
+                                {isOpen ? (
+                                  <ChevronDown className="h-3 w-3 shrink-0 text-[#6e7681]" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-[#6e7681]" />
+                                )}
+                                {isOpen ? (
+                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/85" />
+                                ) : (
+                                  <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/75" />
+                                )}
+                                <span className="truncate font-mono text-[11px]">{node.name}</span>
+                                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#21262d] px-1.5 py-0.2 font-mono text-[9.5px] text-[#8b949e]">
+                                  {node.fileCount}
+                                </span>
+                              </button>
+
+                              {/* Folder Quick Actions on Hover */}
+                              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                                <button
+                                  type="button"
+                                  data-tree-dir-upload={node.path}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    triggerUploadInto(node.path)
+                                  }}
+                                  title={t('write.uploadIntoDir')}
+                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
+                                >
+                                  <Upload className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  data-tree-dir-newfile={node.path}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    openNewFileInDir(node.path)
+                                  }}
+                                  title={t('write.newFileInDir')}
+                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                                >
+                                  <FilePlus className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  data-tree-dir-mkdir={node.path}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    openNewSubfolderInDir(node.path)
+                                  }}
+                                  title={t('write.newSubfolderInDir')}
+                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                                >
+                                  <FolderPlus className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {isOpen && (
+                              <div className="space-y-0.5">
+                                {node.children.length > 0 ? (
+                                  renderNodes(node.children, depth + 1)
+                                ) : (
+                                  <div
+                                    style={{ paddingLeft: `${(depth + 1) * 14 + 18}px` }}
+                                    className="py-1 text-[10px] italic text-[#484f58]"
+                                  >
+                                    {t('write.emptyFolder')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      }
+
+                      // File Node
+                      const isFigure = node.category === 'figure'
+                      const isActive = isFigure
+                        ? previewFigure === node.path
+                        : activeFile === node.path && !previewFigure
+                      const isMain = mainTex === node.path
+                      const parentDir = node.path.includes('/')
+                        ? node.path.slice(0, node.path.lastIndexOf('/'))
+                        : ''
+
+                      const fileIcon =
+                        node.category === 'tex' ? (
                           <FileCode2
                             className={`h-3.5 w-3.5 shrink-0 ${
-                              active ? 'text-sky-300' : 'text-[#6e7681]'
+                              isActive ? 'text-sky-300' : 'text-sky-400/80'
                             }`}
                           />
-                          <span className="truncate">{f}</span>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                          <button
-                            type="button"
-                            data-write-rename={f}
-                            onClick={() => openRenameDialog(f)}
-                            title={t('write.renameFile')}
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            data-write-delete={f}
-                            disabled={isMain}
-                            onClick={() => {
-                              if (!isMain) setDeleteTarget(f)
-                            }}
-                            title={
-                              isMain ? t('write.deleteProtectedMain') : t('write.deleteFile')
-                            }
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
+                        ) : node.category === 'bib' ? (
+                          <BookMarked
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isActive ? 'text-amber-300' : 'text-amber-400/80'
+                            }`}
+                          />
+                        ) : isFigure ? (
+                          <FileImage
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isActive ? 'text-purple-300' : 'text-purple-400/80'
+                            }`}
+                          />
+                        ) : (
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
+                        )
 
-              {/* .bib files */}
-              {files.bib_files.length > 0 && (
-                <div>
-                  <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6e7681]">
-                    {t('write.groupBib')} ({files.bib_files.length})
-                  </div>
-                  <div className="space-y-0.5">
-                    {files.bib_files.map((f) => {
-                      const active = activeFile === f
                       return (
                         <div
-                          key={f}
-                          className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
-                            active
-                              ? 'bg-cyan-500/20 font-semibold text-cyan-200 ring-1 ring-cyan-500/35'
-                              : 'text-[#c9d1d9] hover:bg-[#161b22]'
+                          key={`file:${node.path}`}
+                          onDragEnter={(e) => {
+                            if (!e.dataTransfer.types.includes('Files')) return
+                            e.stopPropagation()
+                            setDropTargetDir(parentDir)
+                          }}
+                          style={{ paddingLeft: `${padLeft + 12}px` }}
+                          className={`group relative flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 transition ${
+                            isActive
+                              ? isFigure
+                                ? 'bg-purple-500/20 font-semibold text-purple-200 ring-1 ring-purple-500/35'
+                                : 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
+                              : isFigure
+                                ? 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+                                : 'text-[#c9d1d9] hover:bg-[#161b22]'
                           }`}
                         >
-                          <button
-                            type="button"
-                            data-write-file={f}
-                            onClick={() => handleSelectFile(f)}
-                            title={f}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
-                          >
-                            <BookMarked
-                              className={`h-3.5 w-3.5 shrink-0 ${
-                                active ? 'text-cyan-300' : 'text-[#6e7681]'
-                              }`}
+                          {depth > 0 && (
+                            <span
+                              aria-hidden="true"
+                              style={{ left: `${depth * 14 - 2}px` }}
+                              className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#21262d]"
                             />
-                            <span className="truncate">{f}</span>
-                          </button>
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                            <button
-                              type="button"
-                              data-write-rename={f}
-                              onClick={() => openRenameDialog(f)}
-                              title={t('write.renameFile')}
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              data-write-delete={f}
-                              onClick={() => setDeleteTarget(f)}
-                              title={t('write.deleteFile')}
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
+                          )}
 
-              {/* Other source files */}
-              {(files.other_files?.length ?? 0) > 0 && (
-                <div>
-                  <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6e7681]">
-                    {t('write.groupOther')} ({files.other_files!.length})
-                  </div>
-                  <div className="space-y-0.5">
-                    {files.other_files!.map((f) => {
-                      const active = activeFile === f
-                      return (
-                        <div
-                          key={f}
-                          className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
-                            active
-                              ? 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
-                              : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                          }`}
-                        >
                           <button
                             type="button"
-                            data-write-file={f}
-                            onClick={() => handleSelectFile(f)}
-                            title={f}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
+                            data-write-file={!isFigure ? node.path : undefined}
+                            data-write-figure={isFigure ? node.path : undefined}
+                            onClick={() =>
+                              isFigure
+                                ? setPreviewFigure(node.path)
+                                : handleSelectFile(node.path)
+                            }
+                            title={node.path}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.2 text-left font-mono"
                           >
-                            <FileText className="h-3.5 w-3.5 shrink-0 text-[#6e7681]" />
-                            <span className="truncate">{f}</span>
-                          </button>
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                            <button
-                              type="button"
-                              data-write-rename={f}
-                              onClick={() => openRenameDialog(f)}
-                              title={t('write.renameFile')}
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              data-write-delete={f}
-                              onClick={() => setDeleteTarget(f)}
-                              title={t('write.deleteFile')}
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Figures & Assets (Drag target defaults to preferredFiguresDir) */}
-              {(files.figure_files?.length ?? 0) > 0 && (
-                <div
-                  onDragEnter={() => setDropTargetDir(preferredFiguresDir)}
-                  onDragOver={() => setDropTargetDir(preferredFiguresDir)}
-                >
-                  <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6e7681]">
-                    {t('write.groupFigures')} ({files.figure_files!.length})
-                  </div>
-                  <div className="space-y-0.5">
-                    {files.figure_files!.map((fig) => (
-                      <div
-                        key={fig}
-                        className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
-                          previewFigure === fig
-                            ? 'bg-purple-500/15 text-purple-200'
-                            : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          data-write-figure={fig}
-                          onClick={() => setPreviewFigure(fig)}
-                          title={fig}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-mono"
-                        >
-                          <FileImage className="h-3.5 w-3.5 shrink-0 text-purple-400/80" />
-                          <span className="truncate">{fig}</span>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                          <button
-                            type="button"
-                            data-write-insert-fig={fig}
-                            onClick={() => handleInsertIncludeGraphics(fig)}
-                            title={t('write.insertInclude')}
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
-                          >
-                            <Code2 className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyIncludeGraphics(fig)}
-                            title={t('write.copyInclude')}
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                          >
-                            {copiedFigure === fig ? (
-                              <Check className="h-3 w-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
+                            {fileIcon}
+                            <span className="truncate">{node.name}</span>
+                            {isMain && (
+                              <span className="shrink-0 whitespace-nowrap rounded border border-sky-500/40 bg-sky-500/15 px-1 py-0 text-[9px] font-semibold text-sky-300">
+                                {t('write.mainFileBadge')}
+                              </span>
                             )}
                           </button>
-                          <button
-                            type="button"
-                            data-write-rename={fig}
-                            onClick={() => openRenameDialog(fig)}
-                            title={t('write.renameFile')}
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            data-write-delete={fig}
-                            onClick={() => setDeleteTarget(fig)}
-                            title={t('write.deleteFile')}
-                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                            {isFigure && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-write-insert-fig={node.path}
+                                  onClick={() => handleInsertIncludeGraphics(node.path)}
+                                  title={t('write.insertInclude')}
+                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
+                                >
+                                  <Code2 className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyIncludeGraphics(node.path)}
+                                  title={t('write.copyInclude')}
+                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                                >
+                                  {copiedFigure === node.path ? (
+                                    <Check className="h-3 w-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              data-write-rename={node.path}
+                              onClick={() => openRenameDialog(node.path)}
+                              title={t('write.renameFile')}
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-write-delete={node.path}
+                              disabled={isMain}
+                              onClick={() => {
+                                if (!isMain) setDeleteTarget(node.path)
+                              }}
+                              title={
+                                isMain
+                                  ? t('write.deleteProtectedMain')
+                                  : t('write.deleteFile')
+                              }
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                      )
+                    })
+
+                  return <div className="space-y-0.5">{renderNodes(visibleFileTree, 0)}</div>
+                })()
               )}
             </div>
               </>
