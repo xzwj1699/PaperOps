@@ -561,3 +561,150 @@ export interface CreateReviewRequestResponse {
   watcher_connected: boolean
   fallback_prompt: string
 }
+
+// Tier 2 Overleaf Superpowers: Outline, Asset Management, Git History, Clean Submission Export
+export interface OutlineItem {
+  id: string
+  kind: 'section' | 'figure' | 'table' | string
+  level: number
+  number: string
+  title: string
+  raw_title: string
+  file: string
+  line: number
+  label?: string | null
+}
+
+export interface OutlineStats {
+  sections: number
+  figures: number
+  tables: number
+}
+
+export interface RepoOutlineResponse {
+  main_tex: string
+  items: OutlineItem[]
+  stats: OutlineStats
+  duration_ms?: number
+}
+
+export interface UploadedFileInfo {
+  path: string
+  size: number
+  is_image: boolean
+  snippet: string
+}
+
+export interface UploadFilesResponse {
+  uploaded: UploadedFileInfo[]
+}
+
+export interface RenameUpdatedFile {
+  file: string
+  replacements: number
+}
+
+export interface RenameFileResponse {
+  old_path: string
+  new_path: string
+  updated_files: RenameUpdatedFile[]
+}
+
+export interface DeleteFileResponse {
+  deleted: string
+}
+
+export interface MkdirResponse {
+  created: string
+}
+
+export interface GitDirtyFile {
+  status: string
+  path: string
+}
+
+export interface GitCommitSummary {
+  hash: string
+  short_hash: string
+  author: string
+  date: string
+  subject: string
+  refs: string[]
+  files_changed: number
+  insertions: number
+  deletions: number
+}
+
+export interface GitHistoryResponse {
+  is_git_repo: boolean
+  branch: string
+  dirty_files: GitDirtyFile[]
+  commits: GitCommitSummary[]
+}
+
+export interface GitCommitFile {
+  status: string
+  path: string
+  insertions: number
+  deletions: number
+}
+
+export interface GitCommitDetailResponse {
+  hash: string
+  short_hash: string
+  author: string
+  date: string
+  subject: string
+  refs: string[]
+  files: GitCommitFile[]
+}
+
+export interface GitDiffResponse {
+  path: string
+  old_content: string
+  new_content: string
+  old_label: string
+  new_label: string
+  is_binary: boolean
+}
+
+export interface GitRestoreResponse {
+  restored: string
+  from_commit: string
+}
+
+export interface GitMilestoneResponse {
+  committed: boolean
+  hash: string
+  short_hash?: string
+  tagged?: string | null
+  message?: string
+}
+
+export interface ExportIncludedFile {
+  path: string
+  size: number
+  category: 'tex' | 'bib' | 'bbl' | 'style' | 'figure' | 'other' | string
+}
+
+export interface ExportExcludedFile {
+  path: string
+  size: number
+  reason: 'build_artifact' | 'unreferenced_asset' | 'vcs_or_meta' | 'output_pdf' | string
+}
+
+export interface ExportPreviewResponse {
+  main_tex: string
+  included_files: ExportIncludedFile[]
+  excluded_files: ExportExcludedFile[]
+  warnings: string[]
+  total_bytes: number
+  arxiv_limit_bytes: number
+}
+
+export interface ExportZipPayload {
+  strip_comments: boolean
+  include_bbl: boolean
+  exclude_paths: string[]
+  extra_include_paths: string[]
+}

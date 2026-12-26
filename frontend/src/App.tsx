@@ -3,10 +3,12 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileArchive,
   FileCode2,
   FolderGit2,
   GitPullRequest,
   Hammer,
+  History,
   LayoutDashboard,
   Loader2,
   MessageSquare,
@@ -27,10 +29,12 @@ import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
+import { ExportModal } from './components/ExportModal'
+import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { SummonReviewModal } from './components/SummonReviewModal'
 import { TexSetupModal } from './components/TexSetupModal'
-import { ToastContainer, type ToastItem } from './components/Toast'
+import { ToastContainer, type ToastAction, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
 import type {
   AgentStatus,
@@ -174,6 +178,12 @@ export default function App() {
   const [addRepoOpen, setAddRepoOpen] = useState(false)
   const [texStatus, setTexStatus] = useState<TexStatus | null>(null)
   const [texSetupOpen, setTexSetupOpen] = useState(false)
+  const [historyModalOpen, setHistoryModalOpen] = useState(false)
+  const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [writeReloadSignal, setWriteReloadSignal] = useState<{
+    file: string
+    nonce: number
+  } | null>(null)
   const [summonModalState, setSummonModalState] = useState<{
     open: boolean
     initialScope?: string
@@ -188,12 +198,12 @@ export default function App() {
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const pushToast = useCallback(
-    (type: ToastItem['type'], title: string, detail?: string) => {
+    (type: ToastItem['type'], title: string, detail?: string, action?: ToastAction) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      setToasts((prev) => [...prev.slice(-3), { id, type, title, detail }])
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, detail, action }])
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id))
-      }, 4500)
+      }, action ? 8000 : 4500)
     },
     [],
   )
@@ -1577,6 +1587,30 @@ export default function App() {
               )}
             </div>
 
+            {/* Version History Modal Trigger */}
+            <button
+              type="button"
+              data-topbar-history-btn="true"
+              disabled={!activeRepoId}
+              onClick={() => setHistoryModalOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#c9d1d9] transition hover:border-sky-500/45 hover:text-[#e6edf3] disabled:opacity-40"
+            >
+              <History className="h-3.5 w-3.5 text-sky-400" />
+              {t('topbar.history')}
+            </button>
+
+            {/* Clean Submission / arXiv Export Zip Trigger */}
+            <button
+              type="button"
+              data-topbar-export-btn="true"
+              disabled={!activeRepoId}
+              onClick={() => setExportModalOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
+            >
+              <FileArchive className="h-3.5 w-3.5 text-emerald-400" />
+              {t('topbar.exportZip')}
+            </button>
+
             {/* Split-Pane Inline PDF Toggle */}
             <button
               type="button"
@@ -1646,7 +1680,9 @@ export default function App() {
                 repoId={activeRepoId}
                 mainTex={activeRepo?.main_tex}
                 compile={compile}
+                pdfPaneOpen={showRightPdfPane}
                 jumpTarget={writeJumpTarget}
+                externalReloadSignal={writeReloadSignal}
                 onClearJumpTarget={() => setWriteJumpTarget(null)}
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
@@ -1724,6 +1760,7 @@ export default function App() {
                 onUpdateStatus={handleUpdateIssueStatus}
                 onMuteRule={handleMuteRule}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
+                onOpenExport={() => setExportModalOpen(true)}
                 onJumpToPdf={handleJumpToPdf}
               />
             ) : (
@@ -1866,6 +1903,30 @@ export default function App() {
           return next
         }}
       />
+
+      {activeRepoId && (
+        <>
+          <HistoryModal
+            open={historyModalOpen}
+            repoId={activeRepoId}
+            repoName={activeRepo?.name}
+            onClose={() => setHistoryModalOpen(false)}
+            onRestored={(filePath) => {
+              setWriteReloadSignal({ file: filePath, nonce: Date.now() })
+              void loadRepoWorkspace(activeRepoId)
+            }}
+            onToast={pushToast}
+          />
+
+          <ExportModal
+            open={exportModalOpen}
+            repoId={activeRepoId}
+            repoName={activeRepo?.name}
+            onClose={() => setExportModalOpen(false)}
+            onToast={pushToast}
+          />
+        </>
+      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

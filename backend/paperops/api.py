@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -12,16 +13,38 @@ import threading
 import time
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .asset_manager import (
+    AssetConflictError,
+    AssetError,
+    AssetNotFoundError,
+    AssetTooLargeError,
+    create_repo_folder,
+    delete_repo_file,
+    rename_repo_file,
+    save_uploaded_files,
+)
+from .exporter import build_submission_zip, preview_submission_export
+from .git_history import (
+    GitConflictError,
+    GitHistoryError,
+    GitNotFoundError,
+    create_git_milestone,
+    get_git_commit,
+    get_git_diff,
+    get_git_history,
+    restore_git_file,
+)
 from .latex_compiler import (
     compile_repo,
     discover_tex_environment,
     estimate_pdf_page,
+    extract_document_outline,
     extract_repo_symbols,
     extract_section_title_for_line,
     find_existing_artifacts,
@@ -57,9 +80,14 @@ from .models import (
     DismissByRuleResponse,
     DispatchPendingRequest,
     DistillRejectionRequest,
+    ExportZipRequest,
     FileContextResponse,
     FileCreateRequest,
+    FileMkdirRequest,
+    FileRenameRequest,
     FileSaveRequest,
+    GitMilestoneRequest,
+    GitRestoreRequest,
     HighlightBox,
     InverseSyncTexBoxResponse,
     InverseSyncTexResponse,
@@ -505,6 +533,261 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
         return extract_repo_symbols(repo.path, main_tex=repo.main_tex)
+
+    @app.get("/api/repos/{repo_id}/outline")
+    def get_repo_outline(repo_id: str) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return extract_document_outline(repo.path, main_tex=repo.main_tex)
+
+    @app.post("/api/repos/{repo_id}/files/upload")
+    async def upload_repo_files(
+        repo_id: str,
+        files: list[UploadFile] = File(...),
+        directory: str = Form(default=""),
+        overwrite: bool = Form(default=False),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        payload: list[tuple[str, bytes]] = []
+        for uf in files:
+            data = await uf.read()
+            payload.append((uf.filename or "", data))
+
+        try:
+            uploaded = save_uploaded_files(
+                repo_path=repo.path,
+                files_payload=payload,
+                directory=directory,
+                overwrite=overwrite,
+            )
+        except AssetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except AssetTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except AssetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if any(item["path"].lower().endswith(".tex") for item in uploaded):
+            store.sync_sections(repo)
+        return {"uploaded": uploaded}
+
+    @app.post("/api/repos/{repo_id}/files/rename")
+    def rename_repo_file_endpoint(
+        repo_id: str, body: FileRenameRequest
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        try:
+            result = rename_repo_file(
+                repo_path=repo.path,
+                old_path=body.old_path,
+                new_path=body.new_path,
+                main_tex=repo.main_tex,
+                update_references=body.update_references,
+            )
+        except AssetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AssetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except AssetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if (
+            result["old_path"].lower().endswith(".tex")
+            or result["new_path"].lower().endswith(".tex")
+        ):
+            store.sync_sections(repo)
+        return result
+
+    @app.delete("/api/repos/{repo_id}/files")
+    def delete_repo_file_endpoint(
+        repo_id: str,
+        path: str = Query(..., min_length=1),
+    ) -> dict[str, str]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        try:
+            deleted = delete_repo_file(
+                repo_path=repo.path, rel_path=path, main_tex=repo.main_tex
+            )
+        except AssetNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AssetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if deleted.lower().endswith(".tex"):
+            store.sync_sections(repo)
+        return {"deleted": deleted}
+
+    @app.post("/api/repos/{repo_id}/files/mkdir")
+    def mkdir_repo_folder_endpoint(
+        repo_id: str, body: FileMkdirRequest
+    ) -> dict[str, str]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+
+        try:
+            created = create_repo_folder(repo_path=repo.path, rel_path=body.path)
+        except AssetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except AssetError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"created": created}
+
+    # --- Visual Git History Timeline & Milestones ---
+
+    @app.get("/api/repos/{repo_id}/git/history")
+    def repo_git_history(
+        repo_id: str,
+        limit: int = Query(default=40, ge=1, le=200),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return get_git_history(repo.path, limit=limit)
+
+    @app.get("/api/repos/{repo_id}/git/commit/{commit_hash}")
+    def repo_git_commit(repo_id: str, commit_hash: str) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            return get_git_commit(repo.path, commit_hash)
+        except GitNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GitHistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/repos/{repo_id}/git/diff")
+    def repo_git_diff(
+        repo_id: str,
+        commit: str = Query(..., min_length=4),
+        path: str = Query(..., min_length=1),
+        compare_to: str = Query(default="parent"),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            return get_git_diff(
+                repo_path=repo.path,
+                commit_hash=commit,
+                rel_path=path,
+                compare_to=compare_to,
+            )
+        except GitNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GitHistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/repos/{repo_id}/git/restore")
+    def repo_git_restore(
+        repo_id: str, body: GitRestoreRequest
+    ) -> dict[str, str]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            res = restore_git_file(
+                repo_path=repo.path,
+                commit_hash=body.commit,
+                rel_path=body.path,
+            )
+        except GitNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GitHistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if res["restored"].lower().endswith(".tex"):
+            store.sync_sections(repo)
+        return res
+
+    @app.post("/api/repos/{repo_id}/git/milestone")
+    def repo_git_milestone(
+        repo_id: str, body: GitMilestoneRequest
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        try:
+            return create_git_milestone(
+                repo_path=repo.path,
+                message=body.message,
+                tag=body.tag,
+            )
+        except GitConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except GitHistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Clean Submission / arXiv Export ---
+
+    @app.get("/api/repos/{repo_id}/export/preview")
+    def repo_export_preview(
+        repo_id: str,
+        strip_comments: bool = Query(default=False),
+        include_bbl: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return preview_submission_export(
+            repo_path=repo.path,
+            main_tex=repo.main_tex,
+            strip_comments=strip_comments,
+            include_bbl=include_bbl,
+        )
+
+    @app.post("/api/repos/{repo_id}/export/zip")
+    def repo_export_zip(
+        repo_id: str, body: ExportZipRequest | None = None
+    ) -> StreamingResponse:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        req = body or ExportZipRequest()
+        try:
+            zip_bytes, filename = build_submission_zip(
+                repo_path=repo.path,
+                repo_name=repo.name,
+                main_tex=repo.main_tex,
+                strip_comments=req.strip_comments,
+                include_bbl=req.include_bbl,
+                exclude_paths=req.exclude_paths,
+                extra_include_paths=req.extra_include_paths,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            io.BytesIO(zip_bytes),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Length": str(len(zip_bytes)),
+            },
+        )
 
     @app.get("/api/repos/{repo_id}/search")
     def search_repo_files(

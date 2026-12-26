@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any
 import zlib
 
@@ -761,6 +762,276 @@ def extract_repo_symbols(
         "labels": labels,
         "figures": files_map["figure_files"],
         "macros": macros,
+    }
+
+
+# --- Document Outline Traversal ---
+
+_OUTLINE_SECTION_LEVELS: dict[str, int] = {
+    "part": 0,
+    "chapter": 0,
+    "section": 1,
+    "subsection": 2,
+    "subsubsection": 3,
+    "paragraph": 4,
+}
+_OUTLINE_TOKEN_RE = re.compile(
+    r"\\(?:"
+    r"(?P<inc>input|include|subfile)\s*\{(?P<inc_arg>[^{}]+)\}"
+    r"|(?P<app>appendix)\b"
+    r"|(?P<sec>part|chapter|section|subsection|subsubsection|paragraph)(?P<star>\*?)\s*(?:\[[^\]]*\]\s*)?\{"
+    r"|begin\{(?P<float>figure|table)\*?\}"
+    r")",
+    re.DOTALL,
+)
+_OUTLINE_CAPTION_RE = re.compile(r"\\caption\*?\s*(?:\[[^\]]*\]\s*)?\{")
+_SIMPLE_FMT_MACRO_RE = re.compile(
+    r"\\(?:textbf|emph|textit|texttt|textsc|textrm|textsf|underline|mbox|text)\{([^{}]*)\}"
+)
+
+
+def _clean_outline_title(raw_title: str) -> str:
+    """Clean simple LaTeX formatting macros from an outline heading/caption while keeping custom macros."""
+    cleaned = _LABEL_RE.sub("", raw_title)
+    for _ in range(5):
+        updated = _SIMPLE_FMT_MACRO_RE.sub(r"\1", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = cleaned.replace("~", " ")
+    cleaned = cleaned.replace("\\\\", " ")
+    cleaned = cleaned.replace("\\&", "&").replace("\\%", "%").replace("\\_", "_")
+    cleaned = cleaned.replace("---", "—").replace("--", "–")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _strip_comments_preserve_newlines(text: str) -> str:
+    """Strip unescaped % comments while preserving exact line count/offsets."""
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        out_lines.append(_strip_tex_comment(line))
+    return "\n".join(out_lines)
+
+
+def _resolve_outline_include(
+    repo_root: Path, current_dir: Path, raw_ref: str
+) -> Path | None:
+    ref = raw_ref.strip().strip('"').strip("'")
+    if not ref or ref.startswith("/") or "\\" in ref:
+        return None
+    candidates = [ref]
+    if not ref.lower().endswith(".tex"):
+        candidates.append(f"{ref}.tex")
+    for cand in candidates:
+        for base in (repo_root, current_dir):
+            try:
+                p = (base / cand).resolve()
+                p.relative_to(repo_root)
+                if p.is_file():
+                    return p
+            except ValueError:
+                continue
+    return None
+
+
+def extract_document_outline(
+    repo_path: Path | str, main_tex: str = "main.tex"
+) -> dict[str, Any]:
+    """Traverse main_tex recursively following \\input/\\include/\\subfile to build an ordered outline."""
+    t0 = time.perf_counter()
+    repo_root = Path(repo_path).expanduser().resolve()
+    main_path = (repo_root / main_tex).resolve()
+    try:
+        main_rel = main_path.relative_to(repo_root).as_posix()
+    except ValueError:
+        main_rel = main_tex
+
+    items: list[dict[str, Any]] = []
+    stats = {"sections": 0, "figures": 0, "tables": 0}
+    counters = [0, 0, 0, 0, 0]  # [part/chap, sec, subsec, subsubsec, para]
+    in_appendix = False
+    fig_counter = 0
+    tab_counter = 0
+    current_sec_level = 1
+
+    def _next_section_number(level: int) -> str:
+        nonlocal counters
+        if level == 0:
+            counters[0] += 1
+            counters[1:] = [0, 0, 0, 0]
+            return str(counters[0])
+        if level == 1:
+            counters[1] += 1
+            counters[2:] = [0, 0, 0]
+            if in_appendix and 1 <= counters[1] <= 26:
+                return chr(ord("A") + counters[1] - 1)
+            return str(counters[1])
+        if level == 2:
+            counters[2] += 1
+            counters[3:] = [0, 0]
+            top = (
+                chr(ord("A") + counters[1] - 1)
+                if (in_appendix and 1 <= counters[1] <= 26)
+                else str(counters[1])
+            )
+            return f"{top}.{counters[2]}"
+        if level == 3:
+            counters[3] += 1
+            counters[4] = 0
+            top = (
+                chr(ord("A") + counters[1] - 1)
+                if (in_appendix and 1 <= counters[1] <= 26)
+                else str(counters[1])
+            )
+            return f"{top}.{counters[2]}.{counters[3]}"
+        counters[4] += 1
+        return ""
+
+    def _find_nearby_label(code: str, after_pos: int) -> str | None:
+        # Inspect up to the next 4 lines (or until next structural command)
+        tail = code[after_pos : after_pos + 400]
+        tail_lines = tail.splitlines()[:4]
+        snippet = "\n".join(tail_lines)
+        # Stop before next section/float start
+        stop = re.search(
+            r"\\(?:part|chapter|section|subsection|subsubsection|paragraph|begin\{)",
+            snippet,
+        )
+        if stop:
+            snippet = snippet[: stop.start()]
+        lm = _LABEL_RE.search(snippet)
+        return lm.group(1).strip() if lm else None
+
+    def _walk(file_path: Path, active_stack: set[Path]) -> None:
+        nonlocal in_appendix, fig_counter, tab_counter, current_sec_level
+        resolved = file_path.resolve()
+        if resolved in active_stack or not resolved.is_file():
+            return
+        try:
+            rel_posix = resolved.relative_to(repo_root).as_posix()
+        except ValueError:
+            return
+        try:
+            raw_text = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+
+        code = _strip_comments_preserve_newlines(raw_text)
+        active_stack.add(resolved)
+        pos = 0
+        n = len(code)
+        try:
+            while pos < n:
+                m = _OUTLINE_TOKEN_RE.search(code, pos)
+                if not m:
+                    break
+                line_num = code.count("\n", 0, m.start()) + 1
+
+                if m.group("inc"):
+                    inc_target = _resolve_outline_include(
+                        repo_root, resolved.parent, m.group("inc_arg")
+                    )
+                    if inc_target is not None:
+                        _walk(inc_target, active_stack)
+                    pos = m.end()
+                    continue
+
+                if m.group("app"):
+                    in_appendix = True
+                    counters[1:] = [0, 0, 0, 0]
+                    pos = m.end()
+                    continue
+
+                sec_cmd = m.group("sec")
+                if sec_cmd:
+                    starred = bool(m.group("star"))
+                    open_brace = m.end() - 1
+                    raw_title, end_pos = _extract_balanced_brace_value(code, open_brace)
+                    level = _OUTLINE_SECTION_LEVELS[sec_cmd]
+                    number = "" if starred else _next_section_number(level)
+                    current_sec_level = max(1, min(level, 3))
+                    label = _find_nearby_label(code, end_pos)
+                    raw_clean = re.sub(r"\s+", " ", raw_title).strip()
+                    clean_title = _clean_outline_title(raw_title) or raw_clean
+                    idx_id = f"sec-{len(items)}"
+                    items.append(
+                        {
+                            "id": idx_id,
+                            "kind": "section",
+                            "level": level,
+                            "number": number,
+                            "title": clean_title,
+                            "raw_title": raw_clean,
+                            "file": rel_posix,
+                            "line": line_num,
+                            "label": label,
+                        }
+                    )
+                    stats["sections"] += 1
+                    pos = end_pos
+                    continue
+
+                float_kind = m.group("float")
+                if float_kind:
+                    end_re = re.compile(
+                        rf"\\end\{{{re.escape(float_kind)}\*?\}}"
+                    )
+                    end_m = end_re.search(code, m.end())
+                    body_end = end_m.start() if end_m else min(n, m.end() + 4000)
+                    body = code[m.end() : body_end]
+
+                    cap_m = _OUTLINE_CAPTION_RE.search(body)
+                    raw_cap = ""
+                    if cap_m:
+                        raw_cap, _ = _extract_balanced_brace_value(
+                            body, cap_m.end() - 1
+                        )
+                    lbl_m = _LABEL_RE.search(body)
+                    label = lbl_m.group(1).strip() if lbl_m else None
+
+                    if float_kind == "figure":
+                        fig_counter += 1
+                        fnum = str(fig_counter)
+                        stats["figures"] += 1
+                        fallback_title = f"Figure {fnum}"
+                    else:
+                        tab_counter += 1
+                        fnum = str(tab_counter)
+                        stats["tables"] += 1
+                        fallback_title = f"Table {fnum}"
+
+                    raw_clean = re.sub(r"\s+", " ", raw_cap).strip()
+                    clean_title = _clean_outline_title(raw_cap) or fallback_title
+                    items.append(
+                        {
+                            "id": f"{float_kind[:3]}-{len(items)}",
+                            "kind": float_kind,
+                            "level": min(4, current_sec_level + 1),
+                            "number": fnum,
+                            "title": clean_title,
+                            "raw_title": raw_clean or fallback_title,
+                            "file": rel_posix,
+                            "line": line_num,
+                            "label": label,
+                        }
+                    )
+                    pos = end_m.end() if end_m else body_end
+                    continue
+
+                pos = m.end()
+        finally:
+            active_stack.discard(resolved)
+
+    if main_path.is_file():
+        _walk(main_path, set())
+
+    duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return {
+        "main_tex": main_rel,
+        "items": items,
+        "stats": stats,
+        "duration_ms": duration_ms,
     }
 
 

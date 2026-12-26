@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   EyeOff,
+  FileArchive,
   FileSearch,
   FileText,
   Globe,
@@ -38,6 +39,7 @@ interface BibAnonViewProps {
   onUpdateStatus: (issueId: string, status: IssueStatus) => Promise<void>
   onMuteRule: (ruleId: string) => Promise<void>
   onGeneratePRPrompt: (issueIds: string[]) => void
+  onOpenExport?: () => void
   onJumpToPdf: (
     page: number | null | undefined,
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
@@ -57,6 +59,7 @@ export function BibAnonView({
   onUpdateStatus,
   onMuteRule,
   onGeneratePRPrompt,
+  onOpenExport,
   onJumpToPdf,
 }: BibAnonViewProps) {
   const { t } = useI18n()
@@ -280,6 +283,18 @@ export function BibAnonView({
             />
             {t('bib.showResolved')}
           </label>
+
+          {onOpenExport && (
+            <button
+              type="button"
+              data-checks-export-btn="true"
+              onClick={onOpenExport}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+            >
+              <FileArchive className="h-3.5 w-3.5 text-emerald-400" />
+              {t('topbar.exportZip')}
+            </button>
+          )}
 
           <button
             type="button"

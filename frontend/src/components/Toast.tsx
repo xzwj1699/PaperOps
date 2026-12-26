@@ -1,10 +1,16 @@
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react'
 
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface ToastItem {
   id: string
   type: 'success' | 'error' | 'info'
   title: string
   detail?: string
+  action?: ToastAction
 }
 
 export function ToastContainer({
@@ -44,7 +50,22 @@ export function ToastContainer({
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-[#e6edf3]">{t.title}</div>
               {t.detail && (
-                <div className="mt-0.5 text-[11px] leading-relaxed text-[#8b949e]">{t.detail}</div>
+                <div className="mt-0.5 break-all text-[11px] leading-relaxed text-[#8b949e]">
+                  {t.detail}
+                </div>
+              )}
+              {t.action && (
+                <button
+                  type="button"
+                  data-toast-action="true"
+                  onClick={() => {
+                    t.action?.onClick()
+                    onDismiss(t.id)
+                  }}
+                  className="mt-2 inline-flex items-center gap-1 rounded border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/25"
+                >
+                  {t.action.label}
+                </button>
               )}
             </div>
             <button

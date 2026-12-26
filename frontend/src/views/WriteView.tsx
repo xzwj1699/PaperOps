@@ -40,6 +40,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Code2,
   Copy,
   ExternalLink,
   FileCode2,
@@ -48,26 +49,36 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  FolderPlus,
   Hammer,
+  Image as ImageIcon,
+  ListTree,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   RefreshCw,
   Save,
   Search,
   Sparkles,
+  Table2,
+  Trash2,
+  Upload,
   WrapText,
   X,
   XCircle,
 } from 'lucide-react'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
+import type { ToastAction } from '../components/Toast'
 import { useI18n } from '../i18n'
 import type {
   CompileDiagnostic,
   CompileReport,
   CreateIssuePayload,
   HighlightBox,
+  OutlineItem,
   RepoFilesResponse,
+  RepoOutlineResponse,
   RepoSearchResponse,
   RepoSymbolsResponse,
   WriteJumpTarget,
@@ -76,7 +87,7 @@ import { copyToClipboard } from '../utils/clipboard'
 
 const STORAGE_TREE_W_KEY = 'paperops_write_tree_w'
 const STORAGE_TREE_COLLAPSED_KEY = 'paperops_write_tree_collapsed'
-const DEFAULT_TREE_W = 220
+const DEFAULT_TREE_W = 248
 
 function readNum(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -329,7 +340,9 @@ interface WriteViewProps {
   repoId: string
   mainTex?: string
   compile?: CompileReport | null
+  pdfPaneOpen?: boolean
   jumpTarget?: WriteJumpTarget | null
+  externalReloadSignal?: { file: string; nonce: number } | null
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
   onJumpToPdf: (
@@ -337,14 +350,21 @@ interface WriteViewProps {
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
   ) => void
   onCreateIssueFromError?: (payload: CreateIssuePayload) => Promise<void>
-  onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
+  onToast: (
+    type: 'success' | 'error' | 'info',
+    title: string,
+    detail?: string,
+    action?: ToastAction,
+  ) => void
 }
 
 export function WriteView({
   repoId,
   mainTex,
   compile,
+  pdfPaneOpen = false,
   jumpTarget,
+  externalReloadSignal,
   onClearJumpTarget,
   onCompiled,
   onJumpToPdf,
@@ -369,8 +389,13 @@ export function WriteView({
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
 
-  // Left pane tabs: Files vs Cross-File Search (Cmd+Shift+F)
-  const [leftTab, setLeftTab] = useState<'files' | 'search'>('files')
+  // Left pane tabs: Files | Outline | Search (Cmd+Shift+F)
+  const [leftTab, setLeftTab] = useState<'files' | 'outline' | 'search'>('files')
+  const [outlineData, setOutlineData] = useState<RepoOutlineResponse | null>(null)
+  const [loadingOutline, setLoadingOutline] = useState(false)
+  const [outlineFilter, setOutlineFilter] = useState('')
+  const [outlineIncludeFloats, setOutlineIncludeFloats] = useState(false)
+
   const [searchQuery, setSearchQuery] = useState('')
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false)
   const [searchRegex, setSearchRegex] = useState(false)
@@ -393,10 +418,31 @@ export function WriteView({
   )
   const [draggingTree, setDraggingTree] = useState(false)
 
-  // Inline create file state
+  // Inline create file / folder + upload + rename / delete modals
   const [creatingFile, setCreatingFile] = useState(false)
   const [newFilePath, setNewFilePath] = useState('')
   const [submittingCreate, setSubmittingCreate] = useState(false)
+
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [newFolderPath, setNewFolderPath] = useState('')
+  const [submittingFolder, setSubmittingFolder] = useState(false)
+
+  const [uploading, setUploading] = useState(false)
+  const [isDragOverTree, setIsDragOverTree] = useState(false)
+  const [dropTargetDir, setDropTargetDir] = useState('')
+  const [uploadConflict, setUploadConflict] = useState<{
+    files: File[]
+    directory: string
+    detail: string
+  } | null>(null)
+
+  const [renameTarget, setRenameTarget] = useState<string | null>(null)
+  const [renameNewPath, setRenameNewPath] = useState('')
+  const [renameUpdateRefs, setRenameUpdateRefs] = useState(true)
+  const [submittingRename, setSubmittingRename] = useState(false)
+
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  const [submittingDelete, setSubmittingDelete] = useState(false)
 
   // Read-only figure preview
   const [previewFigure, setPreviewFigure] = useState<string | null>(null)
@@ -407,6 +453,8 @@ export function WriteView({
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const dragDepthRef = useRef<number>(0)
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
   const savedContentRef = useRef<string>('')
   const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
@@ -518,6 +566,39 @@ export function WriteView({
     symbolsRef.current = EMPTY_SYMBOLS
     void loadSymbols()
   }, [loadSymbols])
+
+  // Fetch Document Outline (GET /api/repos/{id}/outline)
+  const loadOutline = useCallback(async () => {
+    setLoadingOutline(true)
+    try {
+      const res = await api.getRepoOutline(repoId)
+      setOutlineData(res)
+    } catch {
+      // keep existing outline silently if unavailable
+    } finally {
+      setLoadingOutline(false)
+    }
+  }, [repoId])
+
+  useEffect(() => {
+    setOutlineData(null)
+    setOutlineFilter('')
+    void loadOutline()
+  }, [loadOutline])
+
+  // Escape key closes Rename / Delete / Upload-Conflict dialogs cleanly
+  useEffect(() => {
+    if (!renameTarget && !deleteTarget && !uploadConflict) return
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRenameTarget(null)
+        setDeleteTarget(null)
+        setUploadConflict(null)
+      }
+    }
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [renameTarget, deleteTarget, uploadConflict])
 
   // Global Cmd+Shift+F / Ctrl+Shift+F shortcut -> Cross-File Global Search
   useEffect(() => {
@@ -866,6 +947,31 @@ export function WriteView({
     void loadFile(path, null)
   }
 
+  // Reload active file when restored externally (e.g. from HistoryModal)
+  useEffect(() => {
+    if (!externalReloadSignal) return
+    void refreshFileTree(false)
+    void loadSymbols()
+    void loadOutline()
+    if (externalReloadSignal.file === activeFileRef.current) {
+      void loadFile(externalReloadSignal.file, cursorLine, true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalReloadSignal?.nonce])
+
+  const insertTextAtCursor = useCallback((snippet: string) => {
+    const view = editorViewRef.current
+    if (!view) return
+    setPreviewFigure(null)
+    const { from, to } = view.state.selection.main
+    view.dispatch({
+      changes: { from, to, insert: snippet },
+      selection: { anchor: from + snippet.length },
+      effects: EditorView.scrollIntoView(from + snippet.length, { y: 'center' }),
+    })
+    view.focus()
+  }, [])
+
   const handleSave = useCallback(
     async (compileAfter: boolean) => {
       const file = activeFileRef.current
@@ -878,6 +984,9 @@ export function WriteView({
         savedContentRef.current = content
         setDirty(false)
         void loadSymbols()
+        if (/\.tex$/i.test(file)) {
+          void loadOutline()
+        }
         if (compileAfter) {
           onCompiled(res.compile_report ?? null)
           if (res.compile_report) {
@@ -915,7 +1024,7 @@ export function WriteView({
         setSaving(null)
       }
     },
-    [lang, loadSymbols, onCompiled, onToast, repoId],
+    [lang, loadOutline, loadSymbols, onCompiled, onToast, repoId],
   )
 
   saveHandlerRef.current = handleSave
@@ -975,6 +1084,249 @@ export function WriteView({
     onToast('success', t('write.copiedInclude'), snippet)
     setTimeout(() => setCopiedFigure((cur) => (cur === figPath ? null : cur)), 1800)
   }
+
+  const handleInsertIncludeGraphics = (figPath: string) => {
+    const snippet = `\\includegraphics[width=\\linewidth]{${figPath}}`
+    insertTextAtCursor(snippet)
+    onToast(
+      'success',
+      lang === 'en' ? 'Inserted \\includegraphics at cursor' : '已插入 \\includegraphics 到光标处',
+      figPath,
+    )
+  }
+
+  // Primary figures folder heuristic (e.g. "figures" or "figs" if repo already uses one)
+  const preferredFiguresDir = useMemo(() => {
+    const first = files.figure_files?.[0]
+    if (first && first.includes('/')) {
+      return first.split('/')[0]
+    }
+    return 'figures'
+  }, [files.figure_files])
+
+  const performUpload = useCallback(
+    async (fileList: File[], directory: string, overwrite = false) => {
+      if (fileList.length === 0) return
+      setUploading(true)
+      try {
+        const res = await api.uploadRepoFiles(repoId, fileList, directory, overwrite)
+        setUploadConflict(null)
+        await refreshFileTree(false)
+        void loadSymbols()
+        void loadOutline()
+
+        const uploaded = res.uploaded ?? []
+        const firstVisual = uploaded.find(
+          (u) => u.is_image || /\.(pdf|eps|svg|png|jpe?g|webp|gif)$/i.test(u.path),
+        )
+        const names = uploaded.map((u) => u.path).join(', ')
+        onToast(
+          'success',
+          lang === 'en'
+            ? `Uploaded ${uploaded.length} file(s)`
+            : `已上传 ${uploaded.length} 个文件`,
+          names,
+          firstVisual
+            ? {
+                label: t('write.insertInclude'),
+                onClick: () =>
+                  insertTextAtCursor(
+                    firstVisual.snippet ||
+                      `\\includegraphics[width=\\linewidth]{${firstVisual.path}}`,
+                  ),
+              }
+            : undefined,
+        )
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && !overwrite) {
+          setUploadConflict({
+            files: fileList,
+            directory,
+            detail: err.detail,
+          })
+        } else {
+          onToast(
+            'error',
+            lang === 'en' ? 'Upload failed' : '上传文件失败',
+            err instanceof Error ? err.message : undefined,
+          )
+        }
+      } finally {
+        setUploading(false)
+      }
+    },
+    [insertTextAtCursor, lang, loadOutline, loadSymbols, onToast, refreshFileTree, repoId, t],
+  )
+
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const dir = newFolderPath.trim()
+    if (!dir || submittingFolder) return
+    setSubmittingFolder(true)
+    try {
+      await api.mkdirRepo(repoId, dir)
+      setNewFolderPath('')
+      setCreatingFolder(false)
+      await refreshFileTree(false)
+      onToast(
+        'success',
+        lang === 'en' ? `Created folder ${dir}/` : `已新建文件夹 ${dir}/`,
+      )
+    } catch (err) {
+      onToast(
+        'error',
+        lang === 'en' ? 'Failed to create folder' : '新建文件夹失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setSubmittingFolder(false)
+    }
+  }
+
+  const openRenameDialog = (path: string) => {
+    setRenameTarget(path)
+    setRenameNewPath(path)
+    setRenameUpdateRefs(true)
+  }
+
+  const handleSubmitRename = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!renameTarget || submittingRename) return
+    const nextPath = renameNewPath.trim()
+    if (!nextPath || nextPath === renameTarget) {
+      setRenameTarget(null)
+      return
+    }
+    setSubmittingRename(true)
+    try {
+      const res = await api.renameRepoFile(repoId, renameTarget, nextPath, renameUpdateRefs)
+      setRenameTarget(null)
+      await refreshFileTree(false)
+      void loadSymbols()
+      void loadOutline()
+
+      if (previewFigure === res.old_path) {
+        setPreviewFigure(res.new_path)
+      }
+      if (activeFileRef.current === res.old_path) {
+        await loadFile(res.new_path, cursorLine, false)
+      } else if (
+        activeFileRef.current &&
+        res.updated_files.some((u) => u.file === activeFileRef.current)
+      ) {
+        await loadFile(activeFileRef.current, cursorLine, false)
+      }
+
+      const refCount = res.updated_files.length
+      const totalRepl = res.updated_files.reduce((acc, u) => acc + u.replacements, 0)
+      onToast(
+        'success',
+        lang === 'en'
+          ? `Renamed to ${res.new_path}`
+          : `已重命名为 ${res.new_path}`,
+        refCount > 0
+          ? lang === 'en'
+            ? `Updated ${totalRepl} reference(s) across ${refCount} .tex file(s)`
+            : `已同步更新 ${refCount} 个 .tex 文件中的 ${totalRepl} 处引用`
+          : undefined,
+      )
+    } catch (err) {
+      onToast(
+        'error',
+        lang === 'en' ? 'Rename failed' : '重命名文件失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setSubmittingRename(false)
+    }
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || submittingDelete) return
+    const target = deleteTarget
+    setSubmittingDelete(true)
+    try {
+      await api.deleteRepoFile(repoId, target)
+      setDeleteTarget(null)
+      if (previewFigure === target) setPreviewFigure(null)
+      if (activeFileRef.current === target) {
+        setActiveFile(null)
+        setDirty(false)
+        savedContentRef.current = ''
+        if (editorViewRef.current) {
+          editorViewRef.current.dispatch({
+            changes: { from: 0, to: editorViewRef.current.state.doc.length, insert: '' },
+          })
+        }
+      }
+      await refreshFileTree(false)
+      void loadSymbols()
+      void loadOutline()
+      onToast(
+        'info',
+        lang === 'en' ? `Deleted ${target}` : `已删除文件 ${target}`,
+      )
+    } catch (err) {
+      onToast(
+        'error',
+        lang === 'en' ? 'Delete failed' : '删除文件失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setSubmittingDelete(false)
+    }
+  }
+
+  const handleLocateFileLineInPdf = useCallback(
+    async (file: string, line: number) => {
+      try {
+        const ctx = await api.getFileContext(repoId, file, line, line, 4)
+        const boxes = ctx.highlight_boxes ?? []
+        onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? null, {
+          openPane: true,
+          label: `${file}:${line}`,
+          highlightBoxes: boxes,
+        })
+      } catch {
+        // ignore if synctex unavailable
+      }
+    },
+    [onJumpToPdf, repoId],
+  )
+
+  const handleOutlineItemClick = (item: OutlineItem) => {
+    jumpToFileAndLine(item.file, item.line)
+    if (pdfPaneOpen) {
+      void handleLocateFileLineInPdf(item.file, item.line)
+    }
+  }
+
+  const filteredOutlineItems = useMemo(() => {
+    const items = outlineData?.items ?? []
+    const q = outlineFilter.trim().toLowerCase()
+    return items.filter((item) => {
+      if (!outlineIncludeFloats && item.kind !== 'section') return false
+      if (!q) return true
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.number.toLowerCase().includes(q) ||
+        item.file.toLowerCase().includes(q) ||
+        (item.label ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [outlineData, outlineFilter, outlineIncludeFloats])
+
+  // Determine active outline item matching current file + cursorLine
+  const activeOutlineId = useMemo(() => {
+    if (!activeFile) return null
+    let best: OutlineItem | null = null
+    for (const item of filteredOutlineItems) {
+      if (item.file === activeFile && item.line <= cursorLine) {
+        best = item
+      }
+    }
+    return best?.id ?? null
+  }, [activeFile, cursorLine, filteredOutlineItems])
 
   const isPdfFigure = useMemo(() => {
     if (!previewFigure) return false
@@ -1075,15 +1427,81 @@ export function WriteView({
           <aside
             data-write-tree="true"
             style={{ width: `${treeWidth}px` }}
-            className="flex shrink-0 flex-col border-r border-[#262c36] bg-[#0f141c]"
+            onDragEnter={(e) => {
+              if (!e.dataTransfer.types.includes('Files')) return
+              e.preventDefault()
+              dragDepthRef.current += 1
+              setIsDragOverTree(true)
+            }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes('Files')) return
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'copy'
+            }}
+            onDragLeave={(e) => {
+              if (!e.dataTransfer.types.includes('Files')) return
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+              if (dragDepthRef.current === 0) {
+                setIsDragOverTree(false)
+                setDropTargetDir('')
+              }
+            }}
+            onDrop={(e) => {
+              if (!e.dataTransfer.types.includes('Files')) return
+              e.preventDefault()
+              dragDepthRef.current = 0
+              const dropped = Array.from(e.dataTransfer.files ?? [])
+              const targetDir = dropTargetDir
+              setIsDragOverTree(false)
+              setDropTargetDir('')
+              if (dropped.length > 0) {
+                setLeftTab('files')
+                void performUpload(dropped, targetDir, false)
+              }
+            }}
+            className="relative flex shrink-0 flex-col border-r border-[#262c36] bg-[#0f141c]"
           >
+            {/* Hidden Multi-File Upload Input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const selected = Array.from(e.target.files ?? [])
+                e.target.value = ''
+                if (selected.length > 0) {
+                  const allImages = selected.every((f) =>
+                    /\.(png|jpe?g|gif|webp|svg|eps|pdf)$/i.test(f.name),
+                  )
+                  void performUpload(selected, allImages ? preferredFiguresDir : '', false)
+                }
+              }}
+            />
+
+            {/* Drag-and-Drop Overlay */}
+            {isDragOverTree && (
+              <div
+                data-write-drop-overlay="true"
+                className="pointer-events-none absolute inset-1.5 z-30 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-sky-400 bg-sky-950/85 px-3 text-center backdrop-blur-xs"
+              >
+                <Upload className="h-6 w-6 text-sky-300" />
+                <span className="text-xs font-semibold text-sky-100">
+                  {dropTargetDir
+                    ? t('write.dropHintDir', { dir: dropTargetDir })
+                    : t('write.dropHint')}
+                </span>
+              </div>
+            )}
+
+            {/* Top 3-Tab Switcher: Files | Outline | Search */}
             <div className="flex items-center justify-between gap-1 border-b border-[#262c36] px-2 py-2">
-              <div className="flex items-center rounded-md border border-[#262c36] bg-[#0b0f15] p-0.5 text-[11px]">
+              <div className="flex min-w-0 items-center rounded-md border border-[#262c36] bg-[#0b0f15] p-0.5 text-[11px]">
                 <button
                   type="button"
                   data-write-left-tab="files"
                   onClick={() => setLeftTab('files')}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
                     leftTab === 'files'
                       ? 'bg-[#21262d] text-[#e6edf3] shadow-xs'
                       : 'text-[#8b949e] hover:text-[#e6edf3]'
@@ -1094,13 +1512,29 @@ export function WriteView({
                 </button>
                 <button
                   type="button"
+                  data-write-left-tab="outline"
+                  onClick={() => {
+                    setLeftTab('outline')
+                    if (!outlineData) void loadOutline()
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
+                    leftTab === 'outline'
+                      ? 'bg-[#21262d] text-[#e6edf3] shadow-xs'
+                      : 'text-[#8b949e] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  <ListTree className="h-3 w-3 text-sky-400" />
+                  <span>{t('write.tabOutline')}</span>
+                </button>
+                <button
+                  type="button"
                   data-write-left-tab="search"
                   onClick={() => {
                     setLeftTab('search')
                     window.setTimeout(() => searchInputRef.current?.focus(), 20)
                   }}
                   title={`${t('write.tabSearch')} (⌘⇧F)`}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-medium transition ${
                     leftTab === 'search'
                       ? 'bg-[#21262d] text-[#e6edf3] shadow-xs'
                       : 'text-[#8b949e] hover:text-[#e6edf3]'
@@ -1110,40 +1544,164 @@ export function WriteView({
                   <span>{t('write.tabSearch')}</span>
                 </button>
               </div>
-              <div className="flex items-center gap-0.5">
-                {leftTab === 'files' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setCreatingFile((v) => !v)}
-                      title={t('write.newFile')}
-                      className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                    >
-                      <FilePlus className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={loadingTree}
-                      onClick={() => void refreshFileTree(false)}
-                      title={t('topbar.refresh')}
-                      className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setTreeCollapsed(true)}
-                  title={t('write.collapseTree')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                >
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setTreeCollapsed(true)}
+                title={t('write.collapseTree')}
+                className="shrink-0 rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
             </div>
 
-            {leftTab === 'search' ? (
+            {leftTab === 'outline' ? (
+              <div className="flex min-h-0 flex-1 flex-col" data-write-outline-panel="true">
+                {/* Outline Filter + Figures/Tables Toggle */}
+                <div className="space-y-1.5 border-b border-[#262c36] bg-[#161b22]/60 p-2">
+                  <div className="relative flex items-center">
+                    <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
+                    <input
+                      type="text"
+                      data-write-outline-filter="true"
+                      value={outlineFilter}
+                      onChange={(e) => setOutlineFilter(e.target.value)}
+                      placeholder={t('write.outlineFilter')}
+                      className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                    />
+                    {outlineFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setOutlineFilter('')}
+                        className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      data-write-outline-floats="true"
+                      onClick={() => setOutlineIncludeFloats((v) => !v)}
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                        outlineIncludeFloats
+                          ? 'border-purple-500/50 bg-purple-500/20 text-purple-200'
+                          : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
+                      }`}
+                    >
+                      <ImageIcon className="h-2.5 w-2.5" />
+                      {t('write.outlineIncludeFloats')}
+                    </button>
+
+                    <div className="flex min-w-0 items-center gap-1">
+                      {outlineData && (
+                        <span className="truncate text-[10px] text-[#6e7681]">
+                          {t('write.outlineSummary', {
+                            sections: outlineData.stats.sections,
+                            figures: outlineData.stats.figures,
+                            tables: outlineData.stats.tables,
+                          })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={loadingOutline}
+                        onClick={() => void loadOutline()}
+                        title={t('topbar.refresh')}
+                        className="shrink-0 rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${loadingOutline ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Hierarchical Outline List */}
+                <div className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]">
+                  {loadingOutline && !outlineData ? (
+                    <div className="flex items-center justify-center gap-1.5 py-8 text-[11px] text-[#8b949e]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                      {t('write.outlineLoading')}
+                    </div>
+                  ) : filteredOutlineItems.length === 0 ? (
+                    <div className="px-2 py-8 text-center text-[11px] text-[#6e7681]">
+                      {outlineFilter.trim()
+                        ? t('write.outlineNoMatch')
+                        : t('write.outlineEmpty')}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {filteredOutlineItems.map((item) => {
+                        const isActive = item.id === activeOutlineId
+                        const isFloat = item.kind === 'figure' || item.kind === 'table'
+                        const indentPx = isFloat
+                          ? 14
+                          : Math.min(4, Math.max(0, (item.level || 1) - 1)) * 10
+                        return (
+                          <div
+                            key={item.id}
+                            data-write-outline-item={item.id}
+                            style={{ paddingLeft: `${indentPx + 6}px` }}
+                            onClick={() => handleOutlineItemClick(item)}
+                            title={`${item.title} (${item.file}:${item.line})`}
+                            className={`group flex cursor-pointer items-center justify-between gap-1 rounded-md py-1.5 pr-1.5 transition ${
+                              isActive
+                                ? 'bg-sky-500/20 text-sky-100 ring-1 ring-sky-500/35'
+                                : 'text-[#c9d1d9] hover:bg-[#161b22]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              {item.kind === 'figure' ? (
+                                <ImageIcon className="h-3 w-3 shrink-0 text-purple-400" />
+                              ) : item.kind === 'table' ? (
+                                <Table2 className="h-3 w-3 shrink-0 text-cyan-400" />
+                              ) : item.number ? (
+                                <span
+                                  className={`shrink-0 font-mono text-[10px] font-semibold ${
+                                    isActive ? 'text-sky-300' : 'text-[#6e7681]'
+                                  }`}
+                                >
+                                  {item.number}
+                                </span>
+                              ) : null}
+                              <span
+                                className={`truncate ${
+                                  item.kind === 'section' && item.level <= 1
+                                    ? 'font-semibold text-[#e6edf3]'
+                                    : ''
+                                }`}
+                              >
+                                {item.title || item.raw_title}
+                              </span>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <span className="hidden font-mono text-[9.5px] text-[#6e7681] group-hover:inline">
+                                L{item.line}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleLocateFileLineInPdf(item.file, item.line)
+                                }}
+                                title={t('write.outlineLocatePdf')}
+                                className="rounded p-0.5 text-[#6e7681] opacity-0 transition hover:bg-[#21262d] hover:text-purple-300 group-hover:opacity-100"
+                              >
+                                <FileSearch className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : leftTab === 'search' ? (
               <div className="flex min-h-0 flex-1 flex-col">
                 {/* Search Input + Aa / .* Toggles */}
                 <div className="space-y-1.5 border-b border-[#262c36] bg-[#161b22]/60 p-2">
@@ -1312,6 +1870,97 @@ export function WriteView({
               </div>
             ) : (
               <>
+            {/* Compact File Actions Bar */}
+            <div className="flex items-center justify-between border-b border-[#262c36] bg-[#11161f] px-2.5 py-1.5">
+              <span className="text-[10.5px] font-medium text-[#8b949e]">
+                {t('write.filesTitle')}
+              </span>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  data-write-upload-btn="true"
+                  disabled={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={t('write.uploadFiles')}
+                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-50"
+                >
+                  {uploading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-write-mkdir-btn="true"
+                  onClick={() => {
+                    setCreatingFolder((v) => !v)
+                    setCreatingFile(false)
+                  }}
+                  title={t('write.newFolder')}
+                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingFile((v) => !v)
+                    setCreatingFolder(false)
+                  }}
+                  title={t('write.newFile')}
+                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                >
+                  <FilePlus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingTree}
+                  onClick={() => void refreshFileTree(false)}
+                  title={t('topbar.refresh')}
+                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Inline + New Folder Input */}
+            {creatingFolder && (
+              <form
+                onSubmit={handleCreateFolder}
+                className="space-y-1.5 border-b border-[#262c36] bg-[#161b22] p-2.5"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderPath}
+                  onChange={(e) => setNewFolderPath(e.target.value)}
+                  placeholder={t('write.newFolderPlaceholder')}
+                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 font-mono text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingFolder(false)
+                      setNewFolderPath('')
+                    }}
+                    className="rounded px-2 py-0.5 text-[10px] text-[#8b949e] hover:text-[#e6edf3]"
+                  >
+                    {t('repoModal.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!newFolderPath.trim() || submittingFolder}
+                    className="rounded bg-sky-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    {t('write.createBtn')}
+                  </button>
+                </div>
+              </form>
+            )}
+
             {/* Inline + New File Input */}
             {creatingFile && (
               <form
@@ -1358,24 +2007,56 @@ export function WriteView({
                 <div className="space-y-0.5">
                   {files.tex_files.map((f) => {
                     const active = activeFile === f
+                    const isMain = mainTex === f
                     return (
-                      <button
+                      <div
                         key={f}
-                        type="button"
-                        data-write-file={f}
-                        onClick={() => handleSelectFile(f)}
-                        title={f}
-                        className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono transition ${
+                        className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
                           active
                             ? 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
                             : 'text-[#c9d1d9] hover:bg-[#161b22]'
                         }`}
                       >
-                        <FileCode2
-                          className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-sky-300' : 'text-[#6e7681]'}`}
-                        />
-                        <span className="truncate">{f}</span>
-                      </button>
+                        <button
+                          type="button"
+                          data-write-file={f}
+                          onClick={() => handleSelectFile(f)}
+                          title={f}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
+                        >
+                          <FileCode2
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-sky-300' : 'text-[#6e7681]'
+                            }`}
+                          />
+                          <span className="truncate">{f}</span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            type="button"
+                            data-write-rename={f}
+                            onClick={() => openRenameDialog(f)}
+                            title={t('write.renameFile')}
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-write-delete={f}
+                            disabled={isMain}
+                            onClick={() => {
+                              if (!isMain) setDeleteTarget(f)
+                            }}
+                            title={
+                              isMain ? t('write.deleteProtectedMain') : t('write.deleteFile')
+                            }
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
                     )
                   })}
                 </div>
@@ -1391,23 +2072,49 @@ export function WriteView({
                     {files.bib_files.map((f) => {
                       const active = activeFile === f
                       return (
-                        <button
+                        <div
                           key={f}
-                          type="button"
-                          data-write-file={f}
-                          onClick={() => handleSelectFile(f)}
-                          title={f}
-                          className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono transition ${
+                          className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
                             active
                               ? 'bg-cyan-500/20 font-semibold text-cyan-200 ring-1 ring-cyan-500/35'
                               : 'text-[#c9d1d9] hover:bg-[#161b22]'
                           }`}
                         >
-                          <BookMarked
-                            className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-cyan-300' : 'text-[#6e7681]'}`}
-                          />
-                          <span className="truncate">{f}</span>
-                        </button>
+                          <button
+                            type="button"
+                            data-write-file={f}
+                            onClick={() => handleSelectFile(f)}
+                            title={f}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
+                          >
+                            <BookMarked
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                active ? 'text-cyan-300' : 'text-[#6e7681]'
+                              }`}
+                            />
+                            <span className="truncate">{f}</span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                            <button
+                              type="button"
+                              data-write-rename={f}
+                              onClick={() => openRenameDialog(f)}
+                              title={t('write.renameFile')}
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-write-delete={f}
+                              onClick={() => setDeleteTarget(f)}
+                              title={t('write.deleteFile')}
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
                       )
                     })}
                   </div>
@@ -1424,30 +2131,57 @@ export function WriteView({
                     {files.other_files!.map((f) => {
                       const active = activeFile === f
                       return (
-                        <button
+                        <div
                           key={f}
-                          type="button"
-                          data-write-file={f}
-                          onClick={() => handleSelectFile(f)}
-                          title={f}
-                          className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono transition ${
+                          className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
                             active
                               ? 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
                               : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
                           }`}
                         >
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#6e7681]" />
-                          <span className="truncate">{f}</span>
-                        </button>
+                          <button
+                            type="button"
+                            data-write-file={f}
+                            onClick={() => handleSelectFile(f)}
+                            title={f}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left font-mono"
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0 text-[#6e7681]" />
+                            <span className="truncate">{f}</span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                            <button
+                              type="button"
+                              data-write-rename={f}
+                              onClick={() => openRenameDialog(f)}
+                              title={t('write.renameFile')}
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-write-delete={f}
+                              onClick={() => setDeleteTarget(f)}
+                              title={t('write.deleteFile')}
+                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
                       )
                     })}
                   </div>
                 </div>
               )}
 
-              {/* Read-only Figures */}
+              {/* Figures & Assets (Drag target defaults to preferredFiguresDir) */}
               {(files.figure_files?.length ?? 0) > 0 && (
-                <div>
+                <div
+                  onDragEnter={() => setDropTargetDir(preferredFiguresDir)}
+                  onDragOver={() => setDropTargetDir(preferredFiguresDir)}
+                >
                   <div className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6e7681]">
                     {t('write.groupFigures')} ({files.figure_files!.length})
                   </div>
@@ -1455,7 +2189,7 @@ export function WriteView({
                     {files.figure_files!.map((fig) => (
                       <div
                         key={fig}
-                        className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1 transition ${
+                        className={`group flex items-center justify-between gap-1 rounded-md px-1.5 py-1 transition ${
                           previewFigure === fig
                             ? 'bg-purple-500/15 text-purple-200'
                             : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
@@ -1471,18 +2205,47 @@ export function WriteView({
                           <FileImage className="h-3.5 w-3.5 shrink-0 text-purple-400/80" />
                           <span className="truncate">{fig}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyIncludeGraphics(fig)}
-                          title={t('write.copyInclude')}
-                          className="shrink-0 rounded p-0.5 text-[#6e7681] opacity-70 hover:bg-[#21262d] hover:text-sky-300 group-hover:opacity-100"
-                        >
-                          {copiedFigure === fig ? (
-                            <Check className="h-3 w-3 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            type="button"
+                            data-write-insert-fig={fig}
+                            onClick={() => handleInsertIncludeGraphics(fig)}
+                            title={t('write.insertInclude')}
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
+                          >
+                            <Code2 className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyIncludeGraphics(fig)}
+                            title={t('write.copyInclude')}
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                          >
+                            {copiedFigure === fig ? (
+                              <Check className="h-3 w-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-write-rename={fig}
+                            onClick={() => openRenameDialog(fig)}
+                            title={t('write.renameFile')}
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-write-delete={fig}
+                            onClick={() => setDeleteTarget(fig)}
+                            title={t('write.deleteFile')}
+                            className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1884,6 +2647,197 @@ export function WriteView({
           </div>
         )}
       </div>
+
+      {/* Rename / Move File Modal */}
+      {renameTarget && (
+        <div
+          data-write-rename-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRenameTarget(null)
+          }}
+        >
+          <form
+            onSubmit={handleSubmitRename}
+            className="w-full max-w-md space-y-4 rounded-xl border border-[#30363d] bg-[#161b22] p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#e6edf3]">
+                {t('write.renameModalTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <div className="mb-1 text-[11px] text-[#8b949e]">{t('write.renameOldPath')}</div>
+                <div className="rounded border border-[#262c36] bg-[#0d1117] px-2.5 py-1.5 font-mono text-[#8b949e]">
+                  {renameTarget}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[#c9d1d9]">
+                  {t('write.renameNewPath')}
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={renameNewPath}
+                  onChange={(e) => setRenameNewPath(e.target.value)}
+                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-[#262c36] bg-[#0d1117] p-2.5">
+                <input
+                  type="checkbox"
+                  checked={renameUpdateRefs}
+                  onChange={(e) => setRenameUpdateRefs(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-[#30363d] accent-sky-500"
+                />
+                <div>
+                  <div className="font-medium text-[#e6edf3]">{t('write.renameUpdateRefs')}</div>
+                  <div className="mt-0.5 text-[10.5px] text-[#8b949e]">
+                    {t('write.renameUpdateRefsHint')}
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs text-[#c9d1d9] hover:text-[#e6edf3]"
+              >
+                {t('repoModal.cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={!renameNewPath.trim() || submittingRename}
+                className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {submittingRename && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {submittingRename ? t('write.renaming') : t('write.renameSubmit')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete File Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          data-write-delete-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null)
+          }}
+        >
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-red-500/35 bg-[#161b22] p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-red-200">
+                {t('write.deleteModalTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-[#c9d1d9]">
+              <p>{t('write.deleteConfirmDesc')}</p>
+              <div className="rounded border border-red-500/30 bg-[#0d1117] px-3 py-2 font-mono text-red-200">
+                {deleteTarget}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs text-[#c9d1d9] hover:text-[#e6edf3]"
+              >
+                {t('repoModal.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={submittingDelete}
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {submittingDelete && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {submittingDelete ? t('write.deleting') : t('write.deleteSubmit')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Upload 409 Conflict Overwrite Modal */}
+      {uploadConflict && (
+        <div
+          data-write-conflict-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setUploadConflict(null)
+          }}
+        >
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-amber-500/40 bg-[#161b22] p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-amber-200">
+                {t('write.conflictTitle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setUploadConflict(null)}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-[#c9d1d9]">
+              <p>{t('write.conflictDesc')}</p>
+              <div className="rounded border border-amber-500/30 bg-[#0d1117] px-3 py-2 font-mono text-[11px] text-amber-200">
+                {uploadConflict.detail}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUploadConflict(null)}
+                className="rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs text-[#c9d1d9] hover:text-[#e6edf3]"
+              >
+                {t('repoModal.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() =>
+                  void performUpload(uploadConflict.files, uploadConflict.directory, true)
+                }
+                className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t('write.conflictOverwrite')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -21,22 +21,33 @@ import type {
   CreateReviewRequestPayload,
   CreateReviewRequestResponse,
   CreateRulePayload,
+  DeleteFileResponse,
   DismissByRuleResponse,
   DispatchPendingResponse,
   ExportPersonaResponse,
+  ExportPreviewResponse,
+  ExportZipPayload,
   FileContextResponse,
+  GitCommitDetailResponse,
+  GitDiffResponse,
+  GitHistoryResponse,
+  GitMilestoneResponse,
+  GitRestoreResponse,
   ImportPersonaPayload,
   InverseSyncTexBoxResponse,
   InverseSyncTexResponse,
   Issue,
   IssueKind,
   IssueStatus,
+  MkdirResponse,
   PaperRepo,
   PaperTemplate,
   PRProposal,
   RejectPRResponse,
+  RenameFileResponse,
   RepoFileContent,
   RepoFilesResponse,
+  RepoOutlineResponse,
   RepoOverview,
   RepoSearchResponse,
   RepoSymbolsResponse,
@@ -50,6 +61,7 @@ import type {
   StyleRule,
   TexStatus,
   UpdatePersonaPayload,
+  UploadFilesResponse,
 } from '../types'
 
 class ApiError extends Error {
@@ -594,6 +606,196 @@ export const api = {
         body: JSON.stringify({ model }),
       },
     )
+  },
+
+  // Tier 2: Document Outline
+  getRepoOutline(repoId: string): Promise<RepoOutlineResponse> {
+    return request<RepoOutlineResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/outline`,
+    )
+  },
+
+  // Tier 2: Image & Asset Management
+  async uploadRepoFiles(
+    repoId: string,
+    files: File[],
+    directory = '',
+    overwrite = false,
+  ): Promise<UploadFilesResponse> {
+    const form = new FormData()
+    for (const f of files) {
+      form.append('files', f)
+    }
+    if (directory) form.append('directory', directory)
+    form.append('overwrite', overwrite ? 'true' : 'false')
+
+    const res = await fetch(
+      `/api/repos/${encodeURIComponent(repoId)}/files/upload`,
+      {
+        method: 'POST',
+        body: form,
+      },
+    )
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (typeof data?.detail === 'string') {
+          detail = data.detail
+        } else if (data?.detail) {
+          detail = JSON.stringify(data.detail)
+        }
+      } catch {
+        // fallback to status code
+      }
+      throw new ApiError(res.status, detail)
+    }
+    return (await res.json()) as UploadFilesResponse
+  },
+
+  renameRepoFile(
+    repoId: string,
+    oldPath: string,
+    newPath: string,
+    updateReferences = true,
+  ): Promise<RenameFileResponse> {
+    return request<RenameFileResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/files/rename`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          old_path: oldPath,
+          new_path: newPath,
+          update_references: updateReferences,
+        }),
+      },
+    )
+  },
+
+  deleteRepoFile(repoId: string, path: string): Promise<DeleteFileResponse> {
+    const qs = new URLSearchParams({ path }).toString()
+    return request<DeleteFileResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/files?${qs}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  mkdirRepo(repoId: string, path: string): Promise<MkdirResponse> {
+    return request<MkdirResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/files/mkdir`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ path }),
+      },
+    )
+  },
+
+  // Tier 2: Visual Git History Timeline & Milestones
+  getGitHistory(repoId: string, limit = 40): Promise<GitHistoryResponse> {
+    const qs = new URLSearchParams({ limit: String(limit) }).toString()
+    return request<GitHistoryResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/history?${qs}`,
+    )
+  },
+
+  getGitCommit(repoId: string, commitHash: string): Promise<GitCommitDetailResponse> {
+    return request<GitCommitDetailResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/commit/${encodeURIComponent(commitHash)}`,
+    )
+  },
+
+  getGitDiff(
+    repoId: string,
+    commitHash: string,
+    path: string,
+    compareTo: 'parent' | 'working' = 'parent',
+  ): Promise<GitDiffResponse> {
+    const qs = new URLSearchParams({
+      commit: commitHash,
+      path,
+      compare_to: compareTo,
+    }).toString()
+    return request<GitDiffResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/diff?${qs}`,
+    )
+  },
+
+  restoreGitFile(
+    repoId: string,
+    commit: string,
+    path: string,
+  ): Promise<GitRestoreResponse> {
+    return request<GitRestoreResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ commit, path }),
+      },
+    )
+  },
+
+  createGitMilestone(
+    repoId: string,
+    message: string,
+    tag?: string | null,
+  ): Promise<GitMilestoneResponse> {
+    return request<GitMilestoneResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/milestone`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          message,
+          tag: tag && tag.trim() ? tag.trim() : null,
+        }),
+      },
+    )
+  },
+
+  // Tier 2: Clean Submission / arXiv Zip Export
+  getExportPreview(
+    repoId: string,
+    opts?: { stripComments?: boolean; includeBbl?: boolean },
+  ): Promise<ExportPreviewResponse> {
+    const qs = new URLSearchParams({
+      strip_comments: opts?.stripComments ? 'true' : 'false',
+      include_bbl: opts?.includeBbl === false ? 'false' : 'true',
+    }).toString()
+    return request<ExportPreviewResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/export/preview?${qs}`,
+    )
+  },
+
+  async downloadExportZip(
+    repoId: string,
+    payload: ExportZipPayload,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(
+      `/api/repos/${encodeURIComponent(repoId)}/export/zip`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    )
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (typeof data?.detail === 'string') {
+          detail = data.detail
+        } else if (data?.detail) {
+          detail = JSON.stringify(data.detail)
+        }
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, detail)
+    }
+    const cd = res.headers.get('content-disposition') ?? ''
+    const match = cd.match(/filename="?([^";]+)"?/i)
+    const filename = match?.[1] ?? 'paper-submission.zip'
+    const blob = await res.blob()
+    return { blob, filename }
   },
 }
 

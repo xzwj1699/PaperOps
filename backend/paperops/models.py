@@ -235,6 +235,33 @@ class FileCreateRequest(BaseModel):
     content: str = ""
 
 
+class FileRenameRequest(BaseModel):
+    old_path: str
+    new_path: str
+    update_references: bool = True
+
+
+class FileMkdirRequest(BaseModel):
+    path: str
+
+
+class GitRestoreRequest(BaseModel):
+    commit: str
+    path: str
+
+
+class GitMilestoneRequest(BaseModel):
+    message: str = ""
+    tag: str | None = None
+
+
+class ExportZipRequest(BaseModel):
+    strip_comments: bool = False
+    include_bbl: bool = True
+    exclude_paths: list[str] = Field(default_factory=list)
+    extra_include_paths: list[str] = Field(default_factory=list)
+
+
 class IssueCreateRequest(BaseModel):
     file: str | None = None
     file_path: str | None = None
