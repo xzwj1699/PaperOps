@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
@@ -34,6 +35,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex'
 import {
   AlertTriangle,
   ArrowLeft,
+  Bold,
   BookMarked,
   Check,
   CheckCircle2,
@@ -52,6 +54,7 @@ import {
   FolderPlus,
   Hammer,
   Image as ImageIcon,
+  Italic,
   ListTree,
   Loader2,
   PanelLeftClose,
@@ -60,6 +63,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Sigma,
   Sparkles,
   Table2,
   Trash2,
@@ -69,6 +73,9 @@ import {
   XCircle,
 } from 'lucide-react'
 import { api, ApiError } from '../api/client'
+import { LiveMathBar } from '../components/LiveMathBar'
+import { MathSymbolPopover } from '../components/MathSymbolPopover'
+import { TableBuilderModal } from '../components/TableBuilderModal'
 import type { ToastAction } from '../components/Toast'
 import { useI18n } from '../i18n'
 import type {
@@ -84,9 +91,24 @@ import type {
   WriteJumpTarget,
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
+import {
+  createLatexEditingExtensions,
+  insertLatexEnvironment,
+  toggleLatexComment,
+  wrapSelection,
+  type LatexTemplateEnv,
+} from '../utils/latexCmExtensions'
+import {
+  countLatexWords,
+  extractMathAtCursor,
+  extractZeroArgMacrosFromText,
+  type ExtractedMath,
+} from '../utils/latexEditorUtils'
+import type { LatexSymbolItem } from '../utils/latexSymbols'
 
 const STORAGE_TREE_W_KEY = 'paperops_write_tree_w'
 const STORAGE_TREE_COLLAPSED_KEY = 'paperops_write_tree_collapsed'
+const STORAGE_MATH_PREVIEW_KEY = 'paperops.live_math_preview'
 const DEFAULT_TREE_W = 248
 
 function readNum(key: string, fallback: number, min: number, max: number): number {
@@ -444,6 +466,25 @@ export function WriteView({
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [submittingDelete, setSubmittingDelete] = useState(false)
 
+  // Overleaf-grade Math Symbols, Live KaTeX Preview, Templates & Table Builder
+  const [symbolPopoverOpen, setSymbolPopoverOpen] = useState(false)
+  const [envMenuOpen, setEnvMenuOpen] = useState(false)
+  const [envMenuCoords, setEnvMenuCoords] = useState<{ top: number; left: number }>({
+    top: 120,
+    left: 300,
+  })
+  const [tableModalOpen, setTableModalOpen] = useState(false)
+  const [mathPreviewEnabled, setMathPreviewEnabled] = useState<boolean>(() =>
+    readBool(STORAGE_MATH_PREVIEW_KEY, true),
+  )
+  const [activeMath, setActiveMath] = useState<ExtractedMath | null>(null)
+  const [wordCounts, setWordCounts] = useState<{ total: number; selected: number }>({
+    total: 0,
+    selected: 0,
+  })
+  const [repoMacros, setRepoMacros] = useState<Record<string, string>>({})
+  const [activeDocMacros, setActiveDocMacros] = useState<Record<string, string>>({})
+
   // Read-only figure preview
   const [previewFigure, setPreviewFigure] = useState<string | null>(null)
   const [copiedFigure, setCopiedFigure] = useState<string | null>(null)
@@ -454,6 +495,10 @@ export function WriteView({
   const editorViewRef = useRef<EditorView | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const symbolsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const envBtnRef = useRef<HTMLButtonElement | null>(null)
+  const envMenuRef = useRef<HTMLDivElement | null>(null)
+  const wordCountTimerRef = useRef<number | null>(null)
   const dragDepthRef = useRef<number>(0)
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
   const savedContentRef = useRef<string>('')
@@ -482,6 +527,46 @@ export function WriteView({
       // ignore
     }
   }, [treeCollapsed])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_MATH_PREVIEW_KEY, mathPreviewEnabled ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [mathPreviewEnabled])
+
+  // Close environment templates dropdown on outside click or Escape & clamp fixed position
+  useEffect(() => {
+    if (!envMenuOpen) return
+    const updatePos = () => {
+      const btn = envBtnRef.current
+      if (!btn) return
+      const rect = btn.getBoundingClientRect()
+      const menuW = 180
+      const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, rect.left))
+      setEnvMenuCoords({ top: rect.bottom + 4, left })
+    }
+    updatePos()
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (envBtnRef.current && target && envBtnRef.current.contains(target)) return
+      if (envMenuRef.current && target && !envMenuRef.current.contains(target)) {
+        setEnvMenuOpen(false)
+      }
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEnvMenuOpen(false)
+    }
+    window.addEventListener('resize', updatePos)
+    window.addEventListener('mousedown', handleClick)
+    window.addEventListener('keydown', handleKey)
+    return () => {
+      window.removeEventListener('resize', updatePos)
+      window.removeEventListener('mousedown', handleClick)
+      window.removeEventListener('keydown', handleKey)
+    }
+  }, [envMenuOpen])
 
   // Guard browser refresh / tab close when there are unsaved LaTeX edits
   useEffect(() => {
@@ -551,16 +636,46 @@ export function WriteView({
   const loadSymbols = useCallback(async () => {
     try {
       const res = await api.getRepoSymbols(repoId)
+      const macrosList = res.macros ?? []
       symbolsRef.current = {
         citations: res.citations ?? [],
         labels: res.labels ?? [],
         figures: res.figures ?? [],
-        macros: res.macros ?? [],
+        macros: macrosList,
       }
+      // Build KaTeX macro map from repo's custom 0-arg macros (read-only lookup of up to 3 macro definition files)
+      const merged: Record<string, string> = {}
+      const macroFiles = Array.from(new Set(macrosList.map((m) => m.file).filter(Boolean))).slice(
+        0,
+        3,
+      )
+      await Promise.all(
+        macroFiles.map(async (mf) => {
+          try {
+            const fileRes = await api.getRepoFile(repoId, mf)
+            Object.assign(merged, extractZeroArgMacrosFromText(fileRes.content))
+          } catch {
+            // ignore unreadable macro file
+          }
+        }),
+      )
+      // Fallback placeholder for any 0-arg macro whose definition used \def or couldn't be parsed
+      for (const m of macrosList) {
+        const key = m.name.startsWith('\\') ? m.name : `\\${m.name}`
+        if (!merged[key]) {
+          merged[key] = `\\text{${key.slice(1)}}`
+        }
+      }
+      setRepoMacros(merged)
     } catch {
       // keep existing symbol index silently if backend endpoint is unavailable
     }
   }, [repoId])
+
+  const katexMacros = useMemo(
+    () => ({ ...repoMacros, ...activeDocMacros }),
+    [repoMacros, activeDocMacros],
+  )
 
   useEffect(() => {
     symbolsRef.current = EMPTY_SYMBOLS
@@ -767,6 +882,7 @@ export function WriteView({
         oneDark,
         GITHUB_DARK_CM_THEME,
         wrapCompartmentRef.current.of(EditorView.lineWrapping),
+        ...createLatexEditingExtensions(),
         keymap.of([
           {
             key: 'Mod-s',
@@ -783,13 +899,34 @@ export function WriteView({
           indentWithTab,
         ]),
         EditorView.updateListener.of((update) => {
+          const docStr = update.state.doc.toString()
           if (update.docChanged) {
-            setDirty(update.state.doc.toString() !== savedContentRef.current)
+            setDirty(docStr !== savedContentRef.current)
+            if (wordCountTimerRef.current !== null) {
+              window.clearTimeout(wordCountTimerRef.current)
+            }
+            wordCountTimerRef.current = window.setTimeout(() => {
+              const total = countLatexWords(docStr)
+              setWordCounts((prev) => (prev.total === total ? prev : { ...prev, total }))
+              if (docStr.includes('newcommand')) {
+                setActiveDocMacros(extractZeroArgMacrosFromText(docStr))
+              }
+              wordCountTimerRef.current = null
+            }, 180)
           }
           if (update.selectionSet || update.docChanged) {
-            const head = update.state.selection.main.head
-            const ln = update.state.doc.lineAt(head).number
+            const sel = update.state.selection.main
+            const ln = update.state.doc.lineAt(sel.head).number
             setCursorLine(ln)
+            setActiveMath(extractMathAtCursor(docStr, sel.head))
+            if (sel.from !== sel.to) {
+              const selCount = countLatexWords(update.state.sliceDoc(sel.from, sel.to))
+              setWordCounts((prev) =>
+                prev.selected === selCount ? prev : { ...prev, selected: selCount },
+              )
+            } else {
+              setWordCounts((prev) => (prev.selected === 0 ? prev : { ...prev, selected: 0 }))
+            }
           }
         }),
       ],
@@ -805,6 +942,10 @@ export function WriteView({
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current)
         flashTimerRef.current = null
+      }
+      if (wordCountTimerRef.current !== null) {
+        window.clearTimeout(wordCountTimerRef.current)
+        wordCountTimerRef.current = null
       }
       view.destroy()
       editorViewRef.current = null
@@ -833,6 +974,9 @@ export function WriteView({
         const res = await api.getRepoFile(repoId, path)
         savedContentRef.current = res.content
         setDirty(false)
+        setWordCounts({ total: countLatexWords(res.content), selected: 0 })
+        setActiveDocMacros(extractZeroArgMacrosFromText(res.content))
+        setActiveMath(null)
         const view = editorViewRef.current
         if (view) {
           view.dispatch({
@@ -970,6 +1114,26 @@ export function WriteView({
       effects: EditorView.scrollIntoView(from + snippet.length, { y: 'center' }),
     })
     view.focus()
+  }, [])
+
+  const handleInsertMathSymbol = useCallback(
+    (sym: LatexSymbolItem) => {
+      const view = editorViewRef.current
+      if (!view) return
+      if (sym.wrap) {
+        wrapSelection(view, sym.wrap[0], sym.wrap[1])
+      } else {
+        insertTextAtCursor(sym.cmd)
+      }
+    },
+    [insertTextAtCursor],
+  )
+
+  const handleInsertEnvTemplate = useCallback((env: LatexTemplateEnv) => {
+    const view = editorViewRef.current
+    if (!view) return
+    setEnvMenuOpen(false)
+    insertLatexEnvironment(view, env)
   }, [])
 
   const handleSave = useCallback(
@@ -2477,6 +2641,215 @@ export function WriteView({
           </div>
         </div>
 
+        {/* Compact Formatting Micro-Bar (single h-8 row; scrollable left tools + non-overlapping right cluster) */}
+        <div
+          data-write-format-bar="true"
+          className={
+            previewFigure
+              ? 'hidden'
+              : 'flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[#262c36] bg-[#11161f] px-2.5 text-[11px]'
+          }
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <button
+              type="button"
+              data-fmt-bold="true"
+              disabled={!activeFile}
+              onClick={() => {
+                if (editorViewRef.current) wrapSelection(editorViewRef.current, '\\textbf{', '}')
+              }}
+              title={t('write.fmtBold')}
+              className="inline-flex h-6 w-5.5 shrink-0 items-center justify-center rounded text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-sky-300 disabled:opacity-40"
+            >
+              <Bold className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-fmt-italic="true"
+              disabled={!activeFile}
+              onClick={() => {
+                if (editorViewRef.current) wrapSelection(editorViewRef.current, '\\textit{', '}')
+              }}
+              title={t('write.fmtItalic')}
+              className="inline-flex h-6 w-5.5 shrink-0 items-center justify-center rounded text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-sky-300 disabled:opacity-40"
+            >
+              <Italic className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-fmt-code="true"
+              disabled={!activeFile}
+              onClick={() => {
+                if (editorViewRef.current) wrapSelection(editorViewRef.current, '\\texttt{', '}')
+              }}
+              title={t('write.fmtCode')}
+              className="inline-flex h-6 w-5.5 shrink-0 items-center justify-center rounded text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-sky-300 disabled:opacity-40"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-fmt-math="true"
+              disabled={!activeFile}
+              onClick={() => {
+                if (editorViewRef.current) wrapSelection(editorViewRef.current, '$', '$')
+              }}
+              title={t('write.fmtMath')}
+              className="inline-flex h-6 w-5.5 shrink-0 items-center justify-center rounded font-mono text-xs font-bold text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-indigo-300 disabled:opacity-40"
+            >
+              $
+            </button>
+            <button
+              type="button"
+              data-fmt-comment="true"
+              disabled={!activeFile}
+              onClick={() => {
+                if (editorViewRef.current) toggleLatexComment(editorViewRef.current)
+              }}
+              title={t('write.fmtComment')}
+              className="inline-flex h-6 w-5.5 shrink-0 items-center justify-center rounded font-mono text-xs font-bold text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-amber-300 disabled:opacity-40"
+            >
+              %
+            </button>
+
+            <span className="mx-1 h-4 w-px shrink-0 bg-[#262c36]" />
+
+            {/* ∑ Symbols Popover Trigger */}
+            <button
+              ref={symbolsBtnRef}
+              type="button"
+              data-write-symbols-btn="true"
+              disabled={!activeFile}
+              onClick={() => {
+                setSymbolPopoverOpen((v) => !v)
+                setEnvMenuOpen(false)
+              }}
+              className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition disabled:opacity-40 ${
+                symbolPopoverOpen
+                  ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-500/45'
+                  : 'text-[#c9d1d9] hover:bg-[#21262d] hover:text-indigo-200'
+              }`}
+            >
+              <Sigma className="h-3.5 w-3.5 text-indigo-400" />
+              <span>{t('write.fmtSymbols')}</span>
+            </button>
+
+            <MathSymbolPopover
+              open={symbolPopoverOpen}
+              anchorRef={symbolsBtnRef}
+              onClose={() => setSymbolPopoverOpen(false)}
+              onSelectSymbol={handleInsertMathSymbol}
+            />
+
+            {/* Environment Templates Dropdown */}
+            <button
+              ref={envBtnRef}
+              type="button"
+              data-write-env-btn="true"
+              disabled={!activeFile}
+              onClick={() => {
+                setEnvMenuOpen((v) => !v)
+                setSymbolPopoverOpen(false)
+              }}
+              className={`inline-flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 font-medium transition disabled:opacity-40 ${
+                envMenuOpen
+                  ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
+                  : 'text-[#c9d1d9] hover:bg-[#21262d] hover:text-[#e6edf3]'
+              }`}
+            >
+              <span>{t('write.fmtEnv')}</span>
+              <ChevronDown className="h-3 w-3 text-[#8b949e]" />
+            </button>
+
+            {envMenuOpen &&
+              createPortal(
+                <div
+                  ref={envMenuRef}
+                  data-write-env-menu="true"
+                  style={{
+                    position: 'fixed',
+                    top: `${envMenuCoords.top}px`,
+                    left: `${envMenuCoords.left}px`,
+                  }}
+                  className="z-50 w-44 overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl"
+                >
+                  {(
+                    [
+                      { id: 'equation', desc: '单行编号公式' },
+                      { id: 'align', desc: '多行对齐公式' },
+                      { id: 'itemize', desc: '无序列表' },
+                      { id: 'enumerate', desc: '有序列表' },
+                      { id: 'figure', desc: '单栏图片' },
+                      { id: 'figure*', desc: '双栏通栏图片' },
+                    ] as Array<{ id: LatexTemplateEnv; desc: string }>
+                  ).map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      data-write-env-option={tpl.id}
+                      onClick={() => handleInsertEnvTemplate(tpl.id)}
+                      className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left transition hover:bg-[#21262d]"
+                    >
+                      <span className="font-mono text-[11px] font-semibold text-sky-300">
+                        {tpl.id}
+                      </span>
+                      <span className="text-[10px] text-[#8b949e]">
+                        {lang === 'en' ? `\\begin{${tpl.id}}` : tpl.desc}
+                      </span>
+                    </button>
+                  ))}
+                </div>,
+                document.body,
+              )}
+
+            {/* Booktabs Table Builder Trigger */}
+            <button
+              type="button"
+              data-write-table-btn="true"
+              disabled={!activeFile}
+              onClick={() => {
+                setSymbolPopoverOpen(false)
+                setEnvMenuOpen(false)
+                setTableModalOpen(true)
+              }}
+              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-40"
+            >
+              <Table2 className="h-3.5 w-3.5 text-emerald-400" />
+              <span>{t('write.fmtTable')}</span>
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 border-l border-[#262c36] pl-2">
+            {activeFile && (
+              <span
+                data-write-word-count="true"
+                className="shrink-0 whitespace-nowrap font-mono text-[10.5px] text-[#8b949e]"
+              >
+                {wordCounts.selected > 0
+                  ? t('write.wordCountSelected', {
+                      sel: wordCounts.selected,
+                      total: wordCounts.total,
+                    })
+                  : t('write.wordCount', { n: wordCounts.total })}
+              </span>
+            )}
+
+            <button
+              type="button"
+              data-write-math-preview-toggle="true"
+              onClick={() => setMathPreviewEnabled((v) => !v)}
+              className={`inline-flex h-5.5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 text-[10px] font-medium transition ${
+                mathPreviewEnabled
+                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                  : 'border-[#30363d] bg-[#161b22] text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              <Sigma className="h-2.5 w-2.5" />
+              {t('write.fmtMathPreview')}
+            </button>
+          </div>
+        </div>
+
         {/* CodeMirror 6 Mount Area (kept mounted when previewFigure is active to preserve unsaved edits & cursor) */}
         <div
           className={
@@ -2502,6 +2875,16 @@ export function WriteView({
             className={`h-full w-full ${fileError ? 'hidden' : ''}`}
           />
         </div>
+
+        {/* Live KaTeX Math Preview Strip (docked cleanly above Diagnostics Drawer) */}
+        {!previewFigure && (
+          <LiveMathBar
+            math={activeMath}
+            enabled={mathPreviewEnabled}
+            macros={katexMacros}
+            onDisable={() => setMathPreviewEnabled(false)}
+          />
+        )}
 
         {/* Clickable Compile Diagnostics Drawer */}
         {!previewFigure && (
@@ -2784,6 +3167,20 @@ export function WriteView({
           </div>
         </div>
       )}
+
+      {/* Booktabs Table Builder Modal */}
+      <TableBuilderModal
+        open={tableModalOpen}
+        onClose={() => setTableModalOpen(false)}
+        onInsertLatex={(latex) => {
+          insertTextAtCursor(latex)
+          onToast(
+            'success',
+            lang === 'en' ? 'Inserted booktabs table at cursor' : '已将三线表插入到光标处',
+          )
+        }}
+        onToast={onToast}
+      />
 
       {/* Upload 409 Conflict Overwrite Modal */}
       {uploadConflict && (
