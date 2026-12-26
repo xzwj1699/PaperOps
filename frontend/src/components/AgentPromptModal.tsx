@@ -267,7 +267,7 @@ export function AgentPromptModal({
                 <button
                   type="button"
                   onClick={() => setIssueIds([])}
-                  className="ml-0.5 hover:text-white"
+                  className="ml-0.5 hover:text-[#e6edf3]"
                   title={lang === 'en' ? 'Clear linked issues' : '清空关联 Issues'}
                 >
                   ×

@@ -212,7 +212,7 @@ export function ChangeReceiptCard({
                           loading="lazy"
                           className="mx-auto max-h-56 w-full object-contain"
                         />
-                        <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
+                        <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
                           <Maximize2 className="h-2.5 w-2.5" />
                           {t('img.zoom')}
                         </span>
@@ -242,7 +242,7 @@ export function ChangeReceiptCard({
                           loading="lazy"
                           className="mx-auto max-h-56 w-full object-contain"
                         />
-                        <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
+                        <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white opacity-0 transition group-hover:opacity-100">
                           <Maximize2 className="h-2.5 w-2.5" />
                           {t('img.zoom')}
                         </span>
@@ -302,7 +302,7 @@ export function ChangeReceiptCard({
             aria-modal="true"
             data-figure-lightbox="true"
             onClick={() => setLightbox(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-5 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-5 backdrop-blur-sm"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -325,7 +325,7 @@ export function ChangeReceiptCard({
                   <button
                     type="button"
                     onClick={() => setLightbox(null)}
-                    className="rounded-md border border-[#30363d] bg-[#21262d] p-1 text-[#c9d1d9] hover:text-white"
+                    className="rounded-md border border-[#30363d] bg-[#21262d] p-1 text-[#c9d1d9] hover:text-[#e6edf3]"
                   >
                     <X className="h-4 w-4" />
                   </button>

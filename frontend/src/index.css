@@ -1,24 +1,25 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
+@import "./themes.css";
 
 @layer base {
   :root {
     color-scheme: dark;
-    --bg-canvas: #0d1117;
-    --bg-subtle: #161b22;
-    --bg-elevated: #1c222d;
-    --border-default: #30363d;
-    --border-muted: #21262d;
+    --bg-canvas: var(--po-bg-canvas);
+    --bg-subtle: var(--po-bg-surface);
+    --bg-elevated: var(--po-bg-elevated);
+    --border-default: var(--po-border-strong);
+    --border-muted: var(--po-border-muted);
   }
 
   * {
-    border-color: #262c36;
+    border-color: var(--po-border);
   }
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    background-color: #0d1117;
-    color: #e6edf3;
+    background-color: var(--po-bg-canvas);
+    color: var(--po-text-primary);
     overflow: hidden;
   }
 
@@ -38,41 +39,41 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2b323d;
+  background: var(--po-scrollbar);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #424b59;
+  background: var(--po-scrollbar-hover);
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
-/* GitHub PR Diff styling */
+/* GitHub PR Diff styling (theme-aware for both light & dark) */
 .diff-del-bg {
-  background-color: rgba(248, 81, 73, 0.14);
+  background-color: var(--po-diff-del-bg);
 }
 .diff-del-gutter {
-  background-color: rgba(248, 81, 73, 0.24);
-  color: #ffa198;
+  background-color: var(--po-diff-del-gutter);
+  color: var(--po-diff-del-gutter-fg);
 }
 .diff-del-word {
-  background-color: rgba(248, 81, 73, 0.42);
+  background-color: var(--po-diff-del-word);
   border-radius: 2px;
   padding: 0 1px;
 }
 
 .diff-add-bg {
-  background-color: rgba(46, 160, 67, 0.14);
+  background-color: var(--po-diff-add-bg);
 }
 .diff-add-gutter {
-  background-color: rgba(46, 160, 67, 0.24);
-  color: #7ee787;
+  background-color: var(--po-diff-add-gutter);
+  color: var(--po-diff-add-gutter-fg);
 }
 .diff-add-word {
-  background-color: rgba(46, 160, 67, 0.42);
+  background-color: var(--po-diff-add-word);
   border-radius: 2px;
   padding: 0 1px;
 }

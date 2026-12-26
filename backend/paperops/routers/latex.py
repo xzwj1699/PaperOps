@@ -1,0 +1,281 @@
+"""LaTeX compilation, TeX status, PDF serving, SyncTeX, symbols, outline, and audit routes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from ..models import (
+    CompileReport,
+    CompileRequest,
+    ContextLine,
+    FileContextResponse,
+    HighlightBox,
+    InverseSyncTexBoxResponse,
+    InverseSyncTexResponse,
+)
+from ..rules import load_all_rules
+from ..tex import (
+    compile_repo,
+    discover_tex_environment,
+    estimate_pdf_page,
+    extract_document_outline,
+    extract_repo_symbols,
+    extract_section_title_for_line,
+    find_existing_pdf,
+    open_local_pdf,
+    pdf_box_to_tex_range,
+    pdf_to_tex_location,
+    tex_to_pdf_boxes,
+)
+from .deps import AppContext, run_audits_safe
+
+
+def build_router(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/api/tex/status")
+    def get_tex_status() -> dict[str, Any]:
+        return discover_tex_environment()
+
+    @router.post("/api/repos/{repo_id}/audit")
+    def run_audit(
+        repo_id: str,
+        check_dblp: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+
+        rules = load_all_rules(ctx.current_data_dir())
+        raw_issues = run_audits_safe(repo, rules, check_dblp=check_dblp)
+        created, total_open = store.upsert_audit_issues(repo_id, raw_issues)
+        store.sync_sections(repo)
+        return {
+            "created": created,
+            "total_open": total_open,
+            "scanned_findings": len(raw_issues),
+        }
+
+    @router.post("/api/repos/{repo_id}/compile", response_model=CompileReport)
+    def run_compile(
+        repo_id: str,
+        check_only: bool = Query(default=False),
+        body: CompileRequest | None = None,
+    ) -> CompileReport:
+        store, repo = ctx.require_repo(repo_id)
+
+        effective_check_only = check_only or bool(body.check_only if body else False)
+        engine = body.engine if body else "auto"
+        report = compile_repo(
+            repo,
+            check_only=effective_check_only,
+            engine=engine,
+            data_dir=ctx.current_data_dir(),
+        )
+        store.save_compile_report(report)
+        tex_status = discover_tex_environment()
+        return report.model_copy(update={"tex_status": tex_status})
+
+    @router.post("/api/repos/{repo_id}/open-pdf")
+    def open_repo_pdf(repo_id: str) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+        resolved_pdf = ctx.resolve_safe_repo_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        pdf_path = str(resolved_pdf)
+        opened = open_local_pdf(pdf_path)
+        return {"opened": opened, "pdf_path": pdf_path}
+
+    @router.get("/api/repos/{repo_id}/pdf")
+    def get_repo_pdf(repo_id: str) -> FileResponse:
+        store, repo = ctx.require_repo(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+        resolved_pdf = ctx.resolve_safe_repo_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        return FileResponse(
+            str(resolved_pdf),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{resolved_pdf.name}"',
+                "Cache-Control": "no-cache",
+            },
+        )
+
+    @router.get("/api/repos/{repo_id}/context", response_model=FileContextResponse)
+    def get_file_context(
+        repo_id: str,
+        file: str = Query(..., min_length=1),
+        line_start: int = Query(default=1, ge=1),
+        line_end: int | None = Query(default=None, ge=1),
+        radius: int = Query(default=10, ge=0, le=100),
+    ) -> FileContextResponse:
+        store, repo = ctx.require_repo(repo_id)
+
+        repo_root = Path(repo.path).expanduser().resolve()
+        candidate = (repo_root / file).resolve()
+        try:
+            rel_clean = candidate.relative_to(repo_root).as_posix()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid file path outside repository root: {file}",
+            ) from exc
+
+        if not candidate.is_file():
+            raise HTTPException(
+                status_code=404, detail=f"File not found in repository: {file}"
+            )
+
+        all_lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+        total_lines = len(all_lines)
+        resolved_start = min(max(1, line_start), max(1, total_lines))
+        resolved_end = min(
+            max(resolved_start, line_end if line_end is not None else resolved_start),
+            max(1, total_lines),
+        )
+
+        ctx_start = max(1, resolved_start - radius)
+        ctx_end = min(total_lines, resolved_end + radius)
+        context_lines = [
+            ContextLine(
+                num=idx,
+                text=all_lines[idx - 1],
+                highlight=(resolved_start <= idx <= resolved_end),
+            )
+            for idx in range(ctx_start, ctx_end + 1)
+        ]
+
+        section_title = extract_section_title_for_line(all_lines, resolved_start)
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        total_pages = last_compile.pages if last_compile else None
+
+        estimated_page = estimate_pdf_page(
+            repo=repo,
+            rel_file=rel_clean,
+            line_start=resolved_start,
+            file_lines=all_lines,
+            section_title=section_title,
+            pdf_path=pdf_path_obj,
+            total_pages=total_pages,
+        )
+
+        raw_boxes = (
+            tex_to_pdf_boxes(
+                repo_path=repo.path,
+                rel_file=rel_clean,
+                line_start=resolved_start,
+                line_end=resolved_end,
+                pdf_path=pdf_path_obj,
+                main_tex=repo.main_tex,
+            )
+            if pdf_path_obj is not None
+            else []
+        )
+        highlight_boxes = [HighlightBox(**b) for b in raw_boxes]
+        if highlight_boxes and estimated_page is None:
+            estimated_page = highlight_boxes[0].page
+
+        return FileContextResponse(
+            file=rel_clean,
+            line_start=resolved_start,
+            line_end=resolved_end,
+            lines=context_lines,
+            estimated_page=estimated_page,
+            section_title=section_title,
+            pdf_available=(pdf_path_obj is not None),
+            highlight_boxes=highlight_boxes,
+        )
+
+    @router.get(
+        "/api/repos/{repo_id}/synctex/inverse",
+        response_model=InverseSyncTexResponse,
+    )
+    def synctex_inverse(
+        repo_id: str,
+        page: int = Query(..., ge=1),
+        x: float = Query(...),
+        y: float = Query(...),
+        radius: int = Query(default=6, ge=0, le=50),
+    ) -> InverseSyncTexResponse:
+        store, repo = ctx.require_repo(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        result = pdf_to_tex_location(
+            repo_path=repo.path,
+            page=page,
+            x_pt=x,
+            y_pt=y,
+            pdf_path=pdf_path_obj,
+            main_tex=repo.main_tex,
+            context_radius=radius,
+        )
+        return InverseSyncTexResponse(
+            found=bool(result["found"]),
+            file=result["file"],
+            line=result["line"],
+            snippet=result["snippet"],
+            section_title=result["section_title"],
+            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+            box=HighlightBox(**result["box"]) if result["box"] else None,
+        )
+
+    @router.get(
+        "/api/repos/{repo_id}/synctex/inverse-box",
+        response_model=InverseSyncTexBoxResponse,
+    )
+    def synctex_inverse_box(
+        repo_id: str,
+        page: int = Query(..., ge=1),
+        x1: float = Query(...),
+        y1: float = Query(...),
+        x2: float = Query(...),
+        y2: float = Query(...),
+        radius: int = Query(default=6, ge=0, le=50),
+    ) -> InverseSyncTexBoxResponse:
+        store, repo = ctx.require_repo(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+        pdf_path_obj = find_existing_pdf(
+            repo, last_compile.pdf_path if last_compile else None
+        )
+        result = pdf_box_to_tex_range(
+            repo_path=repo.path,
+            page=page,
+            x1=x1,
+            y1=y1,
+            x2=x2,
+            y2=y2,
+            pdf_path=pdf_path_obj,
+            main_tex=repo.main_tex,
+            radius=radius,
+        )
+        return InverseSyncTexBoxResponse(
+            found=bool(result["found"]),
+            file=result["file"],
+            line_start=result["line_start"],
+            line_end=result["line_end"],
+            snippet=result["snippet"],
+            section_title=result["section_title"],
+            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+            box=HighlightBox(**result["box"]) if result["box"] else None,
+        )
+
+    @router.get("/api/repos/{repo_id}/symbols")
+    def get_repo_symbols(repo_id: str) -> dict[str, Any]:
+        _, repo = ctx.require_repo(repo_id)
+        return extract_repo_symbols(repo.path, main_tex=repo.main_tex)
+
+    @router.get("/api/repos/{repo_id}/outline")
+    def get_repo_outline(repo_id: str) -> dict[str, Any]:
+        _, repo = ctx.require_repo(repo_id)
+        return extract_document_outline(repo.path, main_tex=repo.main_tex)
+
+    return router

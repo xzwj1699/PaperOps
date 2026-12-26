@@ -9,7 +9,7 @@
 [![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#核心保障)
 [![BYOA MCP + CLI](https://img.shields.io/badge/Agents-BYOA%20%28MCP%20%2B%20CLI%29-8B5CF6.svg)](#bring-your-own-agent-byoa)
 
-[**English**](README.md) | **简体中文**
+[**English**](README.md) | **简体中文** · [**架构文档**](docs/ARCHITECTURE.md) · [**参与贡献**](CONTRIBUTING.md)
 
 </div>
 
@@ -113,11 +113,12 @@ paperops serve --host 127.0.0.1 --port 8789
 
 | 能力 | Overleaf | ChatGPT / 网页大模型 | **PaperOps** |
 | --- | :---: | :---: | :---: |
-| **内置 LaTeX 编辑器 + Day-0 会议模板** | 云端编辑器 | 不支持 | **CodeMirror 6 `写作` 编辑器（`Cmd+S` 编译）+ `paperops new` 模板** |
-| **0-Token LaTeX / BibTeX / DBLP / 双盲体检** | 仅基础语法 | 消耗 Token 且容易漏文件 | **确定性 0-Token 审计 + DBLP 正式版升级** |
-| **审阅期严格只读 + Plan A/B 最小改动 Diff** | 纯手工修改 | 动辄整段重写破坏语感 | **双方案 Side-by-Side / Unified Diff + 一键撤回** |
-| **导师 `git blame` 保护锁** | 不支持 | 不支持 | **改写导师段落超 35% 自动拦截防误覆盖** |
-| **双向 SyncTeX（行级高亮 + PDF 点选批注）** | 仅代码跳转 | 完全不可见排版 PDF | **PDF.js 画布高亮叠加 + 点击即建 Issue** |
+| **Overleaf 级 LaTeX 编辑器 + Day-0 会议模板** | 云端编辑器 | 不支持 | **CodeMirror 6 `写作`（语义补全、大纲、`Cmd+Shift+F`、离线 KaTeX、`booktabs` 建表、Vim）+ `paperops new`** |
+| **多主题、专注模式与 PDF 护眼** | 单一浅色界面 | 基础明暗切换 | **6 套精选主题（`Overleaf` / `暖纸风` / `Midnight` / `VS Code` / `Gemini` / `Obsidian`）+ PDF 护眼/暗色 + 专注模式** |
+| **0-Token LaTeX / BibTeX / DBLP / 双盲体检** | 仅基础语法 | 消耗 Token 且容易漏文件 | **确定性 0-Token 审计 + DBLP 正式版升级 + 干净投稿 ZIP 打包** |
+| **审阅期严格只读 + Plan A/B 最小改动 Diff** | 纯手工修改 | 动辄整段重写破坏语感 | **双方案 Diff + 按文件分组队列 + 自底向上批量应用 + 一键撤回** |
+| **导师 `git blame` 保护锁 + 版本历史** | 付费 Git 同步 | 不支持 | **改写导师段落超 35% 自动拦截 + 内置一键开启 Git、里程碑与差异回溯** |
+| **双向 SyncTeX（行级高亮 + PDF 点选批注）** | 仅代码跳转 | 完全不可见排版 PDF | **PDF.js 画布 + TextLayer 选词复制 + 双指缩放 + 高亮叠加 + 点选建单** |
 | **GitHub 风格 Issue/PR 多轮讨论与实时唤醒** | 静态批注 | 聊天记录与代码割裂 | **Markdown 评论线程 + `paperops watch` / MCP** |
 | **私有个人与导师品味沉淀** | 不支持 | 换对话即遗忘 | **拒稿理由一键沉淀到私有 `~/.paperops/`** |
 | **Bring Your Own Agent（零额外 API 开销）** | 付费插件 | 独立订阅 | **原生 MCP + CLI + 单会话监听复用现有 Agent** |
@@ -165,7 +166,11 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
    - **`审阅线索 (Threads)`**：仅展示高价值的深度讨论（`我的批注` / `AI 深度审稿` / `外部导入`），彻底告别几十条机械规则刷屏！点击顶部 **`✨ 召唤 AI 审稿`** 可自由选择审稿范围（整篇论文或单个 `.tex`）与任意已启用的**审稿角色**（或直接填写自由审稿指令 `focus_note`），通过 `event: "review_request"` 将对应的 `persona_prompts` 实时注入当前 `paperops watch` 会话。
    - **可插拔 Markdown / `SKILL.md` 审稿角色（`角色与规则`）**：内置 4 个跨学科通用角色（`目标会议审稿人`、`逻辑与声明核查`、`写作与去 AI 味`、`魔鬼代言人`），支持私有 `~/.paperops/personas/*.md` 与仓库共享 `.paperops/personas/*.md`，可直接通过 `paperops persona import` 或 Web 界面一键导入任意 GitHub `SKILL.md` / Cursor `.mdc` / Markdown 提示词（仓库 [`presets/personas/`](presets/personas/) 内置 OSDI/SOSP、NeurIPS/ICML、理论与形式化证明三套开箱即用预设）。
    - **`投稿体检 (Checks)`**：统一的投稿前 CI 检查面板，汇聚全部 0-Token 确定性体检（按 `rule_id` 分组并支持 **一键静音规则** 的 **LaTeX & 风格**、**BibTeX 引用** + `--dblp` 查正式版、**双盲匿名** 及 PDF 排版状态）。
-4. **内置 `写作 (Write)` 编辑器与 PDF.js 双向 SyncTeX**：内置 **CodeMirror 6** LaTeX 编辑器（可拖拽折叠文件树、`Cmd+S` / `Ctrl+S` 原子保存并增量编译、光标到 PDF 正向高亮跳转，以及在 PDF 点选弹窗中点击 **编辑源码** 反向跳回对应行），底层采用纯 Python `.synctex(.gz)` 解析引擎，零外部 CDN 依赖。
+4. **Overleaf 级 `写作 (Write)` 编辑器、6 套精选主题与双向 SyncTeX**：
+   - **完整写作工具链**：内置 **CodeMirror 6** LaTeX 编辑器，配备可折叠层级目录树、文档大纲、跨文件全局搜索（`Cmd+Shift+F`）、可点击编译诊断抽屉、语义补全（`\cite` / `\ref` / `\includegraphics`）、拖拽上传资源管理、**离线 KaTeX 数学符号面板与实时公式预览**，以及可视化 **`booktabs` 表格生成器**。
+   - **6 套精选主题 + 排版自定义 + PDF 护眼**：零闪烁切换 **PaperOps Midnight**、**Overleaf Classic**、**Editorial Paper（暖纸风）**、**Gemini Clean**、**VS Code / Tokyo Night** 与 **Mono Obsidian**（支持**跟随系统**），自定义编辑器字体/字号/行距，支持 **Vim 键位**（`@replit/codemirror-vim`）、**Overleaf 专注写作模式**与 PDF 阅览护眼（`原纸` / `护眼` / `暗色`）。
+   - **PDF.js 高清画布 + 双向 SyncTeX**：支持原生 TextLayer 划词复制、触控板双指捏合缩放、双栏感知琥珀色高亮框，以及点选/框选 PDF 反查 `.tex` 精确行号与一键**编辑源码**。
+   - **一键启用 Git 版本历史与投稿打包**：在 `版本历史` 中一键初始化 Git 并生成安全 LaTeX `.gitignore`，支持里程碑、Commit Diff 与回溯恢复，并内置双盲干净投稿 ZIP 导出。
 5. **拒稿沉淀品味与严格隐私隔离**：拒绝 PR 时附带理由（`--distill`）即可沉淀为新的 `StyleRule`。所有个人/导师规则（`personal.yaml`、`advisor.yaml`）、设置（`settings.json`）和 `paperops.db` 均严格隔离在 `~/.paperops/`（可通过 `PAPEROPS_DATA_DIR` / `PAPEROPS_HOME` 覆盖），**永不污染论文仓库**。
 6. **评论区内联图表预览与全屏放大灯箱**：支持通过 `paperops comment add ... --attach /path/to/preview.png`（可多次传入）或 MCP `paperops_reply_comment(..., attachments=[...])` 附上 matplotlib/实验图表对比预览（亦自动渲染白名单目录内的本地预览图）；图片以纯白底色卡片内联展示，点击即可全屏灯箱放大，透明背景学术图清晰可读。
 7. **中英双语工作台**：顶部 **`中 / EN`** 一键切换界面语言与 Agent 回复语言（`review_language`，默认中文），同时始终保持论文原文摘录、LaTeX 宏与 Diff 为英文原貌。
@@ -174,21 +179,22 @@ PaperOps 内置零额外依赖的 **标准 JSON-RPC 2.0 stdio MCP 服务（`pape
 
 ## 系统架构
 
+完整模块化架构图（`backend/paperops/{routers,tex,auditors}/`、`frontend/src/views/write/`、数据流与安全不变量）请参阅 [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md)。
+
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  PaperOps 本地 Web 工作台 (React 19 + CodeMirror 6 + PDF.js, :8789)        │
+│  PaperOps 多主题 Web 工作台 (React 19 + CM6 + PDF.js + KaTeX, :8789)       │
 │  [总览] [写作 Write] → [审阅线索] → [改动总览] → [投稿体检] [角色与规则]   │
-│  + 可拖拽 PDF.js 分屏预览（SyncTeX 行级高亮 & 点选批注反查 TeX）            │
+│  + 可拖拽 PDF.js 分屏预览（TextLayer 划词、护眼模式、双向 SyncTeX）        │
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
 ┌───────────────────────────────▼────────────────────────────────────────────┐
 │  FastAPI 后端 (`backend/paperops`)                                         │
-│  ├── 确定性审计引擎 (`latex_audit`, `bib_audit`, `anon_audit`)             │
-│  ├── 双向 SyncTeX 坐标引擎 (`latex_compiler`: 正向高亮 + 反向点选)         │
-│  ├── 导师保护锁 (`blame_guard`: git blame / git diff 改写阈值拦截)         │
-│  ├── 最小改动补丁器 (`patcher`: 冲突检测 + SQLite 快照一键撤回)            │
-│  ├── 单会话实时监听器 (`paperops watch`: <50ms 长轮询零新会话唤醒)         │
-│  └── 品味蒸馏引擎 (`distiller`: 对话记录 & 拒稿意见 -> StyleRule)          │
+│  ├── 模块化路由 (`routers/{repos,files,latex,reviews,git_export,...}`)     │
+│  ├── 模块化 TeX 与 SyncTeX 引擎 (`tex/{toolchain,synctex,symbols,...}`)    │
+│  ├── 确定性审计引擎 (`auditors/{latex,bib,anon,blame_guard}`)              │
+│  ├── 最小改动补丁、Git 版本历史、资源管理、投稿导出与品味蒸馏              │
+│  └── 单会话实时监听器 (`paperops watch`: <50ms 长轮询零新会话唤醒)         │
 └───────────────┬───────────────────────────────────┬────────────────────────┘
                 │ 审阅期只读 / 人工确认后落盘       │ 私有本地状态隔离
 ┌───────────────▼───────────────┐   ┌───────────────▼────────────────────────┐
@@ -316,7 +322,9 @@ jobs:
 
 ---
 
-## 本地开发与单包 Wheel 构建
+## 本地开发、参与贡献与单包 Wheel 构建
+
+欢迎提交 Issue 与 Pull Request！请先阅读 [**`CONTRIBUTING.md`**](CONTRIBUTING.md) 了解完整目录结构、如何新增 UI 主题（`themes.css` / `cmThemes.ts`）、确定性审计规则或学科审稿角色预设（`presets/personas/`）。
 
 ```bash
 # 构建前端资源并同步到 backend/paperops/_web_dist/

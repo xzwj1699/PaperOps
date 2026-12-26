@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import * as pdfjsLib from 'pdfjs-dist'
-import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import {
   Decoration,
@@ -30,50 +28,26 @@ import {
   StreamLanguage,
 } from '@codemirror/language'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
-import { oneDark } from '@codemirror/theme-one-dark'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import {
-  AlertTriangle,
-  ArrowLeft,
   Bold,
-  BookMarked,
-  Check,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Code2,
-  Copy,
-  ExternalLink,
-  FileCode2,
-  FileImage,
-  FilePlus,
   FileSearch,
-  FileText,
-  Folder,
   FolderOpen,
-  FolderPlus,
   Hammer,
-  Image as ImageIcon,
   Italic,
   ListTree,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
-  Pencil,
-  RefreshCw,
   Save,
   Search,
   Sigma,
-  Sparkles,
   Table2,
-  Trash2,
   Upload,
   WrapText,
   X,
-  XCircle,
 } from 'lucide-react'
 import { api, ApiError } from '../api/client'
 import { LiveMathBar } from '../components/LiveMathBar'
@@ -95,12 +69,16 @@ import type {
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
 import {
+  getCmThemeExtension,
+  getCmTypographyExtension,
+  getCmVimExtension,
+} from '../utils/cmThemes'
+import {
   buildFileTree,
   collectAllDirPaths,
   computeDefaultExpandedDirs,
   filterFileTree,
   getAncestorDirs,
-  type FileTreeNode,
 } from '../utils/fileTree'
 import {
   createLatexEditingExtensions,
@@ -116,6 +94,12 @@ import {
   type ExtractedMath,
 } from '../utils/latexEditorUtils'
 import type { LatexSymbolItem } from '../utils/latexSymbols'
+import { useAppearance } from '../utils/themeManager'
+import { WriteDiagnosticsDrawer } from './write/WriteDiagnosticsDrawer'
+import { WriteFigureViewer } from './write/WriteFigureViewer'
+import { WriteFileTreePane } from './write/WriteFileTreePane'
+import { WriteOutlinePane } from './write/WriteOutlinePane'
+import { WriteSearchPane } from './write/WriteSearchPane'
 
 const STORAGE_TREE_W_KEY = 'paperops_write_tree_w'
 const STORAGE_TREE_COLLAPSED_KEY = 'paperops_write_tree_collapsed'
@@ -185,190 +169,6 @@ const EMPTY_SYMBOLS: RepoSymbolsResponse = {
   macros: [],
 }
 
-function buildSearchHighlightParts(
-  text: string,
-  column: number,
-  length: number,
-  query: string,
-  caseSensitive: boolean,
-  isRegex: boolean,
-): { before: string; match: string; after: string } | null {
-  if (!text || length <= 0) return null
-  // Support both 1-based and 0-based column indexing cleanly
-  let start = Math.max(0, column - 1)
-  if (!isRegex && query) {
-    const q = caseSensitive ? query : query.toLowerCase()
-    const sub1 = text.slice(start, start + length)
-    const sub0 = text.slice(Math.max(0, column), Math.max(0, column) + length)
-    const cmp1 = caseSensitive ? sub1 : sub1.toLowerCase()
-    const cmp0 = caseSensitive ? sub0 : sub0.toLowerCase()
-    if (cmp1 !== q && cmp0 === q) {
-      start = Math.max(0, column)
-    }
-  } else if (column === 0) {
-    start = 0
-  }
-  if (start >= text.length) return null
-  const end = Math.min(text.length, start + length)
-  const ctxBefore = 12
-  const sliceStart = Math.max(0, start - ctxBefore)
-  const prefix = sliceStart > 0 ? '…' : ''
-  return {
-    before: prefix + text.slice(sliceStart, start),
-    match: text.slice(start, end),
-    after: text.slice(end, Math.min(text.length, end + 60)),
-  }
-}
-
-const GITHUB_DARK_CM_THEME = EditorView.theme({
-  '&': {
-    height: '100%',
-    backgroundColor: '#0d1117',
-    color: '#e6edf3',
-    fontSize: '13px',
-  },
-  '.cm-scroller': {
-    overflow: 'auto',
-    fontFamily:
-      'ui-monospace, SFMono-Regular, SF Mono, Menlo, Monaco, Consolas, Liberation Mono, monospace',
-    lineHeight: '1.6',
-  },
-  '.cm-content': {
-    padding: '12px 0',
-  },
-  '.cm-gutters': {
-    backgroundColor: '#0b0f15',
-    borderRight: '1px solid #21262d',
-    color: '#6e7681',
-    userSelect: 'none',
-  },
-  '.cm-activeLineGutter': {
-    backgroundColor: '#161b22',
-    color: '#e6edf3',
-  },
-  '.cm-activeLine': {
-    backgroundColor: 'rgba(56, 189, 248, 0.07)',
-  },
-  '.cm-selectionBackground, ::selection': {
-    backgroundColor: 'rgba(56, 189, 248, 0.24) !important',
-  },
-  '.cm-panels': {
-    backgroundColor: '#161b22',
-    color: '#e6edf3',
-    borderBottom: '1px solid #262c36',
-  },
-  '.cm-search input, .cm-search button': {
-    borderRadius: '4px',
-  },
-})
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
-
-function FigurePdfCanvas({
-  url,
-  loadingLabel,
-  errorLabel,
-}: {
-  url: string
-  loadingLabel: string
-  errorLabel: string
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    let renderTask: pdfjsLib.RenderTask | null = null
-    setLoading(true)
-    setError(null)
-
-    const loadingTask = pdfjsLib.getDocument({ url })
-
-    const run = async () => {
-      try {
-        const doc = await loadingTask.promise
-        if (cancelled) return
-        const page = await doc.getPage(1)
-        if (cancelled) return
-
-        const baseVp = page.getViewport({ scale: 1 })
-        const maxDim = Math.max(baseVp.width, baseVp.height, 1)
-        const cssScale = Math.min(2.4, Math.max(1.2, 860 / maxDim))
-        const viewport = page.getViewport({ scale: cssScale })
-        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5)
-
-        const targetW = Math.max(1, Math.floor(viewport.width * dpr))
-        const targetH = Math.max(1, Math.floor(viewport.height * dpr))
-
-        const canvas = canvasRef.current
-        if (!canvas || cancelled) return
-        canvas.width = targetW
-        canvas.height = targetH
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
-
-        ctx.fillStyle = '#ffffff'
-        ctx.fillRect(0, 0, targetW, targetH)
-
-        renderTask = page.render({
-          canvas,
-          canvasContext: ctx,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        })
-        await renderTask.promise
-        if (!cancelled) setLoading(false)
-      } catch (err: unknown) {
-        const name = (err as { name?: string })?.name
-        if (!cancelled && name !== 'RenderingCancelledException') {
-          setError(err instanceof Error ? err.message : errorLabel)
-          setLoading(false)
-        }
-      }
-    }
-
-    void run()
-
-    return () => {
-      cancelled = true
-      if (renderTask) {
-        try {
-          renderTask.cancel()
-        } catch {
-          // ignore
-        }
-      }
-      void loadingTask.destroy()
-    }
-  }, [url, errorLabel])
-
-  if (error) {
-    return (
-      <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-200">
-        {errorLabel}: {error}
-      </div>
-    )
-  }
-
-  return (
-    <div className="relative flex max-h-full max-w-full items-center justify-center">
-      {loading && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-[#0d1117]/75 px-4 py-3 text-xs text-[#c9d1d9] backdrop-blur-xs">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
-          {loadingLabel}
-        </div>
-      )}
-      <canvas
-        ref={canvasRef}
-        data-figure-pdf-canvas="true"
-        style={{ width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '100%' }}
-        className="max-h-full max-w-full rounded-lg bg-white object-contain p-3 shadow-xl ring-1 ring-[#30363d]"
-      />
-    </div>
-  )
-}
-
 interface WriteViewProps {
   repoId: string
   mainTex?: string
@@ -405,7 +205,9 @@ export function WriteView({
   onToast,
 }: WriteViewProps) {
   const { lang, t } = useI18n()
+  const { settings: appearance, resolvedTheme } = useAppearance()
 
+  // Files & directory tree state
   const [files, setFiles] = useState<RepoFilesResponse>({
     tex_files: [],
     bib_files: [],
@@ -425,7 +227,7 @@ export function WriteView({
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
 
-  // Left pane tabs: Files | Outline | Search (Cmd+Shift+F)
+  // Left pane tabs: Files | Outline | Search
   const [leftTab, setLeftTab] = useState<'files' | 'outline' | 'search'>('files')
   const [outlineData, setOutlineData] = useState<RepoOutlineResponse | null>(null)
   const [loadingOutline, setLoadingOutline] = useState(false)
@@ -445,7 +247,7 @@ export function WriteView({
   const [sendingDiagKey, setSendingDiagKey] = useState<string | null>(null)
   const [sentDiagKeys, setSentDiagKeys] = useState<Record<string, boolean>>({})
 
-  // File tree resize/collapse (140px - 380px)
+  // Left sidebar resize/collapse (140px - 380px)
   const [treeWidth, setTreeWidth] = useState<number>(() =>
     readNum(STORAGE_TREE_W_KEY, DEFAULT_TREE_W, 140, 380),
   )
@@ -454,7 +256,7 @@ export function WriteView({
   )
   const [draggingTree, setDraggingTree] = useState(false)
 
-  // Inline create file / folder + upload + rename / delete modals
+  // Asset management forms & modals
   const [creatingFile, setCreatingFile] = useState(false)
   const [newFilePath, setNewFilePath] = useState('')
   const [submittingCreate, setSubmittingCreate] = useState(false)
@@ -480,7 +282,7 @@ export function WriteView({
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [submittingDelete, setSubmittingDelete] = useState(false)
 
-  // Overleaf-grade Math Symbols, Live KaTeX Preview, Templates & Table Builder
+  // Math Symbols, Live KaTeX Preview, Templates & Table Builder
   const [symbolPopoverOpen, setSymbolPopoverOpen] = useState(false)
   const [envMenuOpen, setEnvMenuOpen] = useState(false)
   const [envMenuCoords, setEnvMenuCoords] = useState<{ top: number; left: number }>({
@@ -503,7 +305,7 @@ export function WriteView({
   const [previewFigure, setPreviewFigure] = useState<string | null>(null)
   const [copiedFigure, setCopiedFigure] = useState<string | null>(null)
 
-  // Layout & CodeMirror refs
+  // Refs & CodeMirror 6 Compartments
   const writeContainerRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const editorViewRef = useRef<EditorView | null>(null)
@@ -516,7 +318,12 @@ export function WriteView({
   const envMenuRef = useRef<HTMLDivElement | null>(null)
   const wordCountTimerRef = useRef<number | null>(null)
   const dragDepthRef = useRef<number>(0)
+
   const wrapCompartmentRef = useRef<Compartment>(new Compartment())
+  const themeCompartmentRef = useRef<Compartment>(new Compartment())
+  const typographyCompartmentRef = useRef<Compartment>(new Compartment())
+  const vimCompartmentRef = useRef<Compartment>(new Compartment())
+
   const savedContentRef = useRef<string>('')
   const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
   const flashTimerRef = useRef<number | null>(null)
@@ -528,6 +335,7 @@ export function WriteView({
 
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
 
+  // Persist local layout preferences
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_TREE_W_KEY, String(Math.round(treeWidth)))
@@ -595,6 +403,7 @@ export function WriteView({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [dirty])
 
+  // Drag resize file tree
   useEffect(() => {
     if (!draggingTree) return
     const prevCursor = document.body.style.cursor
@@ -628,7 +437,6 @@ export function WriteView({
       flashTimerRef.current = null
     }
     if (flash) {
-      // Clear any previous flash before re-applying so repeated jumps to the same line re-animate
       view.dispatch({ effects: flashLineEffect.of(null) })
     }
     view.dispatch({
@@ -648,7 +456,7 @@ export function WriteView({
     }
   }, [])
 
-  // Fetch LaTeX semantic symbols for CodeMirror autocomplete (\cite, \ref, \includegraphics, \macros)
+  // Fetch LaTeX semantic symbols + custom KaTeX macros
   const loadSymbols = useCallback(async () => {
     try {
       const res = await api.getRepoSymbols(repoId)
@@ -659,7 +467,6 @@ export function WriteView({
         figures: res.figures ?? [],
         macros: macrosList,
       }
-      // Build KaTeX macro map from repo's custom 0-arg macros (read-only lookup of up to 3 macro definition files)
       const merged: Record<string, string> = {}
       const macroFiles = Array.from(new Set(macrosList.map((m) => m.file).filter(Boolean))).slice(
         0,
@@ -675,7 +482,6 @@ export function WriteView({
           }
         }),
       )
-      // Fallback placeholder for any 0-arg macro whose definition used \def or couldn't be parsed
       for (const m of macrosList) {
         const key = m.name.startsWith('\\') ? m.name : `\\${m.name}`
         if (!merged[key]) {
@@ -684,7 +490,7 @@ export function WriteView({
       }
       setRepoMacros(merged)
     } catch {
-      // keep existing symbol index silently if backend endpoint is unavailable
+      // keep existing symbol index silently
     }
   }, [repoId])
 
@@ -698,14 +504,14 @@ export function WriteView({
     void loadSymbols()
   }, [loadSymbols])
 
-  // Fetch Document Outline (GET /api/repos/{id}/outline)
+  // Fetch Document Outline
   const loadOutline = useCallback(async () => {
     setLoadingOutline(true)
     try {
       const res = await api.getRepoOutline(repoId)
       setOutlineData(res)
     } catch {
-      // keep existing outline silently if unavailable
+      // keep existing outline silently
     } finally {
       setLoadingOutline(false)
     }
@@ -717,7 +523,7 @@ export function WriteView({
     void loadOutline()
   }, [loadOutline])
 
-  // Escape key closes Rename / Delete / Upload-Conflict dialogs cleanly
+  // Escape closes Rename / Delete / Conflict dialogs
   useEffect(() => {
     if (!renameTarget && !deleteTarget && !uploadConflict) return
     const handleEsc = (e: KeyboardEvent) => {
@@ -731,7 +537,7 @@ export function WriteView({
     return () => window.removeEventListener('keydown', handleEsc)
   }, [renameTarget, deleteTarget, uploadConflict])
 
-  // Global Cmd+Shift+F / Ctrl+Shift+F shortcut -> Cross-File Global Search
+  // Global Cmd+Shift+F / Ctrl+Shift+F -> Cross-File Global Search
   useEffect(() => {
     const handleGlobalSearchShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
@@ -748,7 +554,7 @@ export function WriteView({
     return () => window.removeEventListener('keydown', handleGlobalSearchShortcut)
   }, [])
 
-  // Debounced cross-file search against GET /api/repos/{id}/search
+  // Debounced cross-file search
   useEffect(() => {
     const q = searchQuery.trim()
     if (!q) {
@@ -790,7 +596,7 @@ export function WriteView({
     }
   }, [repoId, searchQuery, searchCaseSensitive, searchRegex])
 
-  // Mount / destroy CodeMirror 6 instance once
+  // Mount / destroy CodeMirror 6 instance once (reconfigured live via Compartments!)
   useEffect(() => {
     const host = editorHostRef.current
     if (!host) return
@@ -800,7 +606,7 @@ export function WriteView({
       const before = line.text.slice(0, ctx.pos - line.from)
       const syms = symbolsRef.current
 
-      // 1. \cite{...}, \citep{...}, \citet[p. 4]{key1, key2...}
+      // 1. \cite*{}
       const citeMatch = before.match(
         /\\(?:[a-zA-Z]*cite[a-zA-Z*]*)\s*(?:\[[^\]]*\]\s*)*\{([^}]*)$/,
       )
@@ -825,7 +631,7 @@ export function WriteView({
         return { from, options, validFor: /^[^,}\s]*$/ }
       }
 
-      // 2. \ref{...}, \eqref{...}, \cref{...}, \Cref{...}, \autoref{...}, \pageref{...}
+      // 2. \*ref{}
       const refMatch = before.match(/\\(?:eq|c|C|auto|page|v|name)?ref\*?\s*\{([^}]*)$/)
       if (refMatch) {
         const inside = refMatch[1]
@@ -843,7 +649,7 @@ export function WriteView({
         return { from, options, validFor: /^[^,}\s]*$/ }
       }
 
-      // 3. \includegraphics[...]{...}
+      // 3. \includegraphics{}
       const figMatch = before.match(/\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)$/)
       if (figMatch) {
         const inside = figMatch[1]
@@ -857,7 +663,7 @@ export function WriteView({
         return { from, options, validFor: /^[^}]*$/ }
       }
 
-      // 4. Custom \macro commands defined in repo
+      // 4. Custom \macro commands
       const macroMatch = before.match(/(\\[a-zA-Z@]*)$/)
       if (macroMatch && (ctx.explicit || macroMatch[1].length >= 2)) {
         const from = ctx.pos - macroMatch[1].length
@@ -876,6 +682,7 @@ export function WriteView({
     const state = EditorState.create({
       doc: '',
       extensions: [
+        vimCompartmentRef.current.of(getCmVimExtension(appearance.vimMode)),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
@@ -895,8 +702,14 @@ export function WriteView({
         }),
         flashLineField,
         StreamLanguage.define(stex),
-        oneDark,
-        GITHUB_DARK_CM_THEME,
+        themeCompartmentRef.current.of(getCmThemeExtension(resolvedTheme)),
+        typographyCompartmentRef.current.of(
+          getCmTypographyExtension(
+            appearance.editorFont,
+            appearance.editorFontSize,
+            appearance.editorLineHeight,
+          ),
+        ),
         wrapCompartmentRef.current.of(EditorView.lineWrapping),
         ...createLatexEditingExtensions(),
         keymap.of([
@@ -966,9 +779,10 @@ export function WriteView({
       view.destroy()
       editorViewRef.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Dynamic soft-wrap toggle
+  // Live Compartment reconfigurations (zero cursor or edit loss!)
   useEffect(() => {
     const view = editorViewRef.current
     if (!view) return
@@ -979,7 +793,37 @@ export function WriteView({
     })
   }, [softWrap])
 
-  // Load file content into CodeMirror
+  useEffect(() => {
+    const view = editorViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(getCmThemeExtension(resolvedTheme)),
+    })
+  }, [resolvedTheme])
+
+  useEffect(() => {
+    const view = editorViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: typographyCompartmentRef.current.reconfigure(
+        getCmTypographyExtension(
+          appearance.editorFont,
+          appearance.editorFontSize,
+          appearance.editorLineHeight,
+        ),
+      ),
+    })
+  }, [appearance.editorFont, appearance.editorFontSize, appearance.editorLineHeight])
+
+  useEffect(() => {
+    const view = editorViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: vimCompartmentRef.current.reconfigure(getCmVimExtension(appearance.vimMode)),
+    })
+  }, [appearance.vimMode])
+
+  // Load file into CodeMirror
   const loadFile = useCallback(
     async (path: string, targetLine?: number | null, flash = false) => {
       setLoadingFile(true)
@@ -1079,7 +923,7 @@ export function WriteView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId])
 
-  // Handle external PDF -> Editor jump target (always flashes target line 1.2s)
+  // Handle external PDF -> Editor jump target (1.2s amber flash)
   useEffect(() => {
     if (!jumpTarget) return
     if (jumpTarget.file === activeFileRef.current && editorViewRef.current && !loadingFile) {
@@ -1093,6 +937,18 @@ export function WriteView({
       onClearJumpTarget?.()
     })
   }, [jumpTarget, loadFile, loadingFile, onClearJumpTarget, scrollEditorToLine])
+
+  // Reload active file when restored externally (HistoryModal)
+  useEffect(() => {
+    if (!externalReloadSignal) return
+    void refreshFileTree(false)
+    void loadSymbols()
+    void loadOutline()
+    if (externalReloadSignal.file === activeFileRef.current) {
+      void loadFile(externalReloadSignal.file, cursorLine, true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalReloadSignal?.nonce])
 
   const jumpToFileAndLine = useCallback(
     (file: string, line: number) => {
@@ -1116,18 +972,6 @@ export function WriteView({
     if (dirty && !window.confirm(t('write.discardConfirm'))) return
     void loadFile(path, null)
   }
-
-  // Reload active file when restored externally (e.g. from HistoryModal)
-  useEffect(() => {
-    if (!externalReloadSignal) return
-    void refreshFileTree(false)
-    void loadSymbols()
-    void loadOutline()
-    if (externalReloadSignal.file === activeFileRef.current) {
-      void loadFile(externalReloadSignal.file, cursorLine, true)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalReloadSignal?.nonce])
 
   const insertTextAtCursor = useCallback((snippet: string) => {
     const view = editorViewRef.current
@@ -1192,10 +1036,7 @@ export function WriteView({
               `${res.compile_report.pages != null ? `${res.compile_report.pages}p` : '?p'} · ${res.compile_report.overfull_count} ovf`,
             )
           } else {
-            onToast(
-              'success',
-              lang === 'en' ? `Saved ${file}` : `已保存 ${file}`,
-            )
+            onToast('success', lang === 'en' ? `Saved ${file}` : `已保存 ${file}`)
           }
         } else {
           onToast(
@@ -1252,10 +1093,7 @@ export function WriteView({
       setCreatingFile(false)
       await refreshFileTree(false)
       await loadFile(path, 1)
-      onToast(
-        'success',
-        lang === 'en' ? `Created ${path}` : `已新建文件 ${path}`,
-      )
+      onToast('success', lang === 'en' ? `Created ${path}` : `已新建文件 ${path}`)
     } catch (err) {
       onToast(
         'error',
@@ -1285,7 +1123,7 @@ export function WriteView({
     )
   }
 
-  // Primary figures folder heuristic (e.g. "figures" or "figs" if repo already uses one)
+  // Directory tree derived state & helpers
   const preferredFiguresDir = useMemo(() => {
     const first = files.figure_files?.[0]
     if (first && first.includes('/')) {
@@ -1294,7 +1132,6 @@ export function WriteView({
     return 'figures'
   }, [files.figure_files])
 
-  // Build hierarchical collapsible file tree + filtered view
   const fullFileTree = useMemo(() => buildFileTree(files), [files])
   const allDirPaths = useMemo(() => collectAllDirPaths(fullFileTree), [fullFileTree])
   const { nodes: visibleFileTree, expandedDirs: filterExpandedDirs } = useMemo(
@@ -1304,7 +1141,6 @@ export function WriteView({
   const allDirsExpanded =
     allDirPaths.length > 0 && allDirPaths.every((p) => expandedDirs.has(p))
 
-  // Auto-expand ancestor folders whenever activeFile or previewFigure opens inside a subfolder
   useEffect(() => {
     const targetPath = previewFigure || activeFile
     if (!targetPath) return
@@ -1401,11 +1237,7 @@ export function WriteView({
         )
       } catch (err) {
         if (err instanceof ApiError && err.status === 409 && !overwrite) {
-          setUploadConflict({
-            files: fileList,
-            directory,
-            detail: err.detail,
-          })
+          setUploadConflict({ files: fileList, directory, detail: err.detail })
         } else {
           onToast(
             'error',
@@ -1478,9 +1310,7 @@ export function WriteView({
       void loadSymbols()
       void loadOutline()
 
-      if (previewFigure === res.old_path) {
-        setPreviewFigure(res.new_path)
-      }
+      if (previewFigure === res.old_path) setPreviewFigure(res.new_path)
       if (activeFileRef.current === res.old_path) {
         await loadFile(res.new_path, cursorLine, false)
       } else if (
@@ -1494,9 +1324,7 @@ export function WriteView({
       const totalRepl = res.updated_files.reduce((acc, u) => acc + u.replacements, 0)
       onToast(
         'success',
-        lang === 'en'
-          ? `Renamed to ${res.new_path}`
-          : `已重命名为 ${res.new_path}`,
+        lang === 'en' ? `Renamed to ${res.new_path}` : `已重命名为 ${res.new_path}`,
         refCount > 0
           ? lang === 'en'
             ? `Updated ${totalRepl} reference(s) across ${refCount} .tex file(s)`
@@ -1535,10 +1363,7 @@ export function WriteView({
       await refreshFileTree(false)
       void loadSymbols()
       void loadOutline()
-      onToast(
-        'info',
-        lang === 'en' ? `Deleted ${target}` : `已删除文件 ${target}`,
-      )
+      onToast('info', lang === 'en' ? `Deleted ${target}` : `已删除文件 ${target}`)
     } catch (err) {
       onToast(
         'error',
@@ -1589,7 +1414,6 @@ export function WriteView({
     })
   }, [outlineData, outlineFilter, outlineIncludeFloats])
 
-  // Determine active outline item matching current file + cursorLine
   const activeOutlineId = useMemo(() => {
     if (!activeFile) return null
     let best: OutlineItem | null = null
@@ -1601,22 +1425,7 @@ export function WriteView({
     return best?.id ?? null
   }, [activeFile, cursorLine, filteredOutlineItems])
 
-  const isPdfFigure = useMemo(() => {
-    if (!previewFigure) return false
-    return /\.pdf$/i.test(previewFigure)
-  }, [previewFigure])
-
-  const isPreviewableImage = useMemo(() => {
-    if (!previewFigure) return false
-    return /\.(png|jpe?g|webp|gif|svg)$/i.test(previewFigure)
-  }, [previewFigure])
-
-  const previewAssetUrl = useMemo(() => {
-    if (!previewFigure) return ''
-    return `/api/repos/${encodeURIComponent(repoId)}/asset?path=${encodeURIComponent(previewFigure)}`
-  }, [repoId, previewFigure])
-
-  // Normalize structured compile diagnostics (with graceful fallback to overfull_lines)
+  // Normalize compile diagnostics
   const diagnostics: CompileDiagnostic[] = useMemo(() => {
     if (!compile) return []
     if (compile.diagnostics && compile.diagnostics.length > 0) {
@@ -1646,7 +1455,6 @@ export function WriteView({
     [diagnostics],
   )
 
-  // Auto-open diagnostics drawer when a new compile fails with errors
   useEffect(() => {
     if (compile && (!compile.ok || diagErrorCount > 0)) {
       setDiagExpanded(true)
@@ -1694,7 +1502,7 @@ export function WriteView({
         draggingTree ? 'cursor-col-resize select-none' : ''
       }`}
     >
-      {/* Left File Tree */}
+      {/* Left Sidebar (Files | Outline | Search) */}
       {!treeCollapsed && (
         <>
           <aside
@@ -1836,769 +1644,96 @@ export function WriteView({
             </div>
 
             {leftTab === 'outline' ? (
-              <div className="flex min-h-0 flex-1 flex-col" data-write-outline-panel="true">
-                {/* Outline Filter + Figures/Tables Toggle */}
-                <div className="space-y-1.5 border-b border-[#262c36] bg-[#161b22]/60 p-2">
-                  <div className="relative flex items-center">
-                    <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
-                    <input
-                      type="text"
-                      data-write-outline-filter="true"
-                      value={outlineFilter}
-                      onChange={(e) => setOutlineFilter(e.target.value)}
-                      placeholder={t('write.outlineFilter')}
-                      className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                    />
-                    {outlineFilter && (
-                      <button
-                        type="button"
-                        onClick={() => setOutlineFilter('')}
-                        className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1.5">
-                    <button
-                      type="button"
-                      data-write-outline-floats="true"
-                      onClick={() => setOutlineIncludeFloats((v) => !v)}
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
-                        outlineIncludeFloats
-                          ? 'border-purple-500/50 bg-purple-500/20 text-purple-200'
-                          : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
-                      }`}
-                    >
-                      <ImageIcon className="h-2.5 w-2.5" />
-                      {t('write.outlineIncludeFloats')}
-                    </button>
-
-                    <div className="flex min-w-0 items-center gap-1">
-                      {outlineData && (
-                        <span className="truncate text-[10px] text-[#6e7681]">
-                          {t('write.outlineSummary', {
-                            sections: outlineData.stats.sections,
-                            figures: outlineData.stats.figures,
-                            tables: outlineData.stats.tables,
-                          })}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={loadingOutline}
-                        onClick={() => void loadOutline()}
-                        title={t('topbar.refresh')}
-                        className="shrink-0 rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${loadingOutline ? 'animate-spin' : ''}`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Hierarchical Outline List */}
-                <div className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]">
-                  {loadingOutline && !outlineData ? (
-                    <div className="flex items-center justify-center gap-1.5 py-8 text-[11px] text-[#8b949e]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                      {t('write.outlineLoading')}
-                    </div>
-                  ) : filteredOutlineItems.length === 0 ? (
-                    <div className="px-2 py-8 text-center text-[11px] text-[#6e7681]">
-                      {outlineFilter.trim()
-                        ? t('write.outlineNoMatch')
-                        : t('write.outlineEmpty')}
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      {filteredOutlineItems.map((item) => {
-                        const isActive = item.id === activeOutlineId
-                        const isFloat = item.kind === 'figure' || item.kind === 'table'
-                        const indentPx = isFloat
-                          ? 14
-                          : Math.min(4, Math.max(0, (item.level || 1) - 1)) * 10
-                        return (
-                          <div
-                            key={item.id}
-                            data-write-outline-item={item.id}
-                            style={{ paddingLeft: `${indentPx + 6}px` }}
-                            onClick={() => handleOutlineItemClick(item)}
-                            title={`${item.title} (${item.file}:${item.line})`}
-                            className={`group flex cursor-pointer items-center justify-between gap-1 rounded-md py-1.5 pr-1.5 transition ${
-                              isActive
-                                ? 'bg-sky-500/20 text-sky-100 ring-1 ring-sky-500/35'
-                                : 'text-[#c9d1d9] hover:bg-[#161b22]'
-                            }`}
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                              {item.kind === 'figure' ? (
-                                <ImageIcon className="h-3 w-3 shrink-0 text-purple-400" />
-                              ) : item.kind === 'table' ? (
-                                <Table2 className="h-3 w-3 shrink-0 text-cyan-400" />
-                              ) : item.number ? (
-                                <span
-                                  className={`shrink-0 font-mono text-[10px] font-semibold ${
-                                    isActive ? 'text-sky-300' : 'text-[#6e7681]'
-                                  }`}
-                                >
-                                  {item.number}
-                                </span>
-                              ) : null}
-                              <span
-                                className={`truncate ${
-                                  item.kind === 'section' && item.level <= 1
-                                    ? 'font-semibold text-[#e6edf3]'
-                                    : ''
-                                }`}
-                              >
-                                {item.title || item.raw_title}
-                              </span>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              <span className="hidden font-mono text-[9.5px] text-[#6e7681] group-hover:inline">
-                                L{item.line}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  void handleLocateFileLineInPdf(item.file, item.line)
-                                }}
-                                title={t('write.outlineLocatePdf')}
-                                className="rounded p-0.5 text-[#6e7681] opacity-0 transition hover:bg-[#21262d] hover:text-purple-300 group-hover:opacity-100"
-                              >
-                                <FileSearch className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
+              <WriteOutlinePane
+                outlineData={outlineData}
+                filteredItems={filteredOutlineItems}
+                activeOutlineId={activeOutlineId}
+                loadingOutline={loadingOutline}
+                outlineFilter={outlineFilter}
+                includeFloats={outlineIncludeFloats}
+                onFilterChange={setOutlineFilter}
+                onToggleIncludeFloats={() => setOutlineIncludeFloats((v) => !v)}
+                onRefresh={() => void loadOutline()}
+                onClickItem={handleOutlineItemClick}
+                onLocateInPdf={(file, line) => void handleLocateFileLineInPdf(file, line)}
+              />
             ) : leftTab === 'search' ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                {/* Search Input + Aa / .* Toggles */}
-                <div className="space-y-1.5 border-b border-[#262c36] bg-[#161b22]/60 p-2">
-                  <div className="relative flex items-center">
-                    <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      data-write-search-input="true"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={t('write.searchPlaceholder')}
-                      className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 font-mono text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        data-search-case="true"
-                        onClick={() => setSearchCaseSensitive((v) => !v)}
-                        title={t('write.searchCaseSensitive')}
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
-                          searchCaseSensitive
-                            ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
-                            : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
-                        }`}
-                      >
-                        Aa
-                      </button>
-                      <button
-                        type="button"
-                        data-search-regex="true"
-                        onClick={() => setSearchRegex((v) => !v)}
-                        title={t('write.searchRegex')}
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
-                          searchRegex
-                            ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
-                            : 'border-[#30363d] bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
-                        }`}
-                      >
-                        .*
-                      </button>
-                    </div>
-                    {searchLoading && (
-                      <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
-                    )}
-                    {!searchLoading && searchResult && (
-                      <span className="truncate text-[10px] text-[#8b949e]">
-                        {t('write.searchSummary', {
-                          n: searchResult.total_matches,
-                          files: searchResult.files.length,
-                        })}
-                      </span>
-                    )}
-                  </div>
-
-                  {searchError && (
-                    <div className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10px] text-red-200">
-                      {searchError}
-                    </div>
-                  )}
-
-                  {searchResult?.truncated && (
-                    <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
-                      {t('write.searchTruncated', { n: searchResult.total_matches })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Grouped Search Results */}
-                <div className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]">
-                  {!searchQuery.trim() ? (
-                    <div className="px-2 py-6 text-center text-[11px] text-[#6e7681]">
-                      {t('write.searchEmpty')}
-                    </div>
-                  ) : !searchLoading && !searchError && searchResult && searchResult.files.length === 0 ? (
-                    <div className="px-2 py-6 text-center text-[11px] text-[#6e7681]">
-                      {t('write.searchNoResults')}
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {(searchResult?.files ?? []).map((group) => {
-                        const isCollapsed = Boolean(collapsedSearchFiles[group.file])
-                        return (
-                          <div key={group.file} className="space-y-0.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCollapsedSearchFiles((prev) => ({
-                                  ...prev,
-                                  [group.file]: !prev[group.file],
-                                }))
-                              }
-                              className="flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-left font-mono text-[10px] font-semibold text-[#c9d1d9] hover:bg-[#161b22]"
-                            >
-                              <span className="flex min-w-0 items-center gap-1">
-                                {isCollapsed ? (
-                                  <ChevronRight className="h-3 w-3 shrink-0 text-[#6e7681]" />
-                                ) : (
-                                  <ChevronDown className="h-3 w-3 shrink-0 text-[#6e7681]" />
-                                )}
-                                <span className="truncate">{group.file}</span>
-                              </span>
-                              <span className="shrink-0 rounded-full bg-[#21262d] px-1.5 py-0.2 text-[9px] text-[#8b949e]">
-                                {group.matches.length}
-                              </span>
-                            </button>
-
-                            {!isCollapsed && (
-                              <div className="space-y-0.5 pl-2">
-                                {group.matches.map((m, idx) => {
-                                  const parts = buildSearchHighlightParts(
-                                    m.text,
-                                    m.column,
-                                    m.length,
-                                    searchQuery.trim(),
-                                    searchCaseSensitive,
-                                    searchRegex,
-                                  )
-                                  return (
-                                    <button
-                                      key={`${group.file}-${m.line}-${m.column}-${idx}`}
-                                      type="button"
-                                      data-write-search-match={`${group.file}:${m.line}`}
-                                      onClick={() => jumpToFileAndLine(group.file, m.line)}
-                                      className="flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left font-mono text-[10.5px] leading-snug text-[#8b949e] transition hover:bg-sky-500/15 hover:text-[#e6edf3]"
-                                    >
-                                      <span className="shrink-0 text-[10px] text-sky-400/80">
-                                        L{m.line}
-                                      </span>
-                                      <span className="min-w-0 truncate">
-                                        {parts ? (
-                                          <>
-                                            {parts.before}
-                                            <mark className="rounded-xs bg-amber-400/30 px-0.5 text-amber-200">
-                                              {parts.match}
-                                            </mark>
-                                            {parts.after}
-                                          </>
-                                        ) : (
-                                          m.text
-                                        )}
-                                      </span>
-                                    </button>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <>
-            {/* Compact File Actions Bar */}
-            <div className="flex items-center justify-between border-b border-[#262c36] bg-[#11161f] px-2 py-1.5">
-              <span className="truncate text-[10.5px] font-medium text-[#8b949e]">
-                {t('write.filesTitle')}
-              </span>
-              <div className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  data-write-upload-btn="true"
-                  disabled={uploading}
-                  onClick={() => triggerUploadInto(null)}
-                  title={t('write.uploadFiles')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-50"
-                >
-                  {uploading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                  ) : (
-                    <Upload className="h-3.5 w-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreatingFile((v) => !v)
-                    setCreatingFolder(false)
-                    if (!creatingFile) setNewFilePath('')
-                  }}
-                  title={t('write.newFile')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                >
-                  <FilePlus className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-write-mkdir-btn="true"
-                  onClick={() => {
-                    setCreatingFolder((v) => !v)
-                    setCreatingFile(false)
-                    if (!creatingFolder) setNewFolderPath('')
-                  }}
-                  title={t('write.newFolder')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                </button>
-                {allDirPaths.length > 0 && (
-                  <button
-                    type="button"
-                    data-write-tree-toggle-all="true"
-                    onClick={handleToggleAllDirs}
-                    title={
-                      allDirsExpanded ? t('write.collapseAllDirs') : t('write.expandAllDirs')
-                    }
-                    className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                  >
-                    {allDirsExpanded ? (
-                      <ChevronsDownUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronsUpDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={loadingTree}
-                  onClick={() => void refreshFileTree(false)}
-                  title={t('topbar.refresh')}
-                  className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingTree ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-            </div>
-
-            {/* Compact Filename Filter Input */}
-            <div className="border-b border-[#262c36] bg-[#161b22]/50 px-2 py-1.5">
-              <div className="relative flex items-center">
-                <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[#6e7681]" />
-                <input
-                  type="text"
-                  data-write-file-filter="true"
-                  value={fileFilter}
-                  onChange={(e) => setFileFilter(e.target.value)}
-                  placeholder={t('write.fileFilterPlaceholder')}
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] py-1 pr-6 pl-6 text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-                {fileFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setFileFilter('')}
-                    className="absolute right-1.5 rounded p-0.5 text-[#6e7681] hover:text-[#e6edf3]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Inline + New Folder Input */}
-            {creatingFolder && (
-              <form
-                onSubmit={handleCreateFolder}
-                className="space-y-1.5 border-b border-[#262c36] bg-[#161b22] p-2.5"
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newFolderPath}
-                  onChange={(e) => setNewFolderPath(e.target.value)}
-                  placeholder={t('write.newFolderPlaceholder')}
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 font-mono text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreatingFolder(false)
-                      setNewFolderPath('')
-                    }}
-                    className="rounded px-2 py-0.5 text-[10px] text-[#8b949e] hover:text-[#e6edf3]"
-                  >
-                    {t('repoModal.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!newFolderPath.trim() || submittingFolder}
-                    className="rounded bg-sky-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-                  >
-                    {t('write.createBtn')}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Inline + New File Input */}
-            {creatingFile && (
-              <form
-                onSubmit={handleCreateFile}
-                className="space-y-1.5 border-b border-[#262c36] bg-[#161b22] p-2.5"
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newFilePath}
-                  onChange={(e) => setNewFilePath(e.target.value)}
-                  placeholder={t('write.newFilePlaceholder')}
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 font-mono text-[11px] text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreatingFile(false)
-                      setNewFilePath('')
-                    }}
-                    className="rounded px-2 py-0.5 text-[10px] text-[#8b949e] hover:text-[#e6edf3]"
-                  >
-                    {t('repoModal.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!newFilePath.trim() || submittingCreate}
-                    className="rounded bg-sky-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-                  >
-                    {t('write.createBtn')}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* Collapsible Hierarchical Directory Tree */}
-            <div
-              data-write-file-tree="true"
-              onDragOver={(e) => {
-                if (e.target === e.currentTarget) {
-                  setDropTargetDir('')
+              <WriteSearchPane
+                searchInputRef={searchInputRef}
+                searchQuery={searchQuery}
+                caseSensitive={searchCaseSensitive}
+                regex={searchRegex}
+                loading={searchLoading}
+                error={searchError}
+                result={searchResult}
+                collapsedFiles={collapsedSearchFiles}
+                onQueryChange={setSearchQuery}
+                onToggleCaseSensitive={() => setSearchCaseSensitive((v) => !v)}
+                onToggleRegex={() => setSearchRegex((v) => !v)}
+                onToggleFileCollapsed={(file) =>
+                  setCollapsedSearchFiles((prev) => ({ ...prev, [file]: !prev[file] }))
                 }
-              }}
-              className="min-h-0 flex-1 overflow-y-auto p-1.5 text-[11px]"
-            >
-              {visibleFileTree.length === 0 ? (
-                <div className="px-2 py-8 text-center text-[11px] text-[#6e7681]">
-                  {fileFilter.trim() ? t('write.fileFilterEmpty') : t('write.selectFileHint')}
-                </div>
-              ) : (
-                (() => {
-                  const isFiltering = fileFilter.trim().length > 0
-                  const renderNodes = (nodes: FileTreeNode[], depth: number): React.ReactNode =>
-                    nodes.map((node) => {
-                      const padLeft = depth * 14 + 6
-                      if (node.kind === 'dir') {
-                        const isOpen = isFiltering
-                          ? filterExpandedDirs.has(node.path) || expandedDirs.has(node.path)
-                          : expandedDirs.has(node.path)
-                        const isDropTarget = isDragOverTree && dropTargetDir === node.path
-                        return (
-                          <div key={`dir:${node.path}`}>
-                            <div
-                              data-tree-dir={node.path}
-                              data-tree-expanded={isOpen ? 'true' : 'false'}
-                              onDragEnter={(e) => {
-                                if (!e.dataTransfer.types.includes('Files')) return
-                                e.stopPropagation()
-                                setDropTargetDir(node.path)
-                              }}
-                              onDragOver={(e) => {
-                                if (!e.dataTransfer.types.includes('Files')) return
-                                e.preventDefault()
-                                e.stopPropagation()
-                                setDropTargetDir(node.path)
-                              }}
-                              style={{ paddingLeft: `${padLeft}px` }}
-                              className={`group relative flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 transition ${
-                                isDropTarget
-                                  ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400'
-                                  : 'text-[#c9d1d9] hover:bg-[#161b22]'
-                              }`}
-                            >
-                              {depth > 0 && (
-                                <span
-                                  aria-hidden="true"
-                                  style={{ left: `${depth * 14 - 2}px` }}
-                                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#21262d]"
-                                />
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => toggleDirExpanded(node.path)}
-                                title={node.path}
-                                className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium"
-                              >
-                                {isOpen ? (
-                                  <ChevronDown className="h-3 w-3 shrink-0 text-[#6e7681]" />
-                                ) : (
-                                  <ChevronRight className="h-3 w-3 shrink-0 text-[#6e7681]" />
-                                )}
-                                {isOpen ? (
-                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/85" />
-                                ) : (
-                                  <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/75" />
-                                )}
-                                <span className="truncate font-mono text-[11px]">{node.name}</span>
-                                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#21262d] px-1.5 py-0.2 font-mono text-[9.5px] text-[#8b949e]">
-                                  {node.fileCount}
-                                </span>
-                              </button>
-
-                              {/* Folder Quick Actions on Hover */}
-                              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                                <button
-                                  type="button"
-                                  data-tree-dir-upload={node.path}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    triggerUploadInto(node.path)
-                                  }}
-                                  title={t('write.uploadIntoDir')}
-                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
-                                >
-                                  <Upload className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  data-tree-dir-newfile={node.path}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    openNewFileInDir(node.path)
-                                  }}
-                                  title={t('write.newFileInDir')}
-                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                                >
-                                  <FilePlus className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  data-tree-dir-mkdir={node.path}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    openNewSubfolderInDir(node.path)
-                                  }}
-                                  title={t('write.newSubfolderInDir')}
-                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                                >
-                                  <FolderPlus className="h-3 w-3" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {isOpen && (
-                              <div className="space-y-0.5">
-                                {node.children.length > 0 ? (
-                                  renderNodes(node.children, depth + 1)
-                                ) : (
-                                  <div
-                                    style={{ paddingLeft: `${(depth + 1) * 14 + 18}px` }}
-                                    className="py-1 text-[10px] italic text-[#484f58]"
-                                  >
-                                    {t('write.emptyFolder')}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      }
-
-                      // File Node
-                      const isFigure = node.category === 'figure'
-                      const isActive = isFigure
-                        ? previewFigure === node.path
-                        : activeFile === node.path && !previewFigure
-                      const isMain = mainTex === node.path
-                      const parentDir = node.path.includes('/')
-                        ? node.path.slice(0, node.path.lastIndexOf('/'))
-                        : ''
-
-                      const fileIcon =
-                        node.category === 'tex' ? (
-                          <FileCode2
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              isActive ? 'text-sky-300' : 'text-sky-400/80'
-                            }`}
-                          />
-                        ) : node.category === 'bib' ? (
-                          <BookMarked
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              isActive ? 'text-amber-300' : 'text-amber-400/80'
-                            }`}
-                          />
-                        ) : isFigure ? (
-                          <FileImage
-                            className={`h-3.5 w-3.5 shrink-0 ${
-                              isActive ? 'text-purple-300' : 'text-purple-400/80'
-                            }`}
-                          />
-                        ) : (
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
-                        )
-
-                      return (
-                        <div
-                          key={`file:${node.path}`}
-                          onDragEnter={(e) => {
-                            if (!e.dataTransfer.types.includes('Files')) return
-                            e.stopPropagation()
-                            setDropTargetDir(parentDir)
-                          }}
-                          style={{ paddingLeft: `${padLeft + 12}px` }}
-                          className={`group relative flex items-center justify-between gap-1 rounded-md py-1 pr-1.5 transition ${
-                            isActive
-                              ? isFigure
-                                ? 'bg-purple-500/20 font-semibold text-purple-200 ring-1 ring-purple-500/35'
-                                : 'bg-sky-500/20 font-semibold text-sky-200 ring-1 ring-sky-500/35'
-                              : isFigure
-                                ? 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                                : 'text-[#c9d1d9] hover:bg-[#161b22]'
-                          }`}
-                        >
-                          {depth > 0 && (
-                            <span
-                              aria-hidden="true"
-                              style={{ left: `${depth * 14 - 2}px` }}
-                              className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#21262d]"
-                            />
-                          )}
-
-                          <button
-                            type="button"
-                            data-write-file={!isFigure ? node.path : undefined}
-                            data-write-figure={isFigure ? node.path : undefined}
-                            onClick={() =>
-                              isFigure
-                                ? setPreviewFigure(node.path)
-                                : handleSelectFile(node.path)
-                            }
-                            title={node.path}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 py-0.2 text-left font-mono"
-                          >
-                            {fileIcon}
-                            <span className="truncate">{node.name}</span>
-                            {isMain && (
-                              <span className="shrink-0 whitespace-nowrap rounded border border-sky-500/40 bg-sky-500/15 px-1 py-0 text-[9px] font-semibold text-sky-300">
-                                {t('write.mainFileBadge')}
-                              </span>
-                            )}
-                          </button>
-
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-                            {isFigure && (
-                              <>
-                                <button
-                                  type="button"
-                                  data-write-insert-fig={node.path}
-                                  onClick={() => handleInsertIncludeGraphics(node.path)}
-                                  title={t('write.insertInclude')}
-                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
-                                >
-                                  <Code2 className="h-3 w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopyIncludeGraphics(node.path)}
-                                  title={t('write.copyInclude')}
-                                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                                >
-                                  {copiedFigure === node.path ? (
-                                    <Check className="h-3 w-3 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="h-3 w-3" />
-                                  )}
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              data-write-rename={node.path}
-                              onClick={() => openRenameDialog(node.path)}
-                              title={t('write.renameFile')}
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              data-write-delete={node.path}
-                              disabled={isMain}
-                              onClick={() => {
-                                if (!isMain) setDeleteTarget(node.path)
-                              }}
-                              title={
-                                isMain
-                                  ? t('write.deleteProtectedMain')
-                                  : t('write.deleteFile')
-                              }
-                              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })
-
-                  return <div className="space-y-0.5">{renderNodes(visibleFileTree, 0)}</div>
-                })()
-              )}
-            </div>
-              </>
+                onJumpToMatch={jumpToFileAndLine}
+              />
+            ) : (
+              <WriteFileTreePane
+                visibleFileTree={visibleFileTree}
+                allDirPaths={allDirPaths}
+                allDirsExpanded={allDirsExpanded}
+                expandedDirs={expandedDirs}
+                filterExpandedDirs={filterExpandedDirs}
+                fileFilter={fileFilter}
+                activeFile={activeFile}
+                previewFigure={previewFigure}
+                mainTex={mainTex}
+                copiedFigure={copiedFigure}
+                loadingTree={loadingTree}
+                uploading={uploading}
+                isDragOverTree={isDragOverTree}
+                dropTargetDir={dropTargetDir}
+                creatingFile={creatingFile}
+                newFilePath={newFilePath}
+                submittingCreate={submittingCreate}
+                creatingFolder={creatingFolder}
+                newFolderPath={newFolderPath}
+                submittingFolder={submittingFolder}
+                onFileFilterChange={setFileFilter}
+                onToggleDir={toggleDirExpanded}
+                onToggleAllDirs={handleToggleAllDirs}
+                onRefreshTree={() => void refreshFileTree(false)}
+                onTriggerUploadInto={triggerUploadInto}
+                onToggleCreateFile={() => {
+                  setCreatingFile((v) => !v)
+                  setCreatingFolder(false)
+                  if (!creatingFile) setNewFilePath('')
+                }}
+                onNewFilePathChange={setNewFilePath}
+                onCancelCreateFile={() => {
+                  setCreatingFile(false)
+                  setNewFilePath('')
+                }}
+                onSubmitCreateFile={handleCreateFile}
+                onToggleCreateFolder={() => {
+                  setCreatingFolder((v) => !v)
+                  setCreatingFile(false)
+                  if (!creatingFolder) setNewFolderPath('')
+                }}
+                onNewFolderPathChange={setNewFolderPath}
+                onCancelCreateFolder={() => {
+                  setCreatingFolder(false)
+                  setNewFolderPath('')
+                }}
+                onSubmitCreateFolder={handleCreateFolder}
+                onOpenNewFileInDir={openNewFileInDir}
+                onOpenNewSubfolderInDir={openNewSubfolderInDir}
+                onSetDropTargetDir={setDropTargetDir}
+                onSelectFile={handleSelectFile}
+                onSelectFigure={setPreviewFigure}
+                onInsertFigure={handleInsertIncludeGraphics}
+                onCopyFigure={(fig) => void handleCopyIncludeGraphics(fig)}
+                onOpenRename={openRenameDialog}
+                onOpenDelete={setDeleteTarget}
+              />
             )}
           </aside>
 
@@ -2620,98 +1755,21 @@ export function WriteView({
         </>
       )}
 
-      {/* Right Column: Full Center Figure Viewer OR CodeMirror 6 Editor */}
+      {/* Right Column: Full Figure Viewer OR CodeMirror 6 Editor */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Full Center Figure Viewer (Overleaf / VS-Code style; preserves mounted CodeMirror state!) */}
         {previewFigure && (
-          <div
-            data-write-figure-viewer="true"
-            className="flex min-h-0 flex-1 flex-col bg-[#0d1117]"
-          >
-            {/* Figure Viewer Header Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] bg-[#161b22] px-3.5 py-2">
-              <div className="flex min-w-0 items-center gap-2">
-                {treeCollapsed && (
-                  <button
-                    type="button"
-                    onClick={() => setTreeCollapsed(false)}
-                    title={t('write.expandTree')}
-                    className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                  >
-                    <PanelLeftOpen className="h-4 w-4" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-write-back-to-source="true"
-                  onClick={() => setPreviewFigure(null)}
-                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#e6edf3] transition hover:border-sky-500/50 hover:text-sky-200"
-                >
-                  <ArrowLeft className="h-3 w-3" />
-                  {t('write.backToSource')}
-                </button>
-
-                <span className="truncate rounded border border-purple-500/35 bg-purple-500/10 px-2 py-0.5 font-mono text-xs font-medium text-purple-200">
-                  {previewFigure}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyIncludeGraphics(previewFigure)}
-                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:bg-[#2a313c]"
-                >
-                  {copiedFigure === previewFigure ? (
-                    <Check className="h-3 w-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedFigure === previewFigure
-                    ? t('write.copiedInclude')
-                    : t('write.copyInclude')}
-                </button>
-
-                <a
-                  href={previewAssetUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:border-sky-500/40 hover:text-[#e6edf3]"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  {t('write.openNewTab')}
-                </a>
-              </div>
-            </div>
-
-            {/* Centered Figure Canvas / Image Stage */}
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#0b0f15] p-6">
-              {isPdfFigure ? (
-                <FigurePdfCanvas
-                  url={previewAssetUrl}
-                  loadingLabel={t('write.renderingFigure')}
-                  errorLabel={t('write.figureLoadError')}
-                />
-              ) : isPreviewableImage ? (
-                <img
-                  src={previewAssetUrl}
-                  alt={previewFigure}
-                  data-figure-img="true"
-                  className="max-h-full max-w-full rounded-lg bg-white object-contain p-3 shadow-xl ring-1 ring-[#30363d]"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 rounded-xl border border-[#262c36] bg-[#161b22] px-6 py-8 text-center">
-                  <FileImage className="h-8 w-8 text-purple-400" />
-                  <p className="font-mono text-xs text-[#e6edf3]">{previewFigure}</p>
-                  <p className="text-[11px] text-[#8b949e]">{t('write.figureLoadError')}</p>
-                </div>
-              )}
-            </div>
-          </div>
+          <WriteFigureViewer
+            repoId={repoId}
+            figurePath={previewFigure}
+            treeCollapsed={treeCollapsed}
+            copiedFigure={copiedFigure}
+            onExpandTree={() => setTreeCollapsed(false)}
+            onBackToSource={() => setPreviewFigure(null)}
+            onCopyInclude={(fig) => void handleCopyIncludeGraphics(fig)}
+          />
         )}
 
-        {/* Compact Editor Toolbar (hidden while viewing a figure) */}
+        {/* Compact Editor Header Toolbar */}
         <div
           className={
             previewFigure
@@ -2758,7 +1816,6 @@ export function WriteView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Soft-Wrap Toggle */}
             <button
               type="button"
               onClick={() => setSoftWrap((w) => !w)}
@@ -2773,7 +1830,6 @@ export function WriteView({
               {t('write.wrap')}
             </button>
 
-            {/* Cursor -> PDF Forward SyncTeX Jump */}
             <button
               type="button"
               data-write-locate-pdf="true"
@@ -2789,7 +1845,6 @@ export function WriteView({
               {t('write.locatePdf')}
             </button>
 
-            {/* Save Only */}
             <button
               type="button"
               data-write-save="true"
@@ -2805,7 +1860,6 @@ export function WriteView({
               {saving === 'save' ? t('write.saving') : t('write.save')}
             </button>
 
-            {/* Save & Compile (Cmd+S) */}
             <button
               type="button"
               data-write-save-compile="true"
@@ -2823,7 +1877,7 @@ export function WriteView({
           </div>
         </div>
 
-        {/* Compact Formatting Micro-Bar (single h-8 row; scrollable left tools + non-overlapping right cluster) */}
+        {/* Compact Formatting Micro-Bar */}
         <div
           data-write-format-bar="true"
           className={
@@ -2896,7 +1950,6 @@ export function WriteView({
 
             <span className="mx-1 h-4 w-px shrink-0 bg-[#262c36]" />
 
-            {/* ∑ Symbols Popover Trigger */}
             <button
               ref={symbolsBtnRef}
               type="button"
@@ -2923,7 +1976,6 @@ export function WriteView({
               onSelectSymbol={handleInsertMathSymbol}
             />
 
-            {/* Environment Templates Dropdown */}
             <button
               ref={envBtnRef}
               type="button"
@@ -2984,7 +2036,6 @@ export function WriteView({
                 document.body,
               )}
 
-            {/* Booktabs Table Builder Trigger */}
             <button
               type="button"
               data-write-table-btn="true"
@@ -3002,6 +2053,15 @@ export function WriteView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 border-l border-[#262c36] pl-2">
+            {appearance.vimMode && (
+              <span
+                data-write-vim-badge="true"
+                className="shrink-0 whitespace-nowrap rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.2 font-mono text-[9.5px] font-bold text-amber-300"
+              >
+                VIM
+              </span>
+            )}
+
             {activeFile && (
               <span
                 data-write-word-count="true"
@@ -3032,7 +2092,7 @@ export function WriteView({
           </div>
         </div>
 
-        {/* CodeMirror 6 Mount Area (kept mounted when previewFigure is active to preserve unsaved edits & cursor) */}
+        {/* CodeMirror 6 Host (kept mounted while previewing figures to preserve edits & cursor) */}
         <div
           className={
             previewFigure ? 'hidden' : 'relative min-h-0 flex-1 overflow-hidden'
@@ -3058,7 +2118,7 @@ export function WriteView({
           />
         </div>
 
-        {/* Live KaTeX Math Preview Strip (docked cleanly above Diagnostics Drawer) */}
+        {/* Live KaTeX Math Preview Bar */}
         {!previewFigure && (
           <LiveMathBar
             math={activeMath}
@@ -3070,146 +2130,19 @@ export function WriteView({
 
         {/* Clickable Compile Diagnostics Drawer */}
         {!previewFigure && (
-          <div
-            data-write-diagnostics="true"
-            className="shrink-0 border-t border-[#262c36] bg-[#11161f]"
-          >
-            <button
-              type="button"
-              data-write-diagnostics-toggle="true"
-              onClick={() => setDiagExpanded((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] transition hover:bg-[#161b22]"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="font-semibold text-[#c9d1d9]">{t('write.diagTitle')}</span>
-                {!compile ? (
-                  <span className="text-[#6e7681]">{t('write.diagNoData')}</span>
-                ) : compile.ok && diagErrorCount === 0 && diagWarningCount === 0 ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                    {t('write.diagOk')} · {compile.pages ?? '?'}p · {compile.overfull_count} ovf
-                  </span>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {diagErrorCount > 0 && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.2 text-[10px] font-semibold text-red-200">
-                        <XCircle className="h-3 w-3 text-red-400" />
-                        {t('write.diagErrors', { n: diagErrorCount })}
-                      </span>
-                    )}
-                    {diagWarningCount > 0 && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.2 text-[10px] font-semibold text-amber-200">
-                        <AlertTriangle className="h-3 w-3 text-amber-400" />
-                        {t('write.diagWarnings', { n: diagWarningCount })}
-                      </span>
-                    )}
-                    {compile.ok && diagErrorCount === 0 && (
-                      <span className="text-[10px] text-[#8b949e]">
-                        {compile.pages != null ? `${compile.pages}p` : ''} · {compile.overfull_count} ovf
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-              <span className="shrink-0 text-[#6e7681]">
-                {diagExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                )}
-              </span>
-            </button>
-
-            {diagExpanded && (
-              <div className="max-h-44 overflow-y-auto border-t border-[#21262d] bg-[#0d1117] px-2 py-1.5">
-                {diagnostics.length === 0 ? (
-                  <div className="px-2 py-2 text-[11px] text-[#6e7681]">
-                    {compile ? t('write.diagEmpty') : t('write.diagNoData')}
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {diagnostics.map((diag, idx) => {
-                      const diagKey = `${diag.severity}-${diag.kind}-${diag.file ?? ''}-${diag.line ?? ''}-${idx}`
-                      const canJump = Boolean(diag.file && diag.line && diag.line > 0)
-                      const isError = diag.severity === 'error'
-                      const alreadySent = Boolean(sentDiagKeys[diagKey])
-                      const isSending = sendingDiagKey === diagKey
-                      return (
-                        <div
-                          key={diagKey}
-                          data-write-diagnostic-row="true"
-                          data-diag-severity={diag.severity}
-                          className={`flex items-start justify-between gap-2 rounded-md border px-2 py-1.5 text-[11px] transition ${
-                            isError
-                              ? 'border-red-500/25 bg-red-500/5 hover:border-red-500/45'
-                              : 'border-amber-500/20 bg-amber-500/5 hover:border-amber-500/40'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            disabled={!canJump}
-                            onClick={() => {
-                              if (diag.file && diag.line) {
-                                jumpToFileAndLine(diag.file, diag.line)
-                              }
-                            }}
-                            className={`flex min-w-0 flex-1 items-start gap-2 text-left ${
-                              canJump ? 'cursor-pointer' : 'cursor-default'
-                            }`}
-                          >
-                            {isError ? (
-                              <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-                            ) : (
-                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {diag.file && (
-                                  <span className="shrink-0 rounded bg-[#21262d] px-1.5 py-0.2 font-mono text-[10px] text-sky-300">
-                                    {diag.file}
-                                    {diag.line ? `:${diag.line}` : ''}
-                                  </span>
-                                )}
-                                <span className="rounded bg-[#161b22] px-1 py-0.2 font-mono text-[9.5px] uppercase text-[#8b949e]">
-                                  {diag.kind}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 break-words font-mono text-[10.5px] leading-snug text-[#c9d1d9]">
-                                {diag.message}
-                              </p>
-                            </div>
-                          </button>
-
-                          {isError && onCreateIssueFromError && (
-                            <button
-                              type="button"
-                              data-diag-ask-agent="true"
-                              disabled={isSending || alreadySent}
-                              onClick={() => void handleAskAgentFixDiagnostic(diag, diagKey)}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[10px] font-semibold whitespace-nowrap transition ${
-                                alreadySent
-                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                                  : 'border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 disabled:opacity-50'
-                              }`}
-                            >
-                              {isSending ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : alreadySent ? (
-                                <Check className="h-3 w-3 text-emerald-400" />
-                              ) : (
-                                <Sparkles className="h-3 w-3 text-sky-300" />
-                              )}
-                              {alreadySent ? t('write.diagSentAgent') : t('write.diagAskAgent')}
-                            </button>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <WriteDiagnosticsDrawer
+            compile={compile}
+            diagnostics={diagnostics}
+            errorCount={diagErrorCount}
+            warningCount={diagWarningCount}
+            expanded={diagExpanded}
+            canAskAgent={Boolean(onCreateIssueFromError)}
+            sendingKey={sendingDiagKey}
+            sentKeys={sentDiagKeys}
+            onToggleExpanded={() => setDiagExpanded((v) => !v)}
+            onJumpToLine={jumpToFileAndLine}
+            onAskAgentFix={(diag, key) => void handleAskAgentFixDiagnostic(diag, key)}
+          />
         )}
       </div>
 

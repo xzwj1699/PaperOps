@@ -412,7 +412,7 @@ function FigurePreviewCard({
                     type="button"
                     onClick={() => setLightboxOpen(false)}
                     title={t('img.close')}
-                    className="rounded-md border border-[#30363d] bg-[#21262d] p-1 text-[#c9d1d9] hover:bg-[#2a313c] hover:text-white"
+                    className="rounded-md border border-[#30363d] bg-[#21262d] p-1 text-[#c9d1d9] hover:bg-[#2a313c] hover:text-[#e6edf3]"
                   >
                     <X className="h-4 w-4" />
                   </button>

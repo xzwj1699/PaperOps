@@ -9,7 +9,7 @@
 [![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#core-guarantees)
 [![BYOA MCP + CLI](https://img.shields.io/badge/Agents-BYOA%20%28MCP%20%2B%20CLI%29-8B5CF6.svg)](#bring-your-own-agent-byoa)
 
-**English** | [**简体中文**](README.zh-CN.md)
+**English** | [**简体中文**](README.zh-CN.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Contributing**](CONTRIBUTING.md)
 
 </div>
 
@@ -113,11 +113,12 @@ You do **not** need a multi-gigabyte MacTeX or full TeX Live installation to use
 
 | Capability | Overleaf | ChatGPT / Web LLM | **PaperOps** |
 | --- | :---: | :---: | :---: |
-| **Built-in LaTeX editor + Day-0 starter templates** | Cloud editor | No | **CodeMirror 6 `Write` editor (`Cmd+S` compile) + `paperops new` templates** |
-| **Zero-token LaTeX / BibTeX / DBLP / Double-Blind audit** | Basic syntax only | Burns tokens, misses files | **Deterministic 0-token auditors + DBLP upgrader** |
-| **Strict read-only review + Plan A/B minimal diffs** | Manual edits | Rewrites whole paragraphs | **Side-by-side / Unified Plan A & B + 1-click Undo** |
-| **Advisor `git blame` protection lock** | No | No | **Blocks >35% rewrite of advisor-authored lines** |
-| **Bidirectional SyncTeX (Highlight + Click-to-Annotate)** | Editor jump only | No PDF awareness | **PDF.js canvas overlays + Click-to-Issue popover** |
+| **Overleaf-grade LaTeX editor + Day-0 starter templates** | Cloud editor | No | **CodeMirror 6 `Write` (autocomplete, outline, `Cmd+Shift+F`, offline KaTeX, `booktabs` builder, Vim) + `paperops new`** |
+| **Themes, Focus Mode & PDF Eye-Care** | Fixed light UI | Basic dark/light | **6 curated themes (`Overleaf`, `Editorial`, `Midnight`, `VS Code`, `Gemini`, `Obsidian`) + PDF Sepia/Dark + Focus Mode** |
+| **Zero-token LaTeX / BibTeX / DBLP / Double-Blind audit** | Basic syntax only | Burns tokens, misses files | **Deterministic 0-token auditors + DBLP upgrader + clean Submission ZIP** |
+| **Strict read-only review + Plan A/B minimal diffs** | Manual edits | Rewrites whole paragraphs | **Side-by-side / Unified Plan A & B + file-grouped queue + bottom-up batch apply + 1-click Undo** |
+| **Advisor `git blame` protection lock + Git History** | Paid Git sync | No | **Blocks >35% rewrite of advisor lines + built-in one-click Git init, diffs & milestones** |
+| **Bidirectional SyncTeX (Highlight + Click-to-Annotate)** | Editor jump only | No PDF awareness | **PDF.js canvas + TextLayer + pinch-to-zoom + amber overlays + Click-to-Issue popover** |
 | **GitHub-style Issue/PR threads with live agent** | Static comments | Disconnected chat history | **Threaded Markdown discussion + `paperops watch` / MCP** |
 | **Learns your personal & advisor writing taste privately** | No | Lost across chats | **Reject-to-Rule distilled into private `~/.paperops/`** |
 | **Bring Your Own Agent (zero extra API billing)** | Paid add-on | Separate subscription | **Native MCP + CLI + Live Watch for your existing agent** |
@@ -165,7 +166,11 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
    - **`Threads` (`审阅线索`)**: Houses only high-signal human PDF notes (`user`), curated AI reviews (`advisor` / `pc` / `de_ai`), and imported external feedback (`external`)—zero mechanical rule noise! Click **`Summon AI Review`** (`✨ 召唤 AI 审稿`) to choose scope (full paper or specific `.tex`) and any enabled **Reviewer Personas** (or a free-form `focus_note`), waking your live `paperops watch` session immediately with the injected `persona_prompts`.
    - **Pluggable Markdown / `SKILL.md` Personas (`Personas & Rules`)**: Ships 4 discipline-neutral starter personas (`venue-reviewer`, `claims-logic`, `writing-deai`, `devils-advocate`), supports private `~/.paperops/personas/*.md` and repo-shared `.paperops/personas/*.md`, and imports any GitHub `SKILL.md`, Cursor `.mdc`, Markdown, or YAML prompt via `paperops persona import` or the Web UI (plus ready-to-import community presets in [`presets/personas/`](presets/personas/) for OSDI/SOSP, NeurIPS/ICML, and Theory/Formal Proofs).
    - **`Checks` (`投稿体检`)**: Unified Pre-Submission CI view consolidating all 0-token deterministic audits (**LaTeX & Style** grouped by `rule_id` with **1-click Mute Rule**, **BibTeX** + `--dblp` formal-venue lookup, **Double-Blind Anonymity**, and PDF compile metrics).
-4. **Built-in `Write` Editor & PDF.js Bidirectional SyncTeX**: Edit `.tex`/`.bib` directly in the bundled **CodeMirror 6** LaTeX editor (resizable file tree, `Cmd+S` / `Ctrl+S` atomic save + incremental compile, cursor-to-PDF SyncTeX jump, and **Edit Source** inverse jump from PDF clicks), backed by pure-Python `.synctex(.gz)` parsing with zero external CDN or TeX Live requirement for previewing.
+4. **Overleaf-Grade `Write` Editor, 6 Curated Themes & Bidirectional SyncTeX**:
+   - **Writing Superpowers**: Bundled **CodeMirror 6** LaTeX editor with a collapsible hierarchical directory tree, document outline, cross-file search (`Cmd+Shift+F`), clickable compile diagnostics drawer, semantic LaTeX autocomplete (`\cite`, `\ref`, `\includegraphics`), drag-and-drop asset manager, **offline KaTeX math symbol palette & live math preview**, and a visual **`booktabs` table builder**.
+   - **6 Curated Themes + Editor Craft + PDF Eye-Care**: Switch seamlessly (with zero flash) between **PaperOps Midnight**, **Overleaf Classic**, **Editorial Paper**, **Gemini Clean**, **VS Code / Tokyo Night**, and **Mono Obsidian** (plus `Auto` system follow), customize editor font/size/line-height, toggle **Vim keymap** (`@replit/codemirror-vim`) and **Overleaf Focus Mode**, and cycle PDF Eye-Care (`Paper` / `Sepia` / `Dark`).
+   - **PDF.js Canvas + SyncTeX**: Native TextLayer selection/copy, trackpad two-finger pinch-to-zoom, column-aware forward amber highlights, and inverse click/box-to-TeX annotation & **Edit Source** jump.
+   - **One-Click Git Init, Version History & Submission ZIP**: Initialize Git with a safe LaTeX `.gitignore` directly from `History`, browse commit diffs/milestones/restore, and build clean double-blind submission ZIP packages.
 5. **Reject-to-Rule Taste Distillation & Privacy Isolation**: Rejecting a PR with feedback (`--distill`) turns your preference into a reusable `StyleRule`. All personal/advisor profiles (`personal.yaml`, `advisor.yaml`), settings (`settings.json`), and `paperops.db` live strictly in `~/.paperops/` (`PAPEROPS_DATA_DIR` / `PAPEROPS_HOME`)—**never committed into your paper repositories**.
 6. **Inline Figure Previews & Click-to-Zoom Lightbox**: Attach generated matplotlib/plot comparison images via `paperops comment add ... --attach /path/to/preview.png` (repeatable) or MCP `paperops_reply_comment(..., attachments=[...])` (or reference allowlisted local preview images). Images render inline on crisp white-backed cards inside the comment thread with a click-to-zoom fullscreen lightbox—making transparent academic figures immediately legible.
 7. **Bilingual `中文 / EN` Workbench**: Toggle the UI and agent `review_language` between Chinese and English (`GET/PATCH /api/settings`) while always preserving quoted paper excerpts and LaTeX diffs verbatim in English.
@@ -174,21 +179,22 @@ Zero extra dependencies (`protocolVersion: "2024-11-05"`), exposing 10 safe revi
 
 ## Architecture
 
+See [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) for the full modular system diagram (`backend/paperops/{routers,tex,auditors}/`, `frontend/src/views/write/`, data flows, and security invariants).
+
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  PaperOps Local Web Workbench (React 19 + CodeMirror 6 + PDF.js, :8789)    │
+│  PaperOps Multi-Theme Workbench (React 19 + CM6 + PDF.js + KaTeX, :8789)   │
 │  [Overview] [Write] → [Threads] → [Changes] → [Checks] [Personas & Rules]  │
-│  + Resizable PDF.js Split-Pane (SyncTeX Highlights & Click-to-Annotate)    │
+│  + Resizable PDF.js Split-Pane (TextLayer, Eye-Care, Bidirectional SyncTeX)│
 └───────────────────────────────┬────────────────────────────────────────────┘
                                 │ REST API + CLI (`paperops`) + MCP (`paperops mcp`)
 ┌───────────────────────────────▼────────────────────────────────────────────┐
 │  FastAPI Backend (`backend/paperops`)                                      │
-│  ├── Deterministic Auditors (`latex_audit`, `bib_audit`, `anon_audit`)     │
-│  ├── Bidirectional SyncTeX Engine (`latex_compiler`: forward + inverse)    │
-│  ├── Advisor Blame Guard (`blame_guard`: git blame / git diff lock)        │
-│  ├── Minimal-Diff Patcher (`patcher`: conflict check + SQLite backup)      │
-│  ├── Live Single-Conversation Watcher (`paperops watch`: <50ms long-poll)  │
-│  └── Taste Distiller (`distiller`: transcripts & PR rejection -> rules)    │
+│  ├── Modular Routers (`routers/{repos,files,latex,reviews,git_export,...}`)│
+│  ├── Modular TeX & SyncTeX (`tex/{toolchain,synctex,symbols,diagnostics}`) │
+│  ├── Deterministic Auditors (`auditors/{latex,bib,anon,blame_guard}`)      │
+│  ├── Patcher, Git History, Asset Manager, Submission Exporter & Distiller  │
+│  └── Live Single-Conversation Watcher (`paperops watch`: <50ms long-poll)  │
 └───────────────┬───────────────────────────────────┬────────────────────────┘
                 │ Read-only / Approved PR Patches   │ Private Local State
 ┌───────────────▼───────────────┐   ┌───────────────▼────────────────────────┐
@@ -325,7 +331,9 @@ jobs:
 
 ---
 
-## Development & Packaging
+## Development, Contributing & Packaging
+
+Contributions are warmly welcome! Read [**`CONTRIBUTING.md`**](CONTRIBUTING.md) for the full repository map, how to add new UI themes (`themes.css` / `cmThemes.ts`), auditors, or community persona presets (`presets/personas/`), and PR guidelines.
 
 ```bash
 # Build frontend + sync into backend/paperops/_web_dist/ (for single-package wheel)

@@ -1,0 +1,401 @@
+"""Shared application context, watcher hub, and path/file safety helpers for FastAPI routers."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+import threading
+import time
+from typing import Any
+
+from fastapi import HTTPException
+
+from ..models import PaperRepo, StyleRule, WatcherState, new_id
+from ..personas import resolve_persona_prompts
+from ..rules import IMAGE_MEDIA_TYPES, get_data_dir, load_settings
+from ..store import PaperOpsStore
+from ..tex import find_existing_pdf
+
+
+MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024
+WRITABLE_SOURCE_EXTS = frozenset({".tex", ".bib", ".sty", ".cls", ".bst", ".txt", ".md"})
+ASSET_MEDIA_TYPES: dict[str, str] = {
+    **IMAGE_MEDIA_TYPES,
+    ".pdf": "application/pdf",
+}
+
+
+def is_within_root(target: Path, root: Path) -> bool:
+    try:
+        target.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_safe_source_path(repo: PaperRepo, rel_path: str) -> tuple[str, Path]:
+    cleaned = rel_path.strip()
+    if not cleaned or cleaned.startswith("/") or cleaned.startswith("\\"):
+        raise HTTPException(
+            status_code=400, detail=f"Invalid relative file path: {rel_path}"
+        )
+    repo_root = Path(repo.path).expanduser().resolve()
+    candidate = (repo_root / cleaned).resolve()
+    try:
+        rel_posix = candidate.relative_to(repo_root).as_posix()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Path escapes repository root: {rel_path}",
+        ) from exc
+    if rel_posix in ("", "."):
+        raise HTTPException(status_code=400, detail="File path must name a file.")
+    return rel_posix, candidate
+
+
+def assert_writable_source_ext(rel_posix: str) -> None:
+    p = Path(rel_posix)
+    if p.name in ("Makefile", "makefile"):
+        return
+    if p.suffix.lower() not in WRITABLE_SOURCE_EXTS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"File type not editable via PaperOps Write API: {p.suffix or p.name}",
+        )
+
+
+def atomic_write_utf8(target: Path, content: str) -> tuple[int, str]:
+    encoded = content.encode("utf-8")
+    if len(encoded) > MAX_SOURCE_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File content exceeds 2 MB limit.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=str(target.parent), prefix=".paperops_tmp_", delete=False
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    line_count = len(content.splitlines())
+    sha256 = hashlib.sha256(encoded).hexdigest()
+    return line_count, sha256
+
+
+def run_audits_safe(
+    repo: PaperRepo, rules: list[StyleRule], check_dblp: bool = False
+) -> list[dict[str, Any]]:
+    try:
+        from ..auditors import run_all_audits
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail=f"Auditors module not available: {exc}",
+        ) from exc
+    return run_all_audits(repo, rules, check_dblp=check_dblp)
+
+
+def distill_rejection_safe(
+    reason: str, snippet: str = "", scope: str = "personal"
+) -> StyleRule:
+    try:
+        from ..distiller import distill_from_rejection
+
+        return distill_from_rejection(reason=reason, snippet=snippet, scope=scope)
+    except ImportError:
+        clean_reason = reason.strip() or "Custom writing rule from PR rejection"
+        return StyleRule(
+            id=new_id("rule"),
+            scope="advisor" if scope == "advisor" else "personal",
+            category="custom",
+            pattern=clean_reason[:80],
+            description=clean_reason,
+            severity="minor",
+            enabled=True,
+            source_note="distilled:rejection_fallback",
+        )
+
+
+class AppContext:
+    """Per-app isolated state container: data_dir, SQLite store factory, and live watcher hub."""
+
+    WATCHER_TTL_SECONDS = 180.0
+
+    def __init__(self, data_dir: Path | str | None = None) -> None:
+        self._data_dir_arg = data_dir
+        self._watcher_lock = threading.Lock()
+        self._watcher_last_seen: dict[str, float] = {}
+        self._watcher_state: dict[str, WatcherState] = {}
+        self._watch_waiters: dict[
+            str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+        ] = {}
+        self.background_tasks: set[asyncio.Task[Any]] = set()
+
+    def current_data_dir(self) -> Path:
+        return get_data_dir(self._data_dir_arg)
+
+    def store(self) -> PaperOpsStore:
+        return PaperOpsStore(data_dir=self.current_data_dir())
+
+    def require_repo(self, repo_id: str) -> tuple[PaperOpsStore, PaperRepo]:
+        store = self.store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        return store, repo
+
+    def resolve_safe_repo_pdf(
+        self, repo: PaperRepo, last_compile_pdf: str | None
+    ) -> Path:
+        pdf_path_obj = find_existing_pdf(repo, last_compile_pdf)
+        if pdf_path_obj is None:
+            raise HTTPException(
+                status_code=404,
+                detail="No compiled PDF found for this repository.",
+            )
+        resolved_pdf = pdf_path_obj.expanduser().resolve()
+        allowed_pdf_roots = [
+            Path(repo.path).expanduser().resolve(),
+            self.current_data_dir().resolve(),
+        ]
+        if resolved_pdf.suffix.lower() != ".pdf" or not any(
+            is_within_root(resolved_pdf, root) for root in allowed_pdf_roots
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="PDF path is outside allowed repository or build directories.",
+            )
+        return resolved_pdf
+
+    def is_watcher_connected(
+        self, repo_id: str | None = None
+    ) -> tuple[bool, WatcherState]:
+        now = time.time()
+        keys_to_check: list[str] = []
+        if repo_id and repo_id != "*":
+            keys_to_check.append(repo_id)
+        keys_to_check.append("*")
+
+        with self._watcher_lock:
+            for key in keys_to_check:
+                ts = self._watcher_last_seen.get(key)
+                state = self._watcher_state.get(key, "offline")
+                if (
+                    ts is not None
+                    and state != "offline"
+                    and (now - ts) <= self.WATCHER_TTL_SECONDS
+                ):
+                    return True, state
+
+            if not repo_id:
+                for _key, ts in list(self._watcher_last_seen.items()):
+                    state = self._watcher_state.get(_key, "offline")
+                    if state != "offline" and (now - ts) <= self.WATCHER_TTL_SECONDS:
+                        return True, state
+
+        return False, "offline"
+
+    def notify_watchers(self, repo_id: str) -> None:
+        with self._watcher_lock:
+            snapshot: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+            for key in (repo_id, "*"):
+                snapshot.extend(self._watch_waiters.get(key, ()))
+        for loop, ev in snapshot:
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
+
+    def record_heartbeat(
+        self, repo_id: str, state: WatcherState
+    ) -> dict[str, Any]:
+        key = repo_id.strip() or "*"
+        with self._watcher_lock:
+            if state == "offline":
+                self._watcher_last_seen.pop(key, None)
+                self._watcher_state.pop(key, None)
+                return {
+                    "repo_id": key,
+                    "watcher_connected": False,
+                    "watcher_state": "offline",
+                }
+            self._watcher_last_seen[key] = time.time()
+            self._watcher_state[key] = state
+            return {
+                "repo_id": key,
+                "watcher_connected": True,
+                "watcher_state": state,
+            }
+
+    def _enrich_pending_comments(
+        self, store: PaperOpsStore, repo_id: str
+    ) -> list[dict[str, Any]]:
+        if repo_id == "*":
+            repos = store.list_repos()
+        else:
+            single = store.get_repo(repo_id)
+            repos = [single] if single is not None else []
+
+        enriched: list[dict[str, Any]] = []
+        for r in repos:
+            pending = store.list_comments(repo_id=r.id, status="pending")
+            for c in pending:
+                item = c.model_dump(mode="json")
+                item["repo_name"] = r.name
+                item["repo_path"] = r.path
+                item["target_title"] = None
+                item["target_file"] = None
+                item["target_line_start"] = None
+                item["target_line_end"] = None
+                item["target_status"] = None
+                if c.target_type == "issue":
+                    iss = store.get_issue(c.target_id)
+                    if iss:
+                        item["target_title"] = iss.title
+                        item["target_file"] = iss.file
+                        item["target_line_start"] = iss.line_start
+                        item["target_line_end"] = iss.line_end
+                        item["target_status"] = iss.status
+                else:
+                    proposal = store.get_pr(c.target_id)
+                    if proposal:
+                        first_title = (
+                            proposal.options[0].title
+                            if proposal.options
+                            else f"PR {proposal.id}"
+                        )
+                        item["target_title"] = first_title
+                        item["target_file"] = proposal.file
+                        item["target_line_start"] = proposal.line_start
+                        item["target_line_end"] = proposal.line_end
+                        item["target_status"] = proposal.status
+                enriched.append(item)
+        return enriched
+
+    def _enrich_pending_review_requests(
+        self, store: PaperOpsStore, repo_id: str
+    ) -> list[dict[str, Any]]:
+        if repo_id == "*":
+            repos = store.list_repos()
+        else:
+            single = store.get_repo(repo_id)
+            repos = [single] if single is not None else []
+
+        enriched: list[dict[str, Any]] = []
+        for r in repos:
+            pending = store.list_review_requests(repo_id=r.id, status="pending")
+            for req in pending:
+                item = req.model_dump(mode="json")
+                item["repo_name"] = r.name
+                item["repo_path"] = r.path
+                item["persona_prompts"] = resolve_persona_prompts(
+                    req.personas,
+                    data_dir=self.current_data_dir(),
+                    repo_path=r.path,
+                )
+                enriched.append(item)
+        return enriched
+
+    def _build_watch_payload(
+        self,
+        watch_key: str,
+        comments: list[dict[str, Any]],
+        review_requests: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        settings = load_settings(self.current_data_dir())
+        if comments:
+            event = "pending_comments"
+            resolved_repo = comments[0]["repo_id"] if watch_key == "*" else watch_key
+        elif review_requests:
+            event = "review_request"
+            resolved_repo = (
+                review_requests[0]["repo_id"] if watch_key == "*" else watch_key
+            )
+        else:
+            event = "heartbeat"
+            resolved_repo = watch_key
+        return {
+            "event": event,
+            "repo_id": resolved_repo,
+            "review_language": settings.review_language,
+            "comments": comments,
+            "review_requests": review_requests,
+        }
+
+    async def wait_for_pending(
+        self, watch_key: str, timeout: float
+    ) -> dict[str, Any]:
+        clamped = max(0.05, min(60.0, float(timeout)))
+        with self._watcher_lock:
+            self._watcher_last_seen[watch_key] = time.time()
+            self._watcher_state[watch_key] = "listening"
+
+        store = self.store()
+        immediate_comments = self._enrich_pending_comments(store, watch_key)
+        immediate_reviews = self._enrich_pending_review_requests(store, watch_key)
+        if immediate_comments or immediate_reviews:
+            with self._watcher_lock:
+                self._watcher_last_seen[watch_key] = time.time()
+                self._watcher_state[watch_key] = "working"
+            return self._build_watch_payload(
+                watch_key, immediate_comments, immediate_reviews
+            )
+
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        entry = (loop, ev)
+        with self._watcher_lock:
+            self._watch_waiters.setdefault(watch_key, set()).add(entry)
+        try:
+            s2 = self.store()
+            after_comments = self._enrich_pending_comments(s2, watch_key)
+            after_reviews = self._enrich_pending_review_requests(s2, watch_key)
+            if after_comments or after_reviews:
+                with self._watcher_lock:
+                    self._watcher_last_seen[watch_key] = time.time()
+                    self._watcher_state[watch_key] = "working"
+                return self._build_watch_payload(
+                    watch_key, after_comments, after_reviews
+                )
+
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=clamped)
+            except asyncio.TimeoutError:
+                with self._watcher_lock:
+                    self._watcher_last_seen[watch_key] = time.time()
+                    self._watcher_state[watch_key] = "listening"
+                return self._build_watch_payload(watch_key, [], [])
+
+            s3 = self.store()
+            woken_comments = self._enrich_pending_comments(s3, watch_key)
+            woken_reviews = self._enrich_pending_review_requests(s3, watch_key)
+            if woken_comments or woken_reviews:
+                with self._watcher_lock:
+                    self._watcher_last_seen[watch_key] = time.time()
+                    self._watcher_state[watch_key] = "working"
+                return self._build_watch_payload(
+                    watch_key, woken_comments, woken_reviews
+                )
+            with self._watcher_lock:
+                self._watcher_last_seen[watch_key] = time.time()
+                self._watcher_state[watch_key] = "listening"
+            return self._build_watch_payload(watch_key, [], [])
+        finally:
+            with self._watcher_lock:
+                waiter_set = self._watch_waiters.get(watch_key)
+                if waiter_set is not None:
+                    waiter_set.discard(entry)
+                    if not waiter_set:
+                        self._watch_waiters.pop(watch_key, None)

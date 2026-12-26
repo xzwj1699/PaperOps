@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Loader2,
   MessageSquare,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
@@ -29,6 +30,7 @@ import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
+import { AppearancePopover } from './components/AppearancePopover'
 import { ExportModal } from './components/ExportModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
@@ -180,6 +182,8 @@ export default function App() {
   const [texSetupOpen, setTexSetupOpen] = useState(false)
   const [historyModalOpen, setHistoryModalOpen] = useState(false)
   const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
+  const themeBtnRef = useRef<HTMLButtonElement | null>(null)
   const [writeReloadSignal, setWriteReloadSignal] = useState<{
     file: string
     nonce: number
@@ -1487,6 +1491,42 @@ export default function App() {
 
           {/* Primary Top Actions */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Theme & Appearance Popover Trigger */}
+            <button
+              ref={themeBtnRef}
+              type="button"
+              data-topbar-theme-btn="true"
+              onClick={() => setAppearanceOpen((v) => !v)}
+              title={t('topbar.appearance')}
+              className={`inline-flex shrink-0 items-center justify-center rounded-md border p-1.5 transition ${
+                appearanceOpen
+                  ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                  : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-sky-500/45 hover:text-[#e6edf3]'
+              }`}
+              aria-label={t('topbar.appearance')}
+            >
+              <Palette className="h-3.5 w-3.5 text-sky-400" />
+            </button>
+
+            <AppearancePopover
+              open={appearanceOpen}
+              anchorRef={themeBtnRef}
+              focusMode={sidebarCollapsed && activeTab === 'write'}
+              onToggleFocusMode={() => {
+                if (sidebarCollapsed && activeTab === 'write') {
+                  setSidebarCollapsed(false)
+                } else {
+                  setActiveTab('write')
+                  setSidebarCollapsed(true)
+                  if (pdfAvailable) {
+                    setPdfUserToggled(true)
+                    setPdfPaneOpen(true)
+                  }
+                }
+              }}
+              onClose={() => setAppearanceOpen(false)}
+            />
+
             {/* Bilingual 中 / EN Switch Pill */}
             <div
               role="group"

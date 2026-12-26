@@ -1,0 +1,930 @@
+"""Issues, PR proposals, change receipts, review requests, comment threads, and live watcher routes."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query
+
+from ..llm_runner import (
+    auto_archive_when_idle,
+    build_agent_prompt,
+    build_batch_inbox_prompt,
+    dispatch_antigravity_conversation,
+    get_agent_mode,
+    is_antigravity_connected,
+    is_llm_configured,
+)
+from ..models import (
+    AgentPromptRequest,
+    AgentStatusResponse,
+    ChangeCreateRequest,
+    ChangeReceipt,
+    CommentCreateRequest,
+    CommentCreateResponse,
+    CommentPatchRequest,
+    CommentSummaryEntry,
+    DismissByRuleRequest,
+    DismissByRuleResponse,
+    DispatchPendingRequest,
+    Issue,
+    IssueCreateRequest,
+    IssuePatchRequest,
+    PROption,
+    PRApplyRequest,
+    PRBatchApplyRequest,
+    PRBatchDismissRequest,
+    PRCreateRequest,
+    PRProposal,
+    PRRejectRequest,
+    ReviewComment,
+    ReviewRequest,
+    ReviewRequestCreate,
+    ReviewRequestPatch,
+    StyleRule,
+    WatcherHeartbeatRequest,
+)
+from ..patcher import (
+    GuardBlockedError,
+    PatchConflictError,
+    PatchNotFoundError,
+    apply_pr,
+    compute_unified_diff,
+    evaluate_pr_protection,
+    record_change_receipt,
+    revert_change_receipt,
+    revert_pr,
+)
+from ..personas import resolve_persona_prompts
+from ..rules import load_all_rules, load_settings, patch_rule
+from .deps import (
+    AppContext,
+    distill_rejection_safe,
+    resolve_safe_source_path,
+)
+
+
+def build_router(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+
+    # --- Issues ---
+
+    @router.get("/api/repos/{repo_id}/issues", response_model=list[Issue])
+    def list_issues(
+        repo_id: str,
+        source: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
+    ) -> list[Issue]:
+        store, _ = ctx.require_repo(repo_id)
+        items = store.list_issues(
+            repo_id,
+            source=source or None,
+            severity=severity or None,
+            status=status or None,
+        )
+        if kind in ("thread", "check"):
+            return [i for i in items if i.kind == kind]
+        return items
+
+    @router.post("/api/repos/{repo_id}/issues")
+    def create_issue(repo_id: str, body: IssueCreateRequest) -> dict[str, Any]:
+        store, _ = ctx.require_repo(repo_id)
+        resolved_file = (body.file_path or body.file or "").strip()
+        if not resolved_file:
+            raise HTTPException(
+                status_code=400, detail="Either 'file' or 'file_path' is required."
+            )
+        resolved_end = max(
+            body.line_start,
+            body.line_end if body.line_end is not None else body.line_start,
+        )
+        resolved_title = body.title.strip()
+        if not resolved_title:
+            source_text = (body.initial_comment or "").strip() or body.rationale.strip()
+            if source_text:
+                first_line = next(
+                    (ln.strip() for ln in source_text.splitlines() if ln.strip()),
+                    "",
+                )
+                resolved_title = (
+                    first_line[:59].rstrip() + "…"
+                    if len(first_line) > 60
+                    else first_line
+                )
+            if not resolved_title:
+                loc = (
+                    f"{resolved_file}:{body.line_start}-{resolved_end}"
+                    if resolved_end != body.line_start
+                    else f"{resolved_file}:{body.line_start}"
+                )
+                resolved_title = f"PDF 批注 ({loc})"
+        issue = Issue(
+            repo_id=repo_id,
+            file=resolved_file,
+            line_start=body.line_start,
+            line_end=resolved_end,
+            source=body.source,
+            severity=body.severity,
+            rule_id=body.rule_id,
+            title=resolved_title,
+            rationale=body.rationale,
+            snippet=body.snippet,
+            status=body.status,
+        )
+        created = store.create_issue(issue)
+
+        watcher_connected, _ = ctx.is_watcher_connected(repo_id)
+        created_comment: ReviewComment | None = None
+
+        comment_text = (body.initial_comment or "").strip()
+        if not comment_text and body.trigger_agent:
+            comment_text = body.rationale.strip() or body.title.strip()
+
+        if comment_text or body.trigger_agent:
+            kind = body.comment_kind or "comment"
+            should_trigger = body.trigger_agent or kind in (
+                "request_pr",
+                "request_changes",
+            )
+            created_comment = store.create_comment(
+                ReviewComment(
+                    repo_id=repo_id,
+                    target_type="issue",
+                    target_id=created.id,
+                    author="user",
+                    kind=kind,
+                    body=comment_text or created.title,
+                    status="pending" if should_trigger else "open",
+                )
+            )
+            if should_trigger:
+                ctx.notify_watchers(repo_id)
+            created = created.model_copy(
+                update={
+                    "comment_count": 1,
+                    "pending_comment_count": 1 if should_trigger else 0,
+                }
+            )
+
+        issue_dict = created.model_dump(mode="json")
+        return {
+            **issue_dict,
+            "issue": issue_dict,
+            "comment": (
+                created_comment.model_dump(mode="json") if created_comment else None
+            ),
+            "watcher_connected": watcher_connected,
+        }
+
+    @router.post(
+        "/api/repos/{repo_id}/issues/dismiss-by-rule",
+        response_model=DismissByRuleResponse,
+    )
+    def dismiss_issues_by_rule_endpoint(
+        repo_id: str, body: DismissByRuleRequest
+    ) -> DismissByRuleResponse:
+        store, _ = ctx.require_repo(repo_id)
+        rule_id = body.rule_id.strip()
+        if not rule_id:
+            raise HTTPException(status_code=400, detail="rule_id must not be empty.")
+
+        dismissed_count = store.dismiss_issues_by_rule(repo_id, rule_id)
+        rule_disabled = False
+        if body.disable_rule:
+            patched = patch_rule(rule_id, {"enabled": False}, ctx.current_data_dir())
+            rule_disabled = patched is not None
+
+        return DismissByRuleResponse(
+            dismissed_count=dismissed_count,
+            rule_disabled=rule_disabled,
+            rule_id=rule_id,
+        )
+
+    @router.patch("/api/issues/{issue_id}", response_model=Issue)
+    def update_issue(issue_id: str, body: IssuePatchRequest) -> Issue:
+        updated = ctx.store().update_issue(
+            issue_id,
+            status=body.status,
+            severity=body.severity,
+            title=body.title,
+            rationale=body.rationale,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Issue not found: {issue_id}")
+        return updated
+
+    # --- PR Proposals ---
+
+    @router.get("/api/repos/{repo_id}/prs", response_model=list[PRProposal])
+    def list_prs(
+        repo_id: str,
+        status: str | None = Query(default=None),
+    ) -> list[PRProposal]:
+        store, _ = ctx.require_repo(repo_id)
+        return store.list_prs(repo_id, status=status or None)
+
+    @router.post("/api/repos/{repo_id}/prs", response_model=PRProposal)
+    def create_pr(repo_id: str, body: PRCreateRequest) -> PRProposal:
+        store, repo = ctx.require_repo(repo_id)
+        if not body.options:
+            raise HTTPException(
+                status_code=400, detail="PR proposal must include at least one option."
+            )
+        rel_file, _ = resolve_safe_source_path(repo, body.file)
+        if body.issue_id:
+            linked_issue = store.get_issue(body.issue_id)
+            if linked_issue is None or linked_issue.repo_id != repo_id:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Linked issue not found in repo: {body.issue_id}",
+                )
+
+        options: list[PROption] = []
+        for opt in body.options:
+            diff = opt.unified_diff or compute_unified_diff(
+                rel_file, opt.original_text, opt.proposed_text
+            )
+            options.append(
+                PROption(
+                    label=opt.label,
+                    title=opt.title,
+                    summary=opt.summary,
+                    original_text=opt.original_text,
+                    proposed_text=opt.proposed_text,
+                    unified_diff=diff,
+                )
+            )
+
+        selected = next(
+            (o for o in options if o.label == body.selected_option), options[0]
+        )
+        hit, ratio, blocked = evaluate_pr_protection(
+            repo=repo,
+            file=rel_file,
+            line_start=body.line_start,
+            line_end=max(body.line_start, body.line_end),
+            original_text=selected.original_text,
+            proposed_text=selected.proposed_text,
+        )
+
+        pr = PRProposal(
+            repo_id=repo_id,
+            issue_id=body.issue_id,
+            file=rel_file,
+            line_start=body.line_start,
+            line_end=max(body.line_start, body.line_end),
+            author_persona=body.author_persona,
+            options=options,
+            selected_option=selected.label,
+            protected_lines_hit=hit,
+            protected_ratio=ratio,
+            guard_blocked=blocked,
+        )
+        created = store.create_pr(pr)
+        if body.supersedes:
+            store.supersede_prs(repo_id, created.id, body.supersedes)
+        return store.get_pr(created.id) or created
+
+    @router.post("/api/repos/{repo_id}/prs/batch-apply")
+    def batch_apply_prs_endpoint(
+        repo_id: str, body: PRBatchApplyRequest
+    ) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+
+        pr_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in body.pr_ids:
+            pid = raw_id.strip()
+            if pid and pid not in seen:
+                seen.add(pid)
+                pr_ids.append(pid)
+        if not pr_ids:
+            raise HTTPException(status_code=400, detail="pr_ids must not be empty.")
+
+        selected_prs: list[PRProposal] = []
+        for pid in pr_ids:
+            pr = store.get_pr(pid)
+            if pr is None or pr.repo_id != repo_id:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"PR not found in repo {repo_id}: {pid}",
+                )
+            if pr.status != "open":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"PR {pid} is not open (status={pr.status}).",
+                )
+            selected_prs.append(pr)
+
+        by_file: dict[str, list[PRProposal]] = {}
+        for pr in selected_prs:
+            by_file.setdefault(pr.file, []).append(pr)
+
+        conflicts: list[str] = []
+        for fname, file_prs in by_file.items():
+            asc = sorted(
+                file_prs,
+                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
+            )
+            for i in range(len(asc)):
+                a = asc[i]
+                a_start = a.line_start
+                a_end = max(a.line_start, a.line_end)
+                for j in range(i + 1, len(asc)):
+                    b = asc[j]
+                    b_start = b.line_start
+                    b_end = max(b.line_start, b.line_end)
+                    if a_start <= b_end and b_start <= a_end:
+                        conflicts.append(
+                            f"{fname}: {a.id} (L{a_start}-L{a_end}) <-> {b.id} (L{b_start}-L{b_end})"
+                        )
+        if conflicts:
+            raise HTTPException(
+                status_code=409,
+                detail="Selected PRs have overlapping line ranges: "
+                + "; ".join(conflicts),
+            )
+
+        option_label: Literal["A", "B"] = (
+            "B" if body.option in ("plan_b", "B") else "A"
+        )
+        applied: list[str] = []
+        skipped: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+
+        for fname in sorted(by_file.keys()):
+            desc_prs = sorted(
+                by_file[fname],
+                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
+                reverse=True,
+            )
+            for pr in desc_prs:
+                try:
+                    updated = apply_pr(
+                        store=store,
+                        repo=repo,
+                        pr_id=pr.id,
+                        option_label=option_label,
+                        force=body.force,
+                    )
+                except GuardBlockedError as exc:
+                    skipped.append({"pr_id": pr.id, "reason": str(exc)})
+                    continue
+                except (PatchConflictError, PatchNotFoundError) as exc:
+                    errors.append({"pr_id": pr.id, "detail": str(exc)})
+                    continue
+
+                chosen_opt = next(
+                    (o for o in updated.options if o.label == updated.selected_option),
+                    updated.options[0] if updated.options else None,
+                )
+                pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+                record_change_receipt(
+                    store=store,
+                    repo=repo,
+                    summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+                    files_changed=[updated.file],
+                    issue_id=updated.issue_id,
+                    pr_id=updated.id,
+                    author="user",
+                    diff_text=chosen_opt.unified_diff if chosen_opt else None,
+                    resolve_issue=True,
+                )
+                applied.append(updated.id)
+
+        return {"applied": applied, "skipped": skipped, "errors": errors}
+
+    @router.post("/api/repos/{repo_id}/prs/batch-dismiss")
+    def batch_dismiss_prs_endpoint(
+        repo_id: str, body: PRBatchDismissRequest
+    ) -> dict[str, Any]:
+        store, _ = ctx.require_repo(repo_id)
+        dismissed = store.batch_dismiss_prs(
+            repo_id=repo_id,
+            pr_ids=body.pr_ids,
+            reason=body.reason,
+        )
+        return {"dismissed": dismissed}
+
+    def _do_apply_pr(
+        pr_id: str, body: PRApplyRequest, expected_repo_id: str | None = None
+    ) -> dict[str, Any]:
+        store = ctx.store()
+        pr = store.get_pr(pr_id)
+        if pr is None or (expected_repo_id and pr.repo_id != expected_repo_id):
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+        repo = store.get_repo(pr.repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
+
+        try:
+            updated = apply_pr(
+                store=store,
+                repo=repo,
+                pr_id=pr_id,
+                option_label=body.option,
+                force=body.force,
+            )
+        except (GuardBlockedError, PatchConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        chosen_opt = next(
+            (o for o in updated.options if o.label == updated.selected_option),
+            updated.options[0] if updated.options else None,
+        )
+        pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+        receipt = record_change_receipt(
+            store=store,
+            repo=repo,
+            summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+            files_changed=[updated.file],
+            issue_id=updated.issue_id,
+            pr_id=updated.id,
+            author="user",
+            diff_text=chosen_opt.unified_diff if chosen_opt else None,
+            resolve_issue=True,
+        )
+        return {"pr": updated, "change": receipt}
+
+    @router.post("/api/prs/{pr_id}/apply")
+    def apply_pr_endpoint(pr_id: str, body: PRApplyRequest) -> dict[str, Any]:
+        return _do_apply_pr(pr_id, body)
+
+    @router.post("/api/repos/{repo_id}/prs/{pr_id}/apply")
+    def apply_repo_pr_endpoint(
+        repo_id: str, pr_id: str, body: PRApplyRequest
+    ) -> dict[str, Any]:
+        return _do_apply_pr(pr_id, body, expected_repo_id=repo_id)
+
+    @router.post("/api/prs/{pr_id}/reject")
+    def reject_pr_endpoint(pr_id: str, body: PRRejectRequest) -> dict[str, Any]:
+        store = ctx.store()
+        pr = store.get_pr(pr_id)
+        if pr is None:
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+
+        updated = store.update_pr(
+            pr_id,
+            status="rejected",
+            reject_reason=body.reason,
+        )
+        if pr.issue_id:
+            store.update_issue(pr.issue_id, status="open")
+
+        proposed_rule: StyleRule | None = None
+        if body.distill_rule and body.reason.strip():
+            snippet = pr.options[0].proposed_text if pr.options else ""
+            proposed_rule = distill_rejection_safe(
+                reason=body.reason,
+                snippet=snippet,
+                scope=body.scope,
+            )
+
+        return {"pr": updated, "proposed_rule": proposed_rule}
+
+    def _do_revert_pr(
+        pr_id: str, expected_repo_id: str | None = None
+    ) -> dict[str, Any]:
+        store = ctx.store()
+        pr = store.get_pr(pr_id)
+        if pr is None or (expected_repo_id and pr.repo_id != expected_repo_id):
+            raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+        repo = store.get_repo(pr.repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
+
+        try:
+            updated = revert_pr(store=store, repo=repo, pr_id=pr_id)
+        except PatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        return {"pr": updated}
+
+    @router.post("/api/prs/{pr_id}/revert")
+    def revert_pr_endpoint(pr_id: str) -> dict[str, Any]:
+        return _do_revert_pr(pr_id)
+
+    @router.post("/api/repos/{repo_id}/prs/{pr_id}/revert")
+    def revert_repo_pr_endpoint(repo_id: str, pr_id: str) -> dict[str, Any]:
+        return _do_revert_pr(pr_id, expected_repo_id=repo_id)
+
+    # --- Change Receipts ---
+
+    @router.get("/api/repos/{repo_id}/changes", response_model=list[ChangeReceipt])
+    def list_changes(
+        repo_id: str,
+        issue_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[ChangeReceipt]:
+        store, _ = ctx.require_repo(repo_id)
+        return store.list_change_receipts(
+            repo_id=repo_id,
+            issue_id=issue_id or None,
+            status=status or None,
+        )
+
+    @router.post("/api/repos/{repo_id}/changes", response_model=ChangeReceipt)
+    def create_change(repo_id: str, body: ChangeCreateRequest) -> ChangeReceipt:
+        store, repo = ctx.require_repo(repo_id)
+        try:
+            return record_change_receipt(
+                store=store,
+                repo=repo,
+                summary=body.summary,
+                files_changed=body.files_changed,
+                issue_id=body.issue_id,
+                pr_id=body.pr_id,
+                author=body.author,
+                before_images=body.before_images,
+                after_images=body.after_images,
+                diff_text=body.diff_text,
+                resolve_issue=body.resolve_issue,
+            )
+        except (PatchConflictError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/repos/{repo_id}/changes/{change_id}/revert")
+    def revert_change(repo_id: str, change_id: str) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+        try:
+            reverted = revert_change_receipt(
+                store=store, repo=repo, change_id=change_id
+            )
+        except PatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"reverted": True, "change": reverted}
+
+    # --- AI Deep Review Requests Queue ---
+
+    @router.post("/api/repos/{repo_id}/review-requests")
+    def create_review_request_endpoint(
+        repo_id: str, body: ReviewRequestCreate
+    ) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+
+        personas = [p.strip() for p in body.personas if p.strip()]
+        focus_note = body.focus_note.strip()
+        if not personas and not focus_note:
+            raise HTTPException(
+                status_code=400,
+                detail="Select at least one reviewer persona or provide a focus_note.",
+            )
+
+        req = store.create_review_request(
+            ReviewRequest(
+                repo_id=repo_id,
+                scope=body.scope.strip() or "full",
+                personas=personas,
+                focus_note=focus_note,
+                status="pending",
+            )
+        )
+        watcher_connected, _ = ctx.is_watcher_connected(repo_id)
+        ctx.notify_watchers(repo_id)
+
+        persona_prompts = resolve_persona_prompts(
+            req.personas,
+            data_dir=ctx.current_data_dir(),
+            repo_path=repo.path,
+        )
+        rules = load_all_rules(ctx.current_data_dir())
+        prompt = build_agent_prompt(
+            repo=repo,
+            mode="review",
+            personas=req.personas or ["custom"],
+            rules=rules,
+            section_file=None if req.scope == "full" else req.scope,
+        )
+        if persona_prompts:
+            prompt += "\n## 启用的审稿角色指令 (Persona Instructions)\n"
+            for spec in persona_prompts:
+                prompt += (
+                    f"\n### {spec['name']} (`{spec['id']}`, `--source {spec['source_tag']}`)\n"
+                    f"{spec['prompt']}\n"
+                )
+        if req.focus_note:
+            prompt += f"\n## 用户补充关注重点\n{req.focus_note}\n"
+        prompt += (
+            f"\n完成后请执行：`paperops review complete \"{req.id}\" --issues-created <N>`\n"
+        )
+        return {
+            "request": req.model_dump(mode="json"),
+            "persona_prompts": persona_prompts,
+            "watcher_connected": watcher_connected,
+            "fallback_prompt": prompt,
+        }
+
+    @router.get(
+        "/api/repos/{repo_id}/review-requests",
+        response_model=list[ReviewRequest],
+    )
+    def list_review_requests_endpoint(
+        repo_id: str,
+        status: str | None = Query(default=None),
+    ) -> list[ReviewRequest]:
+        store, _ = ctx.require_repo(repo_id)
+        return store.list_review_requests(repo_id, status=status or None)
+
+    @router.patch(
+        "/api/repos/{repo_id}/review-requests/{req_id}",
+        response_model=ReviewRequest,
+    )
+    def update_review_request_endpoint(
+        repo_id: str, req_id: str, body: ReviewRequestPatch
+    ) -> ReviewRequest:
+        store = ctx.store()
+        existing = store.get_review_request(req_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Review request not found: {req_id}"
+            )
+        updated = store.update_review_request(
+            req_id,
+            status=body.status,
+            issues_created=body.issues_created,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=404, detail=f"Review request not found: {req_id}"
+            )
+        return updated
+
+    # --- Agent-Native Status, Live Watcher Long-Poll & Prompt ---
+
+    @router.get("/api/agent/status", response_model=AgentStatusResponse)
+    def agent_status(
+        repo_id: str | None = Query(default=None),
+    ) -> AgentStatusResponse:
+        connected, state = ctx.is_watcher_connected(repo_id)
+        settings = load_settings(ctx.current_data_dir())
+        return AgentStatusResponse(
+            watcher_connected=connected,
+            watcher_state=state,
+            antigravity_connected=is_antigravity_connected(),
+            llm_configured=is_llm_configured(),
+            mode=get_agent_mode(watcher_connected=connected),
+            review_language=settings.review_language,
+        )
+
+    @router.get("/api/repos/{repo_id}/watch/wait")
+    async def watch_repo_wait(
+        repo_id: str,
+        timeout: float = Query(default=25.0, ge=0.05, le=60.0),
+        client_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        del client_id
+        ctx.require_repo(repo_id)
+        return await ctx.wait_for_pending(repo_id, timeout=timeout)
+
+    @router.get("/api/watch/wait")
+    async def watch_global_wait(
+        repo_id: str = Query(default="*"),
+        timeout: float = Query(default=25.0, ge=0.05, le=60.0),
+        client_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        del client_id
+        if repo_id != "*":
+            ctx.require_repo(repo_id)
+        return await ctx.wait_for_pending(repo_id or "*", timeout=timeout)
+
+    @router.post("/api/watch/heartbeat")
+    def watch_heartbeat(body: WatcherHeartbeatRequest) -> dict[str, Any]:
+        return ctx.record_heartbeat(body.repo_id, body.state)
+
+    @router.post("/api/agent/prompt")
+    def generate_agent_prompt(body: AgentPromptRequest) -> dict[str, str]:
+        store, repo = ctx.require_repo(body.repo_id)
+        rules = load_all_rules(ctx.current_data_dir())
+        selected_issues: list[Issue] = []
+        if body.issue_ids:
+            for iid in body.issue_ids:
+                found = store.get_issue(iid)
+                if found and found.repo_id == repo.id:
+                    selected_issues.append(found)
+        elif body.mode == "pr":
+            all_open = store.list_issues(repo.id, status="open")
+            if body.section_file:
+                all_open = [i for i in all_open if i.file == body.section_file]
+            selected_issues = all_open[:5]
+
+        prompt = build_agent_prompt(
+            repo=repo,
+            mode=body.mode,
+            personas=body.personas,
+            rules=rules,
+            section_file=body.section_file,
+            issues=selected_issues,
+        )
+        return {"prompt": prompt}
+
+    # --- GitHub-Style Comment Threads & Live Auto-Reply ---
+
+    @router.get(
+        "/api/repos/{repo_id}/comments",
+        response_model=list[ReviewComment],
+    )
+    def list_comments(
+        repo_id: str,
+        target_type: str | None = Query(default=None),
+        target_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> list[ReviewComment]:
+        store, _ = ctx.require_repo(repo_id)
+        return store.list_comments(
+            repo_id=repo_id,
+            target_type=target_type or None,
+            target_id=target_id or None,
+            status=status or None,
+        )
+
+    @router.get(
+        "/api/repos/{repo_id}/comments/summary",
+        response_model=dict[str, CommentSummaryEntry],
+    )
+    def comments_summary(repo_id: str) -> dict[str, CommentSummaryEntry]:
+        store, _ = ctx.require_repo(repo_id)
+        raw = store.comment_counts_by_target(repo_id)
+        return {k: CommentSummaryEntry(**v) for k, v in raw.items()}
+
+    @router.post(
+        "/api/repos/{repo_id}/comments",
+        response_model=CommentCreateResponse,
+    )
+    def create_comment_endpoint(
+        repo_id: str, body: CommentCreateRequest
+    ) -> CommentCreateResponse:
+        store, _ = ctx.require_repo(repo_id)
+        if not body.body.strip():
+            raise HTTPException(
+                status_code=400, detail="Comment body must not be empty."
+            )
+
+        target_obj: Issue | PRProposal | None
+        if body.target_type == "issue":
+            target_obj = store.get_issue(body.target_id)
+        else:
+            target_obj = store.get_pr(body.target_id)
+        if target_obj is None or target_obj.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Target {body.target_type} not found: {body.target_id}",
+            )
+
+        should_trigger = body.author == "user" and (
+            body.trigger_agent or body.kind in ("request_pr", "request_changes")
+        )
+        initial_status = (
+            "pending"
+            if should_trigger
+            else ("answered" if body.kind == "reply" else "open")
+        )
+
+        comment = ReviewComment(
+            repo_id=repo_id,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            author=body.author,
+            kind=body.kind,
+            body=body.body.strip(),
+            status=initial_status,
+            linked_pr_id=body.linked_pr_id,
+        )
+        saved = store.create_comment(
+            comment, resolve_comment_id=body.resolve_comment_id
+        )
+
+        watcher_connected, _ = ctx.is_watcher_connected(repo_id)
+        if not should_trigger:
+            return CommentCreateResponse(
+                comment=saved,
+                dispatched=False,
+                mode=get_agent_mode(watcher_connected=watcher_connected),
+                watcher_connected=watcher_connected,
+                conversation_id=None,
+                fallback_prompt=None,
+            )
+
+        ctx.notify_watchers(repo_id)
+
+        return CommentCreateResponse(
+            comment=saved,
+            dispatched=watcher_connected,
+            mode="watcher" if watcher_connected else "manual",
+            watcher_connected=watcher_connected,
+            conversation_id=None,
+            fallback_prompt=None if watcher_connected else "开启 PaperOps 实时监听",
+        )
+
+    @router.patch(
+        "/api/repos/{repo_id}/comments/{comment_id}",
+        response_model=ReviewComment,
+    )
+    def update_comment_endpoint(
+        repo_id: str, comment_id: str, body: CommentPatchRequest
+    ) -> ReviewComment:
+        store = ctx.store()
+        existing = store.get_comment(comment_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        updated = store.update_comment(
+            comment_id,
+            status=body.status,
+            linked_pr_id=body.linked_pr_id,
+            conversation_id=body.conversation_id,
+            body=body.body,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        return updated
+
+    @router.delete("/api/repos/{repo_id}/comments/{comment_id}")
+    def delete_comment_endpoint(repo_id: str, comment_id: str) -> dict[str, Any]:
+        store = ctx.store()
+        existing = store.get_comment(comment_id)
+        if existing is None or existing.repo_id != repo_id:
+            raise HTTPException(
+                status_code=404, detail=f"Comment not found: {comment_id}"
+            )
+        store.delete_comment(comment_id)
+        return {"deleted": True, "comment_id": comment_id}
+
+    @router.post("/api/repos/{repo_id}/comments/dispatch-pending")
+    async def dispatch_pending_comments(
+        repo_id: str,
+        body: DispatchPendingRequest | None = None,
+    ) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+
+        watcher_connected, _ = ctx.is_watcher_connected(repo_id)
+        pending = store.list_comments(repo_id=repo_id, status="pending")
+        if not pending:
+            return {
+                "dispatched": False,
+                "count": 0,
+                "mode": get_agent_mode(watcher_connected=watcher_connected),
+                "watcher_connected": watcher_connected,
+                "conversation_id": None,
+                "fallback_prompt": None,
+            }
+
+        if watcher_connected:
+            ctx.notify_watchers(repo_id)
+            return {
+                "dispatched": True,
+                "count": len(pending),
+                "mode": "watcher",
+                "watcher_connected": True,
+                "conversation_id": None,
+                "fallback_prompt": None,
+            }
+
+        rules = load_all_rules(ctx.current_data_dir())
+        prompt = build_batch_inbox_prompt(repo, pending, rules)
+        model = body.model if body else "pro"
+
+        if is_antigravity_connected():
+            conv_id = dispatch_antigravity_conversation(
+                title=f"PaperOps: 批量回复 {len(pending)} 条评论 ({repo.name})",
+                prompt_text=prompt,
+                model=model or "pro",
+                tags=["paperops"],
+            )
+            if conv_id:
+                for c in pending:
+                    store.update_comment(c.id, conversation_id=conv_id)
+                task = asyncio.create_task(auto_archive_when_idle(conv_id))
+                ctx.background_tasks.add(task)
+                task.add_done_callback(ctx.background_tasks.discard)
+                return {
+                    "dispatched": True,
+                    "count": len(pending),
+                    "mode": "antigravity",
+                    "watcher_connected": False,
+                    "auto_archive": True,
+                    "conversation_id": conv_id,
+                    "fallback_prompt": prompt,
+                }
+
+        return {
+            "dispatched": False,
+            "count": len(pending),
+            "mode": "manual",
+            "watcher_connected": False,
+            "conversation_id": None,
+            "fallback_prompt": prompt,
+        }
+
+    return router

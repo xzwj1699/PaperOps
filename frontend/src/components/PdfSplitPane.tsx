@@ -8,20 +8,24 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Eye,
   FileCode2,
   FileText,
   GitPullRequest,
   Hammer,
   Loader2,
+  Moon,
   PanelRightClose,
   Plus,
   RefreshCw,
   Send,
   SquareDashedMousePointer,
+  Sun,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
+import { useAppearance, type PdfEyeCareMode } from '../utils/themeManager'
 import type {
   CommentKind,
   CreateIssuePayload,
@@ -73,6 +77,7 @@ interface PdfPageCanvasProps {
   baseHeight: number
   shouldRender: boolean
   annotateMode: boolean
+  eyeCareMode: PdfEyeCareMode
   highlights: HighlightBox[]
   draftBox: DraftBox | null
   pinnedBox: HighlightBox | null
@@ -92,6 +97,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   baseHeight,
   shouldRender,
   annotateMode,
+  eyeCareMode,
   highlights,
   draftBox,
   pinnedBox,
@@ -292,7 +298,14 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
           registerCanvasEl(pageNum, el)
         }}
         data-pdf-canvas={pageNum}
-        className="block h-full w-full"
+        data-pdf-eyecare={eyeCareMode}
+        className={`block h-full w-full transition-[filter] duration-200 ${
+          eyeCareMode === 'sepia'
+            ? 'paperops-pdf-eyecare-sepia'
+            : eyeCareMode === 'dark'
+              ? 'paperops-pdf-eyecare-dark'
+              : ''
+        }`}
       />
 
       {/* Native PDF.js Selectable TextLayer (GPU-scaled smoothly during divider drag) */}
@@ -393,6 +406,8 @@ export function PdfSplitPane({
   onEditSource,
 }: PdfSplitPaneProps) {
   const { t } = useI18n()
+  const { settings: appearance, cyclePdfEyeCare } = useAppearance()
+  const eyeCareMode = appearance.pdfEyeCare
 
   const [zoom, setZoom] = useState<ZoomSetting>('fit')
   const [committedZoom, setCommittedZoom] = useState<ZoomSetting>('fit')
@@ -1252,6 +1267,37 @@ export function PdfSplitPane({
             )
           })()}
 
+          {/* PDF Eye-Care Reading Mode Cycle (原纸 -> 护眼 -> 暗色) */}
+          <button
+            type="button"
+            data-pdf-eyecare-btn="true"
+            data-pdf-eyecare-mode={eyeCareMode}
+            onClick={cyclePdfEyeCare}
+            title={t('appearance.pdfEyeCare')}
+            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+              eyeCareMode === 'sepia'
+                ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                : eyeCareMode === 'dark'
+                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
+                  : 'border-[#30363d] bg-[#0d1117] text-[#c9d1d9] hover:border-sky-500/40'
+            }`}
+          >
+            {eyeCareMode === 'sepia' ? (
+              <Eye className="h-3 w-3 text-amber-400" />
+            ) : eyeCareMode === 'dark' ? (
+              <Moon className="h-3 w-3 text-indigo-400" />
+            ) : (
+              <Sun className="h-3 w-3 text-[#8b949e]" />
+            )}
+            <span>
+              {eyeCareMode === 'sepia'
+                ? t('appearance.pdfSepia')
+                : eyeCareMode === 'dark'
+                  ? t('appearance.pdfDark')
+                  : t('appearance.pdfPaper')}
+            </span>
+          </button>
+
           {/* Drag-to-Draw-Box Commenting Toggle */}
           {pdfAvailable && (
             <button
@@ -1402,6 +1448,7 @@ export function PdfSplitPane({
                         visiblePages.has(pNum) || Math.abs(pNum - pdfPage) <= 1
                       }
                       annotateMode={annotateMode}
+                      eyeCareMode={eyeCareMode}
                       highlights={highlightsByPage.get(pNum) ?? []}
                       draftBox={draftBox}
                       pinnedBox={popoverOpen ? pinnedBox : null}
