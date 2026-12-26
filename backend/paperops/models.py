@@ -255,6 +255,11 @@ class GitMilestoneRequest(BaseModel):
     tag: str | None = None
 
 
+class GitInitRequest(BaseModel):
+    initial_message: str = "Initial paper snapshot"
+    write_gitignore: bool = True
+
+
 class ExportZipRequest(BaseModel):
     strip_comments: bool = False
     include_bbl: bool = True

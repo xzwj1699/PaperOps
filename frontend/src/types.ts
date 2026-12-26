@@ -682,6 +682,15 @@ export interface GitMilestoneResponse {
   message?: string
 }
 
+export interface GitInitResult {
+  initialized: boolean
+  branch: string
+  hash: string
+  short_hash: string
+  gitignore_created: boolean
+  files_committed: number
+}
+
 export interface ExportIncludedFile {
   path: string
   size: number

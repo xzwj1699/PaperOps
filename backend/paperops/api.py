@@ -38,6 +38,7 @@ from .git_history import (
     get_git_commit,
     get_git_diff,
     get_git_history,
+    init_git_repo,
     restore_git_file,
 )
 from .latex_compiler import (
@@ -86,6 +87,7 @@ from .models import (
     FileMkdirRequest,
     FileRenameRequest,
     FileSaveRequest,
+    GitInitRequest,
     GitMilestoneRequest,
     GitRestoreRequest,
     HighlightBox,
@@ -733,6 +735,26 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
                 repo_path=repo.path,
                 message=body.message,
                 tag=body.tag,
+            )
+        except GitConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except GitHistoryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/repos/{repo_id}/git/init")
+    def repo_git_init(
+        repo_id: str, body: GitInitRequest | None = None
+    ) -> dict[str, Any]:
+        store = _store()
+        repo = store.get_repo(repo_id)
+        if repo is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        req = body or GitInitRequest()
+        try:
+            return init_git_repo(
+                repo.path,
+                initial_message=req.initial_message,
+                write_gitignore=req.write_gitignore,
             )
         except GitConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

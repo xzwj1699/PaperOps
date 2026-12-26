@@ -524,3 +524,109 @@ def create_git_milestone(
         "tagged": clean_tag,
         "message": clean_msg,
     }
+
+
+_DEFAULT_LATEX_GITIGNORE = """# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.blg
+*.bbl
+*.nav
+*.snm
+*.vrb
+*.lof
+*.lot
+*.bcf
+*.run.xml
+
+# Output & tool directories
+output/
+build/
+.paperops/
+
+# OS & editor junk
+.DS_Store
+__pycache__/
+*.swp
+*.swo
+"""
+
+
+def init_git_repo(
+    repo_path: Path | str,
+    *,
+    initial_message: str = "Initial paper snapshot",
+    write_gitignore: bool = True,
+) -> dict[str, Any]:
+    """Initialize local Git version control in a non-Git paper directory with an initial snapshot commit."""
+    repo_root = Path(repo_path).expanduser().resolve()
+    if not repo_root.is_dir():
+        raise GitHistoryError("Repository directory does not exist.")
+    if is_git_repo(repo_root):
+        raise GitConflictError("当前仓库已启用 Git 版本控制")
+
+    init_res = _run_git(repo_root, ["init", "-b", "main"])
+    if init_res.returncode != 0:
+        init_res = _run_git(repo_root, ["init"])
+        if init_res.returncode != 0:
+            raise GitHistoryError(
+                init_res.stderr.strip() or init_res.stdout.strip() or "Failed to initialize Git repository."
+            )
+
+    created_gitignore = False
+    gitignore_path = repo_root / ".gitignore"
+    if write_gitignore and not gitignore_path.exists():
+        gitignore_path.write_text(_DEFAULT_LATEX_GITIGNORE, encoding="utf-8")
+        created_gitignore = True
+
+    add_res = _run_git(repo_root, ["add", "-A"])
+    if add_res.returncode != 0:
+        raise GitHistoryError(add_res.stderr.strip() or "Failed to stage initial files.")
+
+    staged_res = _run_git(repo_root, ["diff", "--cached", "--name-only"])
+    staged_files = (
+        [line.strip() for line in staged_res.stdout.splitlines() if line.strip()]
+        if staged_res.returncode == 0
+        else []
+    )
+    files_committed = len(staged_files)
+
+    clean_msg = initial_message.strip() or "Initial paper snapshot"
+    name_res = _run_git(repo_root, ["config", "user.name"])
+    email_res = _run_git(repo_root, ["config", "user.email"])
+    commit_cmd: list[str] = []
+    if name_res.returncode != 0 or not name_res.stdout.strip():
+        commit_cmd.extend(["-c", "user.name=PaperOps Author"])
+    if email_res.returncode != 0 or not email_res.stdout.strip():
+        commit_cmd.extend(["-c", "user.email=author@paperops.local"])
+    commit_cmd.append("commit")
+    if files_committed == 0:
+        commit_cmd.append("--allow-empty")
+    commit_cmd.extend(["-m", clean_msg])
+
+    commit_res = _run_git(repo_root, commit_cmd)
+    if commit_res.returncode != 0:
+        raise GitHistoryError(
+            commit_res.stderr.strip()
+            or commit_res.stdout.strip()
+            or "Failed to create initial Git snapshot commit."
+        )
+
+    branch_res = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = branch_res.stdout.strip() if branch_res.returncode == 0 else "main"
+    full_hash = _run_git(repo_root, ["rev-parse", "HEAD"]).stdout.strip()
+    short_hash = _run_git(repo_root, ["rev-parse", "--short", "HEAD"]).stdout.strip()
+
+    return {
+        "initialized": True,
+        "branch": branch,
+        "hash": full_hash,
+        "short_hash": short_hash,
+        "gitignore_created": created_gitignore,
+        "files_committed": files_committed,
+    }

@@ -88,6 +88,10 @@ export function HistoryModal({
 
   const [restoring, setRestoring] = useState(false)
 
+  // One-click Git initialization state
+  const [writeGitignore, setWriteGitignore] = useState(true)
+  const [initializingGit, setInitializingGit] = useState(false)
+
   // Save Milestone inline form
   const [milestoneOpen, setMilestoneOpen] = useState(false)
   const [milestoneMsg, setMilestoneMsg] = useState('')
@@ -212,6 +216,34 @@ export function HistoryModal({
 
   const selectedCommit: GitCommitSummary | null =
     history?.commits.find((c) => c.hash === selectedCommitHash) ?? null
+
+  const handleInitGit = async () => {
+    if (initializingGit) return
+    setInitializingGit(true)
+    try {
+      const res = await api.initGitRepo(repoId, {
+        initial_message:
+          lang === 'en' ? 'Initial paper snapshot' : 'Initial paper snapshot',
+        write_gitignore: writeGitignore,
+      })
+      onToast(
+        'success',
+        lang === 'en' ? 'Git version control enabled' : '已启用本地 Git 版本控制',
+        lang === 'en'
+          ? `Branch ${res.branch} · ${res.short_hash} (${res.files_committed} files committed)`
+          : `分支 ${res.branch} · 初始快照 ${res.short_hash}（已纳入 ${res.files_committed} 个文件）`,
+      )
+      await loadHistory(false)
+    } catch (err) {
+      onToast(
+        'error',
+        lang === 'en' ? 'Failed to initialize Git' : '启用 Git 版本控制失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setInitializingGit(false)
+    }
+  }
 
   const handleSaveMilestone = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -347,14 +379,47 @@ export function HistoryModal({
             </div>
           </div>
         ) : history && !history.is_git_repo ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#30363d] bg-[#161b22] text-[#8b949e]">
-              <GitBranch className="h-6 w-6" />
+          <div className="flex flex-1 flex-col items-center justify-center p-8">
+            <div className="w-full max-w-md space-y-4 rounded-xl border border-[#30363d] bg-[#161b22] p-6 text-center shadow-xl">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-sky-500/35 bg-sky-500/12 text-sky-400">
+                <GitBranch className="h-6 w-6" />
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-[#e6edf3]">
+                  {t('history.notGitTitle')}
+                </h3>
+                <p className="text-xs leading-relaxed text-[#8b949e]">
+                  {t('history.notGitDesc')}
+                </p>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#262c36] bg-[#0d1117] px-3 py-2.5 text-left text-xs text-[#c9d1d9] transition hover:border-[#3c4452]">
+                <input
+                  type="checkbox"
+                  data-history-init-gitignore="true"
+                  checked={writeGitignore}
+                  onChange={(e) => setWriteGitignore(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-[#30363d] accent-sky-500"
+                />
+                <span className="leading-snug">{t('history.initGitignore')}</span>
+              </label>
+
+              <button
+                type="button"
+                data-history-init-git-btn="true"
+                disabled={initializingGit}
+                onClick={() => void handleInitGit()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {initializingGit ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <GitBranch className="h-3.5 w-3.5" />
+                )}
+                {initializingGit ? t('history.initializing') : t('history.initBtn')}
+              </button>
             </div>
-            <h3 className="text-sm font-semibold text-[#e6edf3]">{t('history.notGitTitle')}</h3>
-            <p className="max-w-md text-xs leading-relaxed text-[#8b949e]">
-              {t('history.notGitDesc')}
-            </p>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 overflow-hidden">

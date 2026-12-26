@@ -481,3 +481,57 @@ def test_comment_stripping_and_submission_zip_export(tmp_path: Path) -> None:
         json={"extra_include_paths": ["../escape.txt"]},
     )
     assert r_bad.status_code == 400
+
+
+def test_git_init_repo_gitignore_exclusion_and_conflict(tmp_path: Path) -> None:
+    client, repo_id, repo_dir = _make_client_and_repo(tmp_path, name="FreshPaper")
+    (repo_dir / "main.tex").write_text("\\documentclass{article}\n\\begin{document}Hi\\end{document}\n", encoding="utf-8")
+    (repo_dir / "main.aux").write_text("aux junk\n", encoding="utf-8")
+    (repo_dir / "output").mkdir()
+    (repo_dir / "output" / "main.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+    (repo_dir / ".paperops").mkdir()
+    (repo_dir / ".paperops" / "state.json").write_text("{}\n", encoding="utf-8")
+
+    # 1. Init fresh non-git repo
+    r_init = client.post(f"/api/repos/{repo_id}/git/init", json={})
+    assert r_init.status_code == 200, r_init.text
+    info = r_init.json()
+    assert info["initialized"] is True
+    assert info["gitignore_created"] is True
+    assert info["files_committed"] == 2  # .gitignore + main.tex (aux/output/.paperops ignored!)
+    assert (repo_dir / ".gitignore").is_file()
+
+    # Verify history immediately shows 1 commit and excludes build artifacts
+    r_hist = client.get(f"/api/repos/{repo_id}/git/history")
+    assert r_hist.status_code == 200
+    hist = r_hist.json()
+    assert hist["is_git_repo"] is True
+    assert len(hist["commits"]) == 1
+    assert hist["commits"][0]["hash"] == info["hash"]
+
+    r_commit = client.get(f"/api/repos/{repo_id}/git/commit/{info['hash']}")
+    committed_paths = {f["path"] for f in r_commit.json()["files"]}
+    assert committed_paths == {".gitignore", "main.tex"}, committed_paths
+
+    # 2. Second init returns HTTP 409 Conflict
+    r_dup = client.post(f"/api/repos/{repo_id}/git/init")
+    assert r_dup.status_code == 409
+
+    # 3. Existing .gitignore must be preserved untouched
+    repo2_dir = tmp_path / "paper_existing_gi"
+    repo2_dir.mkdir()
+    custom_gi = "# custom ignore\n*.secret\n"
+    (repo2_dir / ".gitignore").write_text(custom_gi, encoding="utf-8")
+    (repo2_dir / "main.tex").write_text("hello\n", encoding="utf-8")
+    r2 = client.post("/api/repos", json={"name": "PaperExistingGI", "path": str(repo2_dir)})
+    assert r2.status_code == 200
+    repo2_id = r2.json()["id"]
+
+    r_init2 = client.post(
+        f"/api/repos/{repo2_id}/git/init",
+        json={"initial_message": "First snapshot", "write_gitignore": True},
+    )
+    assert r_init2.status_code == 200, r_init2.text
+    assert r_init2.json()["gitignore_created"] is False
+    assert (repo2_dir / ".gitignore").read_text(encoding="utf-8") == custom_gi
+

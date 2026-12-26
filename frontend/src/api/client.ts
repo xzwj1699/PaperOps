@@ -31,6 +31,7 @@ import type {
   GitCommitDetailResponse,
   GitDiffResponse,
   GitHistoryResponse,
+  GitInitResult,
   GitMilestoneResponse,
   GitRestoreResponse,
   ImportPersonaPayload,
@@ -746,6 +747,22 @@ export const api = {
         body: JSON.stringify({
           message,
           tag: tag && tag.trim() ? tag.trim() : null,
+        }),
+      },
+    )
+  },
+
+  initGitRepo(
+    repoId: string,
+    opts?: { initial_message?: string; write_gitignore?: boolean },
+  ): Promise<GitInitResult> {
+    return request<GitInitResult>(
+      `/api/repos/${encodeURIComponent(repoId)}/git/init`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          initial_message: opts?.initial_message,
+          write_gitignore: opts?.write_gitignore ?? true,
         }),
       },
     )
