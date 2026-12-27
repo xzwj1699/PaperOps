@@ -492,7 +492,7 @@ export const api = {
     file: string,
     lineStart: number,
     lineEnd: number,
-    radius = 10,
+    radius = 4,
   ): Promise<FileContextResponse> {
     const params = new URLSearchParams({
       file,

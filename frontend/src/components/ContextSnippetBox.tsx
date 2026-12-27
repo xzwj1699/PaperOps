@@ -1,4 +1,5 @@
-import { BookOpen, FileText, Loader2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { BookOpen, FileText, FoldVertical, Loader2, UnfoldVertical } from 'lucide-react'
 import { useI18n } from '../i18n'
 import type { FileContextResponse } from '../types'
 
@@ -24,12 +25,27 @@ export function ContextSnippetBox({
   onJumpToPdf,
 }: ContextSnippetBoxProps) {
   const { lang } = useI18n()
+  const [showSurrounding, setShowSurrounding] = useState(false)
   const fileLabel = context?.file ?? fallbackFile
   const lineStart = context?.line_start ?? fallbackLineStart
   const lineEnd = context?.line_end ?? fallbackLineStart
 
+  useEffect(() => {
+    setShowSurrounding(false)
+  }, [fileLabel, lineStart, lineEnd])
+
+  const allLines = context?.lines ?? []
+  const highlightedLines = allLines.filter((l) => l.highlight)
+  const hasSurrounding =
+    allLines.length > highlightedLines.length && highlightedLines.length > 0
+  const visibleLines =
+    showSurrounding || highlightedLines.length === 0 ? allLines : highlightedLines
+
   return (
-    <div className="overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]">
+    <div
+      data-context-snippet-box="true"
+      className="overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]"
+    >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#21262d] bg-[#161b22] px-3 py-1.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-2">
@@ -45,12 +61,34 @@ export function ContextSnippetBox({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {hasSurrounding && (
+            <button
+              type="button"
+              data-snippet-toggle-context="true"
+              data-expanded={showSurrounding ? 'true' : 'false'}
+              onClick={() => setShowSurrounding((v) => !v)}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#30363d] bg-[#21262d] px-2 py-0.5 text-[10px] font-medium text-[#8b949e] transition hover:bg-[#2a313c] hover:text-[#e6edf3]"
+            >
+              {showSurrounding ? (
+                <FoldVertical className="h-2.5 w-2.5" />
+              ) : (
+                <UnfoldVertical className="h-2.5 w-2.5" />
+              )}
+              {showSurrounding
+                ? lang === 'en'
+                  ? 'Hide context'
+                  : '收起上下文'
+                : lang === 'en'
+                  ? 'Show context'
+                  : '展开上下文'}
+            </button>
+          )}
           {context?.estimated_page != null && onJumpToPdf && (
             <button
               type="button"
               onClick={() => onJumpToPdf(context.estimated_page!)}
-              className="inline-flex items-center gap-1 rounded border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200 hover:bg-purple-500/25"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200 hover:bg-purple-500/25"
             >
               <FileText className="h-2.5 w-2.5" />
               {lang === 'en'
@@ -66,21 +104,23 @@ export function ContextSnippetBox({
       {loading && !context ? (
         <div className="flex items-center gap-2 px-3 py-4 text-xs text-[#8b949e]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-          {lang === 'en'
-            ? 'Loading surrounding context (±10 lines)...'
-            : '正在加载完整段落上下文 (±10 行)...'}
+          {lang === 'en' ? 'Loading source...' : '正在加载源码...'}
         </div>
-      ) : context && context.lines.length > 0 ? (
-        <div className="max-h-72 overflow-auto font-mono text-[12px] leading-[1.55]">
+      ) : visibleLines.length > 0 ? (
+        <div
+          data-snippet-body="true"
+          className="overflow-x-auto font-mono text-[12px] leading-[1.55]"
+        >
           <table className="w-full border-collapse">
             <colgroup>
               <col className="w-12" />
               <col />
             </colgroup>
             <tbody>
-              {context.lines.map((line) => (
+              {visibleLines.map((line) => (
                 <tr
                   key={line.num}
+                  data-snippet-line={line.num}
                   className={
                     line.highlight
                       ? 'bg-amber-500/[0.14] text-[#f0f6fc]'

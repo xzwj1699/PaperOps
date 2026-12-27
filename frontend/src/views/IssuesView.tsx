@@ -232,7 +232,7 @@ export function IssuesView({
           issue.file,
           issue.line_start,
           issue.line_end,
-          10,
+          4,
         )
         setContextMap((prev) => ({ ...prev, [issue.id]: ctx }))
         const boxes = ctx.highlight_boxes ?? []

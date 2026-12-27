@@ -152,7 +152,7 @@ export function BibAnonView({
         issue.file,
         issue.line_start,
         issue.line_end,
-        6,
+        4,
       )
       const boxes = ctx.highlight_boxes ?? []
       onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? null, {

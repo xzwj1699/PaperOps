@@ -415,7 +415,7 @@ export function PRWorkbenchView({
     setForceApply(false)
   }, [selectedPr?.id, selectedPr?.selected_option])
 
-  // Fetch ±10-line context & auto-jump PDF page whenever selected PR changes
+  // Fetch ±4-line context & auto-jump PDF page whenever selected PR changes
   useEffect(() => {
     if (!selectedPr || !repoId) {
       setPrContext(null)
@@ -427,7 +427,7 @@ export function PRWorkbenchView({
     setPrContextError(null)
 
     api
-      .getFileContext(repoId, selectedPr.file, selectedPr.line_start, selectedPr.line_end, 10)
+      .getFileContext(repoId, selectedPr.file, selectedPr.line_start, selectedPr.line_end, 4)
       .then((ctx) => {
         if (cancelled) return
         setPrContext(ctx)
