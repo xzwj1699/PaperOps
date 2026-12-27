@@ -314,10 +314,19 @@ export const api = {
     return request<PRProposal[]>(`/api/repos/${encodeURIComponent(repoId)}/prs`)
   },
 
-  applyPR(prId: string, option: string, force: boolean): Promise<{ pr: PRProposal }> {
+  applyPR(
+    prId: string,
+    option: string,
+    force: boolean,
+    overrideText?: string,
+  ): Promise<{ pr: PRProposal }> {
+    const body: Record<string, unknown> = { option, force }
+    if (overrideText !== undefined) {
+      body.override_text = overrideText
+    }
     return request<{ pr: PRProposal }>(`/api/prs/${encodeURIComponent(prId)}/apply`, {
       method: 'POST',
-      body: JSON.stringify({ option, force }),
+      body: JSON.stringify(body),
     })
   },
 

@@ -11,11 +11,10 @@ claude mcp add paperops -- paperops mcp
 
 ## Core Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Before user approval — strictly read-only on manuscript & figure files**:
-   Never edit `.tex`, `.bib`, or plot scripts without explicit approval. Submit
-   `.tex` edits as Plan A / Plan B diffs via `paperops_create_pr` (or attach
-   matplotlib/figure previews via `paperops_reply_comment(..., attachments=[...])`)
-   so the author reviews inline in the Issue thread before anything lands on disk.
+1. **Respect `agent_edit_policy` & Dual-Intent Comments (`paperops_get_inbox`)**:
+   - `review_first` (default): strictly read-only on `.tex`, `.bib`, and plot scripts before approval — submit `.tex` edits via `paperops_create_pr` (Plan A / Plan B) and attach previews via `paperops_reply_comment(..., attachments=[...])`.
+   - `assisted_auto`: prose/argument changes stay proposal-only; mechanical compile/macro/layout fixes may be edited directly only when appropriate and MUST immediately call `paperops_record_change` for 1-click Undo.
+   - Dual-intent comments: `kind == "comment"` (`intent: "discuss_only"`) = reply/discuss ONLY (do NOT create an unsolicited PR); `kind in ("request_pr", "request_changes")` (`intent: "propose_pr"`) = create/revise Plan A/B PR with `supersedes` and link via `linked_pr_id`.
 2. **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply
    option C"` for a chart, plot script, or build update): You MAY execute the
    approved edit, and you MUST immediately record a verifiable Change Receipt

@@ -109,9 +109,12 @@ export interface DismissByRuleResponse {
   rule_id: string
 }
 
+export type AgentEditPolicy = 'review_first' | 'assisted_auto'
+
 export interface AppSettings {
   ui_language: 'zh' | 'en'
   review_language: 'zh' | 'en'
+  agent_edit_policy?: AgentEditPolicy
 }
 
 export interface PROption {
@@ -373,6 +376,7 @@ export interface AgentStatus {
   llm_configured: boolean
   mode: 'watcher' | 'llm' | 'manual' | 'antigravity'
   review_language?: 'zh' | 'en'
+  agent_edit_policy?: AgentEditPolicy
   workspace_fingerprint?: string | null
 }
 

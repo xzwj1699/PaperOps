@@ -600,7 +600,7 @@ class PaperOpsStore:
         """
         with self._conn() as conn:
             rows = conn.execute(query, params).fetchall()
-            counts = self._comment_counts_with_conn(conn, repo_id)
+            counts = self._unified_issue_comment_counts_with_conn(conn, repo_id)
             chg_counts = self._change_counts_with_conn(conn, repo_id)
             return [
                 self._row_to_issue(r).model_copy(
@@ -727,6 +727,15 @@ class PaperOpsStore:
     def _row_to_pr(row: sqlite3.Row) -> PRProposal:
         options_raw = json.loads(row["options_json"] or "[]")
         options = [PROption(**o) for o in options_raw]
+        applied_text: str | None = None
+        raw_snap = row["backup_snapshot"]
+        if raw_snap and row["status"] == "applied":
+            try:
+                meta = json.loads(raw_snap)
+                if isinstance(meta, dict) and meta.get("mode") == "reverse_hunk" and "new_text" in meta:
+                    applied_text = str(meta["new_text"])
+            except (ValueError, TypeError):
+                pass
         return PRProposal(
             id=row["id"],
             repo_id=row["repo_id"],
@@ -742,7 +751,8 @@ class PaperOpsStore:
             guard_blocked=bool(row["guard_blocked"]),
             status=row["status"],
             reject_reason=row["reject_reason"],
-            backup_snapshot=row["backup_snapshot"],
+            backup_snapshot=raw_snap,
+            applied_text=applied_text,
             created_at=row["created_at"],
         )
 
@@ -1182,6 +1192,36 @@ class PaperOpsStore:
             for r in rows
         }
 
+    @staticmethod
+    def _unified_issue_comment_counts_with_conn(
+        conn: sqlite3.Connection, repo_id: str
+    ) -> dict[str, dict[str, int]]:
+        """Aggregate issue comment counts including comments on any PR linked to that issue."""
+        counts = PaperOpsStore._comment_counts_with_conn(conn, repo_id)
+        rows = conn.execute(
+            """
+            SELECT p.issue_id AS issue_id,
+                   COUNT(c.id) AS total,
+                   SUM(CASE WHEN c.status = 'pending' THEN 1 ELSE 0 END) AS pending
+            FROM comments c
+            JOIN prs p ON p.id = c.target_id AND p.repo_id = c.repo_id
+            WHERE c.repo_id = ?
+              AND c.target_type = 'pr'
+              AND p.issue_id IS NOT NULL
+            GROUP BY p.issue_id
+            """,
+            (repo_id,),
+        ).fetchall()
+        merged: dict[str, dict[str, int]] = {
+            k: dict(v) for k, v in counts.items()
+        }
+        for r in rows:
+            iss_id = str(r["issue_id"])
+            entry = merged.setdefault(iss_id, {"total": 0, "pending": 0})
+            entry["total"] += int(r["total"] or 0)
+            entry["pending"] += int(r["pending"] or 0)
+        return merged
+
     def comment_counts_by_target(self, repo_id: str) -> dict[str, dict[str, int]]:
         with self._conn() as conn:
             return self._comment_counts_with_conn(conn, repo_id)
@@ -1244,25 +1284,78 @@ class PaperOpsStore:
         target_type: str | None = None,
         target_id: str | None = None,
         status: str | None = None,
+        unified: bool = True,
     ) -> list[ReviewComment]:
-        clauses = ["repo_id = ?"]
-        params: list[Any] = [repo_id]
-        if target_type:
-            clauses.append("target_type = ?")
-            params.append(target_type)
-        if target_id:
-            clauses.append("target_id = ?")
-            params.append(target_id)
-        if status:
-            clauses.append("status = ?")
-            params.append(status)
-
-        sql = f"""
-            SELECT * FROM comments
-            WHERE {' AND '.join(clauses)}
-            ORDER BY created_at ASC, rowid ASC
-        """
         with self._conn() as conn:
+            if unified and target_type and target_id:
+                resolved_issue_id: str | None = None
+                if target_type == "issue":
+                    resolved_issue_id = target_id
+                elif target_type == "pr":
+                    pr_row = conn.execute(
+                        "SELECT issue_id FROM prs WHERE repo_id = ? AND id = ?",
+                        (repo_id, target_id),
+                    ).fetchone()
+                    if pr_row and pr_row["issue_id"]:
+                        resolved_issue_id = str(pr_row["issue_id"])
+
+                if resolved_issue_id is not None:
+                    linked_pr_rows = conn.execute(
+                        "SELECT id FROM prs WHERE repo_id = ? AND issue_id = ?",
+                        (repo_id, resolved_issue_id),
+                    ).fetchall()
+                    linked_pr_ids = [str(r["id"]) for r in linked_pr_rows]
+                    if target_type == "pr" and target_id not in linked_pr_ids:
+                        linked_pr_ids.append(target_id)
+
+                    params: list[Any] = [repo_id, resolved_issue_id]
+                    if linked_pr_ids:
+                        placeholders = ", ".join("?" for _ in linked_pr_ids)
+                        target_clause = (
+                            f"((target_type = 'issue' AND target_id = ?) "
+                            f"OR (target_type = 'pr' AND target_id IN ({placeholders})))"
+                        )
+                        params.extend(linked_pr_ids)
+                    else:
+                        target_clause = "(target_type = 'issue' AND target_id = ?)"
+
+                    clauses = ["repo_id = ?", target_clause]
+                    if status:
+                        clauses.append("status = ?")
+                        params.append(status)
+
+                    sql = f"""
+                        SELECT * FROM comments
+                        WHERE {' AND '.join(clauses)}
+                        ORDER BY created_at ASC, rowid ASC
+                    """
+                    rows = conn.execute(sql, params).fetchall()
+                    seen_ids: set[str] = set()
+                    result: list[ReviewComment] = []
+                    for r in rows:
+                        cid = str(r["id"])
+                        if cid not in seen_ids:
+                            seen_ids.add(cid)
+                            result.append(self._row_to_comment(r))
+                    return result
+
+            clauses = ["repo_id = ?"]
+            params = [repo_id]
+            if target_type:
+                clauses.append("target_type = ?")
+                params.append(target_type)
+            if target_id:
+                clauses.append("target_id = ?")
+                params.append(target_id)
+            if status:
+                clauses.append("status = ?")
+                params.append(status)
+
+            sql = f"""
+                SELECT * FROM comments
+                WHERE {' AND '.join(clauses)}
+                ORDER BY created_at ASC, rowid ASC
+            """
             rows = conn.execute(sql, params).fetchall()
             return [self._row_to_comment(r) for r in rows]
 

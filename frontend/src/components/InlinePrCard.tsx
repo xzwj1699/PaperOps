@@ -7,6 +7,7 @@ import {
   GitMerge,
   GitPullRequest,
   Loader2,
+  Pencil,
   ShieldAlert,
   Undo2,
   XCircle,
@@ -14,13 +15,21 @@ import {
 import { useI18n } from '../i18n'
 import type { CreateRulePayload, PRProposal, StyleRule } from '../types'
 import { PRStatusBadge, SourceBadge } from './Badge'
+import { CustomSelect } from './CustomSelect'
 import { DiffViewer } from './DiffViewer'
 import { MarkdownBody } from './MarkdownBody'
 
 interface InlinePrCardProps {
   pr: PRProposal
   repoId: string
-  onApplyPR: (prId: string, option: string, force: boolean) => Promise<void>
+  allVersions?: PRProposal[]
+  onSelectVersion?: (prId: string) => void
+  onApplyPR: (
+    prId: string,
+    option: string,
+    force: boolean,
+    overrideText?: string,
+  ) => Promise<void>
   onRejectPR: (
     prId: string,
     reason: string,
@@ -34,6 +43,8 @@ interface InlinePrCardProps {
 export function InlinePrCard({
   pr,
   repoId,
+  allVersions,
+  onSelectVersion,
   onApplyPR,
   onRejectPR,
   onRevertPR,
@@ -46,6 +57,8 @@ export function InlinePrCard({
   )
   const [forceApply, setForceApply] = useState(false)
   const [busy, setBusy] = useState<'apply' | 'reject' | 'revert' | null>(null)
+  const [editingBeforeApply, setEditingBeforeApply] = useState(false)
+  const [editedText, setEditedText] = useState('')
 
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
@@ -57,6 +70,8 @@ export function InlinePrCard({
   useEffect(() => {
     setActiveOptionLabel(pr.selected_option || pr.options[0]?.label || 'A')
     setForceApply(false)
+    setEditingBeforeApply(false)
+    setEditedText('')
   }, [pr.id, pr.selected_option])
 
   const activeOption = useMemo(() => {
@@ -67,14 +82,22 @@ export function InlinePrCard({
   const protectedPct = Math.round((pr.protected_ratio || 0) * 100)
   const showGuard = pr.guard_blocked || pr.protected_lines_hit > 0
 
-  const handleApply = async () => {
+  const handleApply = async (overrideText?: string) => {
     if (!activeOption) return
     setBusy('apply')
     try {
-      await onApplyPR(pr.id, activeOption.label, forceApply)
+      await onApplyPR(pr.id, activeOption.label, forceApply, overrideText)
+      setEditingBeforeApply(false)
     } finally {
       setBusy(null)
     }
+  }
+
+  const openEditBeforeApply = () => {
+    if (!activeOption) return
+    setRejectOpen(false)
+    setEditedText(activeOption.proposed_text)
+    setEditingBeforeApply(true)
   }
 
   const handleRevert = async () => {
@@ -140,6 +163,34 @@ export function InlinePrCard({
           <PRStatusBadge status={pr.status} />
           <SourceBadge source={pr.author_persona} />
 
+          {/* Version Switcher when multiple PR versions exist on this thread */}
+          {allVersions && allVersions.length > 1 && onSelectVersion && (
+            <CustomSelect
+              value={pr.id}
+              onChange={onSelectVersion}
+              options={allVersions.map((ver, idx) => {
+                const statusLabel =
+                  ver.status === 'open'
+                    ? t('pr.filterOpen')
+                    : ver.status === 'applied'
+                      ? t('pr.filterApplied')
+                      : ver.status === 'rejected'
+                        ? t('pr.superseded')
+                        : ver.status
+                return {
+                  value: ver.id,
+                  label: `v${idx + 1} / ${allVersions.length}`,
+                  sublabel: `#${ver.id} · ${statusLabel}`,
+                }
+              })}
+              size="xs"
+              className="w-[84px] shrink-0"
+              buttonClassName="font-mono"
+              menuMinWidth={180}
+              dataTestId="inline-pr-version-select"
+            />
+          )}
+
           {/* Compact Plan A / Plan B Switcher */}
           {pr.options.length > 1 && (
             <div className="flex items-center rounded-md border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
@@ -149,7 +200,10 @@ export function InlinePrCard({
                   <button
                     key={opt.label}
                     type="button"
-                    onClick={() => setActiveOptionLabel(opt.label)}
+                    onClick={() => {
+                      setActiveOptionLabel(opt.label)
+                      setEditingBeforeApply(false)
+                    }}
                     className={`rounded px-2 py-0.5 font-semibold transition ${
                       active
                         ? 'bg-sky-600 text-white'
@@ -338,6 +392,53 @@ export function InlinePrCard({
           </form>
         )}
 
+        {/* Inline Edit & Apply Editor */}
+        {editingBeforeApply && pr.status === 'open' && activeOption && (
+          <div
+            data-pr-edit-apply-panel="true"
+            className="space-y-2 rounded-lg border border-sky-500/45 bg-[var(--po-bg-canvas)] p-3"
+          >
+            <div className="flex items-center justify-between text-[11px] font-medium text-[var(--po-text-secondary)]">
+              <span>
+                {t('pr.editApply')} (Plan {activeOption.label})
+              </span>
+              <span className="font-mono text-[10px] text-[var(--po-text-muted)]">
+                {pr.file}:L{pr.line_start}–L{pr.line_end}
+              </span>
+            </div>
+            <textarea
+              data-pr-edit-apply-textarea="true"
+              rows={Math.min(12, Math.max(4, editedText.split('\n').length + 1))}
+              value={editedText}
+              onChange={(e) => setEditedText(e.target.value)}
+              className="w-full resize-y rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--po-text-primary)] focus:border-sky-500 focus:outline-none"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingBeforeApply(false)}
+                className="rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)]"
+              >
+                {lang === 'en' ? 'Cancel' : '取消'}
+              </button>
+              <button
+                type="button"
+                data-pr-confirm-edit-apply="true"
+                disabled={busy !== null || (pr.guard_blocked && !forceApply)}
+                onClick={() => void handleApply(editedText)}
+                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy === 'apply' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                {t('pr.confirmEditApply')}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Action Bar */}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {pr.status === 'open' && (
@@ -345,11 +446,27 @@ export function InlinePrCard({
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => setRejectOpen((o) => !o)}
+                onClick={() => {
+                  setEditingBeforeApply(false)
+                  setRejectOpen((o) => !o)
+                }}
                 className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-50"
               >
                 <XCircle className="h-3.5 w-3.5" />
                 {t('pr.rejectDistill')}
+              </button>
+
+              <button
+                type="button"
+                data-pr-edit-apply-btn="true"
+                disabled={busy !== null || !activeOption}
+                onClick={() =>
+                  editingBeforeApply ? setEditingBeforeApply(false) : openEditBeforeApply()
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/22 disabled:opacity-50"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                {t('pr.editApply')}
               </button>
 
               <button

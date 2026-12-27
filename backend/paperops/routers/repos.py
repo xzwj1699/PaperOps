@@ -218,6 +218,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         return load_settings(ctx.current_data_dir())
 
     @router.patch("/api/settings", response_model=PaperOpsSettings)
+    @router.put("/api/settings", response_model=PaperOpsSettings)
     def update_settings(body: SettingsPatchRequest) -> PaperOpsSettings:
         return save_settings(body.model_dump(exclude_none=True), ctx.current_data_dir())
 

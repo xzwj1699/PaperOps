@@ -569,7 +569,61 @@ def export_rules_yaml(
     return yaml_text, f"paperops-rules-{file_scope}.yaml"
 
 
-# --- User Settings (ui_language, review_language) ---
+# --- User Settings (ui_language, review_language, agent_edit_policy) ---
+
+
+def get_edit_policy_guidance(policy: str) -> str:
+    """Return explicit Agent behavioral guidance for the active agent_edit_policy."""
+    if policy == "assisted_auto":
+        return (
+            "assisted_auto: Prose and argument changes remain proposal-only (Plan A / Plan B PR). "
+            "Mechanical fixes (compile errors, missing macros, table/figure layout) may be edited "
+            "directly only when clearly needed and MUST immediately record a reversible Change "
+            "Receipt via `paperops change record` (or MCP `paperops_record_change`)."
+        )
+    return (
+        "review_first: Proposal-only mode. NEVER directly edit `.tex` files on disk; "
+        "propose all manuscript edits as Plan A / Plan B diffs via `paperops pr create` "
+        "and wait for human review and apply."
+    )
+
+
+def get_comment_intent_guidance(
+    kind: str, policy: str = "review_first"
+) -> dict[str, str]:
+    """Return strict dual-intent metadata (`discuss_only` vs `propose_pr`) for a user comment."""
+    if kind == "request_changes":
+        return {
+            "intent": "propose_pr",
+            "intent_guidance": (
+                "Revision requested (`request_changes`). Draft an updated Plan A / Plan B proposal "
+                "via `paperops pr create --supersedes <old_pr_id>` (do NOT directly overwrite prose "
+                "on disk), then reply with `--linked-pr-id <new_pr_id>` and `--resolve-comment-id <id>`."
+            ),
+        }
+    if kind == "request_pr":
+        return {
+            "intent": "propose_pr",
+            "intent_guidance": (
+                "PR proposal explicitly requested (`request_pr`). Draft a Plan A / Plan B minimal-diff "
+                "proposal via `paperops pr create` (pass `--supersedes <old_pr_id>` if replacing an "
+                "existing open PR on overlapping lines), then reply with `--linked-pr-id <new_pr_id>` "
+                "and `--resolve-comment-id <id>`."
+            ),
+        }
+    policy_note = (
+        " Do NOT edit `.tex` files directly."
+        if policy != "assisted_auto"
+        else " Do NOT edit prose or create an unsolicited PR."
+    )
+    return {
+        "intent": "discuss_only",
+        "intent_guidance": (
+            "Discussion / question ONLY (`comment`). Answer concisely in the thread via "
+            "`paperops comment add --author agent --kind reply --resolve-comment-id <id>`. "
+            "Do NOT create an unsolicited PR proposal." + policy_note
+        ),
+    }
 
 
 def _settings_path(data_dir: Path | str | None = None) -> Path:

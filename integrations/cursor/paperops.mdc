@@ -13,11 +13,10 @@ reviewing, auditing, or revising LaTeX papers managed in PaperOps.
 
 ## Mandatory Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Before user approval — strictly read-only on manuscript & figure files**:
-   Never overwrite `.tex`, `.bib`, or plot scripts directly before approval.
-   Propose `.tex` edits via `paperops_create_pr` (Plan A minimal diff + Plan B
-   alternative) or attach figure previews via `paperops_reply_comment` so the
-   author reviews inline inside the Issue thread at `http://127.0.0.1:8789`.
+1. **Respect `agent_edit_policy` & Dual-Intent Comments (`paperops_get_inbox`)**:
+   - `review_first` (default): strictly read-only before approval — propose `.tex` edits via `paperops_create_pr` (Plan A / Plan B) or attach previews via `paperops_reply_comment`.
+   - `assisted_auto`: prose/argument changes remain proposal-only; mechanical compile/macro/layout fixes may be edited directly only with an immediate reversible `paperops_record_change` receipt.
+   - Dual intent: `kind == "comment"` (`discuss_only`) = answer in thread ONLY (no unsolicited PR); `kind in ("request_pr", "request_changes")` (`propose_pr`) = draft/revise PR with `supersedes` and reply with `linked_pr_id`.
 2. **After explicit user approval in a thread** (e.g. `"用 C 吧"` / `"apply
    option C"` for a chart, script, or build update): You MAY execute the
    approved edit and MUST immediately call `paperops_record_change` (or CLI

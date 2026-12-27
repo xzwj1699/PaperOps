@@ -26,20 +26,14 @@ LaTeX manuscripts without silently overwriting human-polished prose.
    - Check the `review_language` field (`"zh"` or `"en"`, default `"zh"`, configured via the Web UI **`中 / EN`** toggle / `~/.paperops/settings.json`) returned in `paperops watch --json`, `paperops inbox --json`, or `GET /api/agent/status`.
    - Write all **Issue titles & rationales**, **PR Plan A/B titles & summaries**, **comment replies**, and **review explanations** in concise, natural **Chinese** when `review_language == "zh"` (or when unset), and in crisp, concise **English** when `review_language == "en"` (or when the user explicitly asks for English).
    - Always keep **quoted manuscript excerpts (`--snippet`)**, **LaTeX commands / macros**, **BibTeX keys**, and **PR LaTeX diffs (`--original`, `--plan-a`, `--plan-b`)** verbatim in the manuscript's original English.
-2. **Thread-First Two-Boundary Contract (严格双边界约定)**:
-   - **Before user approval — strictly read-only on manuscript & figure files**:
-     Do NOT edit `.tex`, `.bib`, or plot scripts without explicit approval.
-     File findings with `paperops issue add`, propose `.tex` edits via
-     `paperops pr create` (Plan A / Plan B), and attach matplotlib/figure
-     comparison previews via `paperops comment add ... --attach` so the author
-     reviews inline in the Issue thread before anything touches disk.
-   - **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply
-     option C"` for a chart, plot script, or build update): You MAY execute the
-     approved edit, and you **MUST** immediately record a verifiable **Change
-     Receipt** via `paperops change record` (or MCP `paperops_record_change`)
-     with `--issue-id`, `--summary`, `--files`, and optional `--before-img` /
-     `--after-img` so the thread displays a Change Receipt card with
-     Before/After previews, diff, and 1-click Undo!
+2. **Configurable Agent Edit Policy (`agent_edit_policy`) & Strict Dual-Intent Comments**:
+   - Always check `agent_edit_policy` (`"review_first"` default or `"assisted_auto"`, configured via the Web UI **`Agent 协作模式`** selector / `~/.paperops/settings.json`) surfaced in `paperops watch --json`, `paperops inbox --json`, MCP `paperops_get_inbox`, and `GET /api/agent/status`:
+     - **`review_first` (default — 先审后改)**: Strictly read-only on manuscript & figure files before approval. NEVER directly edit `.tex`, `.bib`, or plot scripts on disk; file findings with `paperops issue add`, propose `.tex` edits via `paperops pr create` (Plan A / Plan B), and attach figure comparison previews via `paperops comment add ... --attach`.
+     - **`assisted_auto` (机械活自动修)**: All **prose, claim, and argument edits remain proposal-only** (`paperops pr create`). Mechanical fixes (compile errors, missing macros, table/figure layout) may be applied directly when clearly appropriate, and you **MUST** immediately record a verifiable, reversible **Change Receipt** via `paperops change record` (or MCP `paperops_record_change`) with `--issue-id`, `--summary`, `--files`, and optional `--before-img` / `--after-img`.
+     - **After explicit user approval in a thread** (e.g., `"用 C 吧"` / `"apply option C"` for a chart, plot script, or build update): You MAY execute the approved edit in either mode, and you **MUST** immediately record a verifiable **Change Receipt** via `paperops change record` so the thread displays Before/After previews, diff, and 1-click Undo.
+   - **Strict Dual-Intent Comment Contract (`kind` / `intent`)**:
+     - `kind == "comment"` (`intent: "discuss_only"`): **Discuss / answer ONLY** via `paperops comment add --author agent --kind reply --resolve-comment-id <id>`. **Do NOT create an unsolicited PR proposal** and do NOT directly modify `.tex` files!
+     - `kind in ("request_pr", "request_changes")` (`intent: "propose_pr"`): **Create or revise a Plan A / Plan B proposal** via `paperops pr create` (ALWAYS pass `--supersedes <old_pr_id>` when revising or replacing an existing open PR on overlapping lines) and reply with `--linked-pr-id <new_pr_id>`.
 3. **Respect Advisor `git blame` protection locks**: PaperOps automatically
    checks `git blame` (against `--advisor` authors) and `git diff <base_ref>`
    on every PR. If a PR touches advisor-authored lines and exceeds a 35%
@@ -286,7 +280,8 @@ multiple papers:
 2. **Wake up & handle pending events** the instant `paperops watch` exits:
    - Parse the JSON stdout: read top-level `event` (`"pending_comments"` or
      `"review_request"`), `review_language` (`"zh"` or `"en"`, default `"zh"`),
-     `comments[]`, and `review_requests[]`.
+     `agent_edit_policy` (`"review_first"` or `"assisted_auto"`),
+     `policy_guidance`, `comments[]`, and `review_requests[]`.
    - **When `review_requests[]` is non-empty (`event: "review_request"`, triggered
      by clicking `✨ 召唤 AI 审稿` in the Web UI)**:
      1. Read the requested `scope` (a specific `.tex` file or `"full"` paper),
@@ -311,21 +306,28 @@ multiple papers:
         (MCP equivalent: `paperops_complete_review_request(repo, request_id, issues_created)`.)
    - **When `comments[]` is non-empty (`event: "pending_comments"`)**:
      - Inspect each enriched comment (`id`, `repo_id`, `repo_name`,
-       `target_type`, `target_id`, `kind`, `body`, `target_title`,
-       `target_file`, `target_line_start`, `target_line_end`, `target_status`).
+       `target_type`, `target_id`, `kind`, `intent`, `intent_guidance`, `body`,
+       `target_title`, `target_file`, `target_line_start`, `target_line_end`,
+       `target_status`).
      - Read the target Issue/PR (including `source: "user"` issues created via
-       PDF Click-to-Annotate), full thread history (`paperops comment list`),
-       surrounding `.tex` lines (**read-only**), and `~/.paperops/profiles/` rules.
-     - If `kind` is `request_pr` or `request_changes` (or the user requests a
-       patch revision), draft a Plan A / Plan B minimal-diff PR via
-       `paperops pr create` (**NEVER edit `.tex` files before approval!**) and
-       capture its `<PR_ID>`.
+       PDF Click-to-Annotate), full unified thread history
+       (`paperops comment list`), surrounding `.tex` lines (**read-only**), and
+       `~/.paperops/profiles/` rules.
+     - Strictly follow the comment's dual intent and active `agent_edit_policy`:
+       - If `kind == "comment"` (`intent: "discuss_only"`): answer the question
+         or discuss trade-offs concisely in the thread ONLY — **do NOT create an
+         unsolicited PR proposal**!
+       - If `kind` is `request_pr` or `request_changes` (`intent: "propose_pr"`):
+         draft a Plan A / Plan B minimal-diff PR via `paperops pr create`
+         (passing `--supersedes <old_pr_id>` when revising an existing open PR)
+         and capture its `<PR_ID>`.
      - If the user explicitly approves a direct edit in the thread (e.g.
        `"用 C 吧"` / `"apply option C"` for a figure script, chart rebuild, or
-       build tweak), execute the approved edit and immediately record a Change
-       Receipt via `paperops change record` (attaching `--before-img` /
-       `--after-img` when applicable) so the thread shows a verifiable Change
-       Receipt + Undo card.
+       build tweak), or when `agent_edit_policy == "assisted_auto"` applies to a
+       purely mechanical compile/macro/layout fix, execute the edit and
+       immediately record a Change Receipt via `paperops change record`
+       (attaching `--before-img` / `--after-img` when applicable) so the thread
+       shows a verifiable Change Receipt + Undo card.
      - Post a concise, natural reply in the active `review_language` (`zh` by
        default, or `en` when `review_language == "en"`) back to the workbench
        and atomically mark the pending comment as `answered` (pass repeatable
@@ -356,8 +358,9 @@ multiple papers:
 
 When handling pending workbench comments on demand (without an active watcher),
 each JSON item returned by `paperops inbox` includes `review_language`
-(`"zh"` or `"en"`, default `"zh"`), `comment`, and `target` — reply in that
-language:
+(`"zh"` or `"en"`, default `"zh"`), `agent_edit_policy` (`"review_first"` or
+`"assisted_auto"`), `intent` (`"discuss_only"` or `"propose_pr"`),
+`intent_guidance`, `comment`, and `target` — honor both policy and intent:
 
 ```bash
 # Inspect pending comments & AI Deep Review requests on demand

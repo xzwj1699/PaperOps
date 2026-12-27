@@ -116,8 +116,8 @@ def _atomic_write_text(target: Path, content: str) -> None:
 
 def _replace_nearest_occurrence(
     content: str, original_text: str, proposed_text: str, hint_line: int
-) -> tuple[str, int]:
-    """Replace the occurrence of original_text closest to hint_line (1-indexed), returning (new_content, actual_line_start)."""
+) -> tuple[str, int, int]:
+    """Replace the occurrence of original_text closest to hint_line (1-indexed), returning (new_content, actual_line_start, chosen_offset)."""
     if not original_text:
         raise PatchConflictError("PR option has empty original_text; cannot patch safely.")
 
@@ -147,7 +147,7 @@ def _replace_nearest_occurrence(
 
     actual_line_start = content.count("\n", 0, chosen) + 1
     new_content = content[:chosen] + proposed_text + content[chosen + len(original_text) :]
-    return new_content, actual_line_start
+    return new_content, actual_line_start, chosen
 
 
 _REVERSE_HUNK_CONFLICT_MSG = (
@@ -160,9 +160,35 @@ def _reverse_replace_hunk(
     new_text: str,
     original_text: str,
     expected_line_start: int,
+    context_before: str = "",
+    context_after: str = "",
 ) -> str:
     """Safely reverse-replace an applied hunk (new_text -> original_text) while preserving all other manual edits."""
     if not new_text:
+        anchor = context_before + context_after
+        if not anchor:
+            raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+        positions_anchor: list[int] = []
+        start = 0
+        while True:
+            idx = content.find(anchor, start)
+            if idx == -1:
+                break
+            positions_anchor.append(idx)
+            start = idx + 1
+        if len(positions_anchor) == 1:
+            insert_at = positions_anchor[0] + len(context_before)
+            return content[:insert_at] + original_text + content[insert_at:]
+        if len(positions_anchor) > 1:
+            at_expected_anchor = [
+                pos
+                for pos in positions_anchor
+                if (content.count("\n", 0, pos + len(context_before)) + 1)
+                == max(1, expected_line_start)
+            ]
+            if len(at_expected_anchor) == 1:
+                insert_at = at_expected_anchor[0] + len(context_before)
+                return content[:insert_at] + original_text + content[insert_at:]
         raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
 
     positions: list[int] = []
@@ -210,8 +236,9 @@ def apply_pr(
     pr_id: str,
     option_label: PROptionLabel | None = None,
     force: bool = False,
+    override_text: str | None = None,
 ) -> PRProposal:
-    """Apply a PR proposal atomically with conflict check, protection guard, and zero-overhead hunk revert metadata."""
+    """Apply a PR proposal atomically with conflict check, protection guard, optional override_text, and exact reverse-hunk Undo metadata."""
     pr = store.get_pr(pr_id)
     if pr is None:
         raise PatchNotFoundError(f"PR not found: {pr_id}")
@@ -219,15 +246,17 @@ def apply_pr(
         raise PatchConflictError(f"PR {pr_id} is already applied.")
 
     chosen = _select_option(pr, option_label)
+    effective_proposed = chosen.proposed_text if override_text is None else override_text
+    is_overridden = override_text is not None and override_text != chosen.proposed_text
 
-    # Re-evaluate protection for the selected option (if auditors module is installed)
+    # Re-evaluate protection for the effective replacement text (if auditors module is installed)
     hit, ratio, blocked = evaluate_pr_protection(
         repo=repo,
         file=pr.file,
         line_start=pr.line_start,
         line_end=pr.line_end,
         original_text=chosen.original_text,
-        proposed_text=chosen.proposed_text,
+        proposed_text=effective_proposed,
     )
     # Preserve persisted guard_blocked if the PR was already flagged on creation
     effective_hit = max(pr.protected_lines_hit, hit)
@@ -248,25 +277,32 @@ def apply_pr(
         raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
 
     before_content = target.read_text(encoding="utf-8")
-    after_content, actual_line_start = _replace_nearest_occurrence(
+    after_content, actual_line_start, chosen_offset = _replace_nearest_occurrence(
         content=before_content,
         original_text=chosen.original_text,
-        proposed_text=chosen.proposed_text,
+        proposed_text=effective_proposed,
         hint_line=pr.line_start,
     )
 
+    context_before = before_content[max(0, chosen_offset - 48) : chosen_offset]
+    orig_end_offset = chosen_offset + len(chosen.original_text)
+    context_after = before_content[orig_end_offset : orig_end_offset + 48]
+
     # Store ONLY minimal reverse-hunk metadata (never duplicate full file contents or write disk snapshots!)
-    hunk_meta = json.dumps(
-        {
-            "mode": "reverse_hunk",
-            "option": chosen.label,
-            "line_start": actual_line_start,
-            "new_line_end": actual_line_start + chosen.proposed_text.count("\n"),
-            "original_text": chosen.original_text,
-            "new_text": chosen.proposed_text,
-        },
-        ensure_ascii=False,
-    )
+    hunk_meta_dict: dict[str, Any] = {
+        "mode": "reverse_hunk",
+        "option": chosen.label,
+        "line_start": actual_line_start,
+        "new_line_end": actual_line_start + effective_proposed.count("\n"),
+        "original_text": chosen.original_text,
+        "new_text": effective_proposed,
+        "overridden": is_overridden,
+    }
+    if not effective_proposed:
+        hunk_meta_dict["context_before"] = context_before
+        hunk_meta_dict["context_after"] = context_after
+
+    hunk_meta = json.dumps(hunk_meta_dict, ensure_ascii=False)
 
     _atomic_write_text(target, after_content)
     updated = store.update_pr(
@@ -303,6 +339,8 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
     original_text: str | None = None
     new_text: str | None = None
     expected_line_start = pr.line_start
+    context_before = ""
+    context_after = ""
 
     if pr.backup_snapshot:
         try:
@@ -311,6 +349,8 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
                 original_text = str(meta["original_text"])
                 new_text = str(meta["new_text"])
                 expected_line_start = int(meta.get("line_start") or pr.line_start)
+                context_before = str(meta.get("context_before") or "")
+                context_after = str(meta.get("context_after") or "")
         except (ValueError, KeyError, TypeError):
             pass
 
@@ -325,6 +365,8 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
         new_text=new_text,
         original_text=original_text,
         expected_line_start=expected_line_start,
+        context_before=context_before,
+        context_after=context_after,
     )
     _atomic_write_text(target, reverted_content)
 

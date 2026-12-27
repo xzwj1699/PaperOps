@@ -44,6 +44,7 @@ import {
   Save,
   Search,
   Sigma,
+  Sparkles,
   Table2,
   Upload,
   WrapText,
@@ -53,6 +54,10 @@ import { api, ApiError } from '../api/client'
 import { LiveMathBar } from '../components/LiveMathBar'
 import { MathSymbolPopover } from '../components/MathSymbolPopover'
 import { TableBuilderModal } from '../components/TableBuilderModal'
+import {
+  WriteInlineAiModal,
+  type WriteInlineAiSelection,
+} from '../components/WriteInlineAiModal'
 import type { ToastAction } from '../components/Toast'
 import { useI18n } from '../i18n'
 import type {
@@ -184,6 +189,8 @@ interface WriteViewProps {
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
   ) => void
   onCreateIssueFromError?: (payload: CreateIssuePayload) => Promise<void>
+  onOpenThread?: (issueId: string) => void
+  onWorkspaceMutated?: () => void
   onToast: (
     type: 'success' | 'error' | 'info',
     title: string,
@@ -203,6 +210,8 @@ export function WriteView({
   onCompiled,
   onJumpToPdf,
   onCreateIssueFromError,
+  onOpenThread,
+  onWorkspaceMutated,
   onToast,
 }: WriteViewProps) {
   const { lang, t } = useI18n()
@@ -224,6 +233,8 @@ export function WriteView({
   const [fileError, setFileError] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
   const [cursorLine, setCursorLine] = useState(1)
+  const [hasSelection, setHasSelection] = useState(false)
+  const [inlineAiSelection, setInlineAiSelection] = useState<WriteInlineAiSelection | null>(null)
   const [saving, setSaving] = useState<'save' | 'compile' | null>(null)
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
@@ -336,6 +347,7 @@ export function WriteView({
   figureFilesRef.current = files.figure_files ?? []
 
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
+  const openInlineAiRef = useRef<() => void>(() => {})
 
   // Persist local layout preferences
   useEffect(() => {
@@ -724,6 +736,14 @@ export function WriteView({
               return true
             },
           },
+          {
+            key: 'Mod-k',
+            preventDefault: true,
+            run: () => {
+              openInlineAiRef.current()
+              return true
+            },
+          },
           ...defaultKeymap,
           ...historyKeymap,
           ...searchKeymap,
@@ -752,11 +772,13 @@ export function WriteView({
             setCursorLine(ln)
             setActiveMath(extractMathAtCursor(docStr, sel.head))
             if (sel.from !== sel.to) {
+              setHasSelection(true)
               const selCount = countLatexWords(update.state.sliceDoc(sel.from, sel.to))
               setWordCounts((prev) =>
                 prev.selected === selCount ? prev : { ...prev, selected: selCount },
               )
             } else {
+              setHasSelection(false)
               setWordCounts((prev) => (prev.selected === 0 ? prev : { ...prev, selected: 0 }))
             }
           }
@@ -910,6 +932,30 @@ export function WriteView({
     },
     [jumpTarget, lang, loadFile, mainTex, onClearJumpTarget, onToast, repoId],
   )
+
+  const handleOpenInlineAi = useCallback(() => {
+    const view = editorViewRef.current
+    const file = activeFileRef.current
+    if (!view || !file) return
+    const { state } = view
+    const sel = state.selection.main
+    const startLineObj = state.doc.lineAt(sel.from)
+    const endPos = sel.to > sel.from ? Math.max(sel.from, sel.to - 1) : sel.to
+    const endLineObj = state.doc.lineAt(endPos)
+    const selectedText =
+      sel.to > sel.from
+        ? state.sliceDoc(sel.from, sel.to)
+        : startLineObj.text
+    setSymbolPopoverOpen(false)
+    setEnvMenuOpen(false)
+    setInlineAiSelection({
+      file,
+      lineStart: startLineObj.number,
+      lineEnd: endLineObj.number,
+      text: selectedText,
+    })
+  }, [])
+  openInlineAiRef.current = handleOpenInlineAi
 
   // Reload tree & reset search on repo change
   useEffect(() => {
@@ -2061,6 +2107,21 @@ export function WriteView({
               <Table2 className="h-3.5 w-3.5 text-emerald-400" />
               <span>{t('write.fmtTable')}</span>
             </button>
+
+            <span className="mx-1 h-4 w-px shrink-0 bg-[#262c36]" />
+
+            <button
+              type="button"
+              data-write-ask-ai-btn="true"
+              disabled={!activeFile || !hasSelection}
+              onClick={handleOpenInlineAi}
+              title={t('write.fmtAskAiTip')}
+              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded border border-sky-500/35 bg-sky-500/12 px-2 font-medium text-sky-200 transition enabled:hover:bg-sky-500/22 disabled:cursor-not-allowed disabled:border-transparent disabled:bg-transparent disabled:text-[#6e7681] disabled:opacity-55"
+            >
+              <Sparkles className="h-3 w-3 text-sky-400" />
+              <span>{t('write.fmtAskAi')}</span>
+              <span className="font-mono text-[9.5px] opacity-75">⌘K</span>
+            </button>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 border-l border-[#262c36] pl-2">
@@ -2361,6 +2422,16 @@ export function WriteView({
           </div>
         </div>
       )}
+      {/* Inline ⌘K Quick AI Prompt Modal */}
+      <WriteInlineAiModal
+        open={inlineAiSelection !== null}
+        repoId={repoId}
+        selection={inlineAiSelection}
+        onClose={() => setInlineAiSelection(null)}
+        onOpenThread={onOpenThread}
+        onWorkspaceMutated={onWorkspaceMutated}
+        onToast={onToast}
+      />
     </div>
   )
 }

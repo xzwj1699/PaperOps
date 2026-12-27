@@ -39,7 +39,9 @@ import { SummonReviewModal } from './components/SummonReviewModal'
 import { TexSetupModal } from './components/TexSetupModal'
 import { ToastContainer, type ToastAction, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
+import { useAppearance } from './utils/themeManager'
 import type {
+  AgentEditPolicy,
   AgentStatus,
   ChangeReceipt,
   CommentCountSummary,
@@ -119,6 +121,10 @@ const NAV_ITEMS: Array<{
 
 export default function App() {
   const { lang, setLang, t } = useI18n()
+  const { settings: appearance } = useAppearance()
+  const autoCompileRef = useRef(appearance.autoCompileOnApply)
+  autoCompileRef.current = appearance.autoCompileOnApply
+  const [agentEditPolicy, setAgentEditPolicy] = useState<AgentEditPolicy>('review_first')
 
   const [repos, setRepos] = useState<PaperRepo[]>([])
   const [activeRepoId, setActiveRepoId] = useState<string | null>(() => {
@@ -313,12 +319,20 @@ export default function App() {
             prev.antigravity_connected === status.antigravity_connected &&
             prev.llm_configured === status.llm_configured &&
             prev.review_language === status.review_language &&
+            prev.agent_edit_policy === status.agent_edit_policy &&
             prev.workspace_fingerprint === status.workspace_fingerprint
           ) {
             return prev
           }
           return status
         })
+
+        if (
+          status.agent_edit_policy === 'review_first' ||
+          status.agent_edit_policy === 'assisted_auto'
+        ) {
+          setAgentEditPolicy(status.agent_edit_policy)
+        }
 
         const fp = status.workspace_fingerprint ?? ''
         if (repoId && fp) {
@@ -355,6 +369,19 @@ export default function App() {
     void loadRules()
     void loadPersonas(activeRepoId)
     void loadTexStatus()
+    void api
+      .getSettings()
+      .then((s) => {
+        if (
+          s.agent_edit_policy === 'review_first' ||
+          s.agent_edit_policy === 'assisted_auto'
+        ) {
+          setAgentEditPolicy(s.agent_edit_policy)
+        }
+      })
+      .catch(() => {
+        // ignore
+      })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadRepos, loadRules, loadPersonas, loadTexStatus])
 
@@ -660,26 +687,29 @@ export default function App() {
     }
   }
 
-  const handleCompile = async () => {
+  const handleCompile = async (opts?: { silent?: boolean }) => {
     if (!activeRepoId) return
+    const silent = Boolean(opts?.silent)
     setCompiling(true)
     try {
       const rep = await api.compileRepo(activeRepoId)
       if (rep.tex_status) {
         setTexStatus(rep.tex_status)
       }
-      await loadRepoWorkspace(activeRepoId)
+      await loadRepoWorkspace(activeRepoId, { silent })
       setPdfNonce((n) => n + 1)
       if (rep.missing_compiler || rep.error_code === 'NO_TEX_COMPILER') {
-        setTexSetupOpen(true)
-        pushToast(
-          'info',
-          lang === 'en' ? 'No local LaTeX compiler found' : '未检测到本地 LaTeX 编译器',
-          lang === 'en'
-            ? 'See 30 MB Tectonic, TinyTeX, or zero-install external PDF options.'
-            : '已打开轻量配置引导（30 MB Tectonic / TinyTeX / 零安装外置 PDF）。',
-        )
-      } else {
+        if (!silent) {
+          setTexSetupOpen(true)
+          pushToast(
+            'info',
+            lang === 'en' ? 'No local LaTeX compiler found' : '未检测到本地 LaTeX 编译器',
+            lang === 'en'
+              ? 'See 30 MB Tectonic, TinyTeX, or zero-install external PDF options.'
+              : '已打开轻量配置引导（30 MB Tectonic / TinyTeX / 零安装外置 PDF）。',
+          )
+        }
+      } else if (!silent || !rep.ok) {
         pushToast(
           rep.ok ? 'success' : 'error',
           rep.ok
@@ -693,11 +723,13 @@ export default function App() {
         )
       }
     } catch (err) {
-      pushToast(
-        'error',
-        lang === 'en' ? 'Compile check failed' : '编译检查失败',
-        err instanceof Error ? err.message : undefined,
-      )
+      if (!silent) {
+        pushToast(
+          'error',
+          lang === 'en' ? 'Compile check failed' : '编译检查失败',
+          err instanceof Error ? err.message : undefined,
+        )
+      }
     } finally {
       setCompiling(false)
     }
@@ -789,19 +821,31 @@ export default function App() {
     }
   }
 
-  const handleApplyPR = async (prId: string, option: string, force: boolean) => {
+  const handleApplyPR = async (
+    prId: string,
+    option: string,
+    force: boolean,
+    overrideText?: string,
+  ) => {
     if (!activeRepoId) return
     try {
-      await api.applyPR(prId, option, force)
-      await loadRepoWorkspace(activeRepoId)
+      await api.applyPR(prId, option, force, overrideText)
+      await loadRepoWorkspace(activeRepoId, { silent: true })
       setPdfNonce((n) => n + 1)
       pushToast(
         'success',
-        `已应用 PR #${prId} (Plan ${option})`,
+        overrideText !== undefined
+          ? lang === 'en'
+            ? `Applied edited PR #${prId} (Plan ${option})`
+            : `已应用微调后的 PR #${prId} (Plan ${option})`
+          : `已应用 PR #${prId} (Plan ${option})`,
         lang === 'en'
           ? 'Use Undo to cleanly revert this hunk without touching other edits'
           : '支持随时精确 Undo 撤销本次改动（不影响同文件其他手改）',
       )
+      if (autoCompileRef.current) {
+        void handleCompile({ silent: true })
+      }
     } catch (err) {
       pushToast('error', '应用 PR 失败', err instanceof Error ? err.message : undefined)
     }
@@ -843,6 +887,9 @@ export default function App() {
       await loadRepoWorkspace(activeRepoId)
       if (res.applied.length > 0) {
         setPdfNonce((n) => n + 1)
+        if (autoCompileRef.current) {
+          void handleCompile({ silent: true })
+        }
       }
       const errCount = res.errors.length + res.skipped.length
       pushToast(
@@ -1081,6 +1128,35 @@ export default function App() {
       )
     },
     [activeRepoId, loadRepoWorkspace, pushToast],
+  )
+
+  const handleChangeAgentEditPolicy = useCallback(
+    async (next: AgentEditPolicy) => {
+      const prev = agentEditPolicy
+      setAgentEditPolicy(next)
+      try {
+        await api.updateSettings({ agent_edit_policy: next })
+        setAgentStatus((cur) => (cur ? { ...cur, agent_edit_policy: next } : cur))
+        pushToast(
+          'success',
+          next === 'assisted_auto'
+            ? lang === 'en'
+              ? 'Switched Agent policy to Assisted Auto'
+              : '已切换 Agent 模式为「机械活自动修」'
+            : lang === 'en'
+              ? 'Switched Agent policy to Review First'
+              : '已切换 Agent 模式为「先审后改」',
+        )
+      } catch (err) {
+        setAgentEditPolicy(prev)
+        pushToast(
+          'error',
+          lang === 'en' ? 'Failed to update Agent edit policy' : '更新 Agent 协作模式失败',
+          err instanceof Error ? err.message : undefined,
+        )
+      }
+    },
+    [agentEditPolicy, lang, pushToast],
   )
 
   const handleCopyWatchCommand = useCallback(async () => {
@@ -1563,6 +1639,8 @@ export default function App() {
               open={appearanceOpen}
               anchorRef={themeBtnRef}
               focusMode={sidebarCollapsed && activeTab === 'write'}
+              agentEditPolicy={agentEditPolicy}
+              onChangeAgentEditPolicy={(next) => void handleChangeAgentEditPolicy(next)}
               onToggleFocusMode={() => {
                 if (sidebarCollapsed && activeTab === 'write') {
                   setSidebarCollapsed(false)
@@ -1776,6 +1854,13 @@ export default function App() {
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
                 onCreateIssueFromError={handleCreateIssueFromPdf}
+                onOpenThread={(issueId) => {
+                  setActiveTab('issues')
+                  setFocusIssueId(issueId)
+                }}
+                onWorkspaceMutated={() => {
+                  if (activeRepoId) void loadRepoWorkspace(activeRepoId, { silent: true })
+                }}
                 onToast={pushToast}
               />
             ) : activeTab === 'issues' && activeRepoId ? (

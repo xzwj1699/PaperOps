@@ -32,6 +32,7 @@ export interface AppearanceSettings {
   editorFontSize: number
   editorLineHeight: EditorLineHeight
   vimMode: boolean
+  autoCompileOnApply: boolean
 }
 
 export interface ThemeMeta {
@@ -157,6 +158,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   editorFontSize: 13.5,
   editorLineHeight: 'comfortable',
   vimMode: false,
+  autoCompileOnApply: true,
 }
 
 export function getThemeMeta(id: ThemeId): ThemeMeta {
@@ -202,6 +204,10 @@ export function loadAppearanceSettings(): AppearanceSettings {
         ? parsed.editorLineHeight
         : DEFAULT_APPEARANCE.editorLineHeight
     const vimMode = Boolean(parsed.vimMode)
+    const autoCompileOnApply =
+      typeof parsed.autoCompileOnApply === 'boolean'
+        ? parsed.autoCompileOnApply
+        : DEFAULT_APPEARANCE.autoCompileOnApply
 
     return {
       theme,
@@ -212,6 +218,7 @@ export function loadAppearanceSettings(): AppearanceSettings {
       editorFontSize,
       editorLineHeight,
       vimMode,
+      autoCompileOnApply,
     }
   } catch {
     return { ...DEFAULT_APPEARANCE }

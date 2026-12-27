@@ -26,6 +26,8 @@ from .patcher import (
 from .personas import resolve_persona_prompts
 from .rules import (
     get_allowed_image_roots,
+    get_comment_intent_guidance,
+    get_edit_policy_guidance,
     load_all_rules,
     load_settings,
     save_attachment,
@@ -310,6 +312,8 @@ def dispatch_tool_call(
         repos = store.list_repos()
         return {
             "review_language": settings.review_language,
+            "agent_edit_policy": settings.agent_edit_policy,
+            "policy_guidance": get_edit_policy_guidance(settings.agent_edit_policy),
             "repos": [r.model_dump(mode="json") for r in repos],
         }
 
@@ -338,16 +342,23 @@ def dispatch_tool_call(
             if repo_arg
             else store.list_repos()
         )
+        policy_guidance = get_edit_policy_guidance(settings.agent_edit_policy)
         items: list[dict[str, Any]] = []
         pending_review_requests: list[dict[str, Any]] = []
         for repo in repos:
             pending = store.list_comments(repo_id=repo.id, status="pending")
             for c in pending:
+                intent_meta = get_comment_intent_guidance(
+                    c.kind, settings.agent_edit_policy
+                )
                 entry: dict[str, Any] = {
                     "repo_id": repo.id,
                     "repo_name": repo.name,
                     "repo_path": repo.path,
                     "review_language": settings.review_language,
+                    "agent_edit_policy": settings.agent_edit_policy,
+                    "intent": intent_meta["intent"],
+                    "intent_guidance": intent_meta["intent_guidance"],
                     "comment": c.model_dump(mode="json"),
                     "target": None,
                     "context": None,
@@ -383,6 +394,8 @@ def dispatch_tool_call(
                 pending_review_requests.append(r_item)
         return {
             "review_language": settings.review_language,
+            "agent_edit_policy": settings.agent_edit_policy,
+            "policy_guidance": policy_guidance,
             "pending_count": len(items),
             "pending_review_count": len(pending_review_requests),
             "items": items,

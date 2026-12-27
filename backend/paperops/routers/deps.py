@@ -15,7 +15,13 @@ from fastapi import HTTPException
 
 from ..models import PaperRepo, StyleRule, WatcherState, new_id
 from ..personas import resolve_persona_prompts
-from ..rules import IMAGE_MEDIA_TYPES, get_data_dir, load_settings
+from ..rules import (
+    IMAGE_MEDIA_TYPES,
+    get_comment_intent_guidance,
+    get_data_dir,
+    get_edit_policy_guidance,
+    load_settings,
+)
 from ..store import PaperOpsStore
 from ..tex import find_existing_pdf
 
@@ -248,13 +254,20 @@ class AppContext:
             single = store.get_repo(repo_id)
             repos = [single] if single is not None else []
 
+        settings = load_settings(self.current_data_dir())
         enriched: list[dict[str, Any]] = []
         for r in repos:
             pending = store.list_comments(repo_id=r.id, status="pending")
             for c in pending:
                 item = c.model_dump(mode="json")
+                intent_meta = get_comment_intent_guidance(
+                    c.kind, settings.agent_edit_policy
+                )
                 item["repo_name"] = r.name
                 item["repo_path"] = r.path
+                item["agent_edit_policy"] = settings.agent_edit_policy
+                item["intent"] = intent_meta["intent"]
+                item["intent_guidance"] = intent_meta["intent_guidance"]
                 item["target_title"] = None
                 item["target_file"] = None
                 item["target_line_start"] = None
@@ -330,6 +343,8 @@ class AppContext:
             "event": event,
             "repo_id": resolved_repo,
             "review_language": settings.review_language,
+            "agent_edit_policy": settings.agent_edit_policy,
+            "policy_guidance": get_edit_policy_guidance(settings.agent_edit_policy),
             "comments": comments,
             "review_requests": review_requests,
         }

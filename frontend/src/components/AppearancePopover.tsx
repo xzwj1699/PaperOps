@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  Bot,
   Check,
   Eye,
   Focus,
+  Hammer,
   Minus,
   Monitor,
   Moon,
@@ -16,6 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import { useI18n } from '../i18n'
+import type { AgentEditPolicy } from '../types'
 import {
   THEME_CATALOG,
   useAppearance,
@@ -28,7 +31,9 @@ interface AppearancePopoverProps {
   open: boolean
   anchorRef: RefObject<HTMLButtonElement | null>
   focusMode: boolean
+  agentEditPolicy?: AgentEditPolicy
   onToggleFocusMode: () => void
+  onChangeAgentEditPolicy?: (policy: AgentEditPolicy) => void
   onClose: () => void
 }
 
@@ -36,7 +41,9 @@ export function AppearancePopover({
   open,
   anchorRef,
   focusMode,
+  agentEditPolicy = 'review_first',
   onToggleFocusMode,
+  onChangeAgentEditPolicy,
   onClose,
 }: AppearancePopoverProps) {
   const { lang, t } = useI18n()
@@ -426,6 +433,85 @@ export function AppearancePopover({
               <span
                 className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
                   settings.vimMode ? 'translate-x-4.5' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* 5. Workflow & Agent Collaboration */}
+        <div className="space-y-2.5 border-t border-[#262c36] pt-3">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#c9d1d9]">
+            <Bot className="h-3.5 w-3.5 text-emerald-400" />
+            <span>{t('appearance.workflowSection')}</span>
+          </div>
+
+          {/* Agent Edit Policy Segmented Control */}
+          <div className="space-y-1.5 rounded-lg border border-[#262c36] bg-[#0d1117] p-2.5">
+            <div className="text-[11px] font-medium text-[#e6edf3]">
+              {t('appearance.agentPolicy')}
+            </div>
+            <div
+              data-pref-agent-policy="true"
+              data-policy-value={agentEditPolicy}
+              role="group"
+              aria-label={t('appearance.agentPolicy')}
+              className="grid grid-cols-2 gap-1 rounded-md border border-[#262c36] bg-[#161b22] p-0.5"
+            >
+              {(
+                [
+                  { id: 'review_first', label: t('appearance.policyReviewFirst') },
+                  { id: 'assisted_auto', label: t('appearance.policyAssistedAuto') },
+                ] as Array<{ id: AgentEditPolicy; label: string }>
+              ).map((opt) => {
+                const active = agentEditPolicy === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-agent-policy-option={opt.id}
+                    onClick={() => onChangeAgentEditPolicy?.(opt.id)}
+                    className={`whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? 'bg-[#21262d] text-[#e6edf3] shadow-xs ring-1 ring-sky-500/45'
+                        : 'text-[#8b949e] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-[#8b949e]">
+              {agentEditPolicy === 'assisted_auto'
+                ? t('appearance.policyAssistedAutoDesc')
+                : t('appearance.policyReviewFirstDesc')}
+            </p>
+          </div>
+
+          {/* Auto-compile PDF on Apply Toggle */}
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#262c36] bg-[#0d1117] px-3 py-2">
+            <div className="flex items-center gap-2">
+              <Hammer className="h-3.5 w-3.5 text-purple-400" />
+              <span className="text-[11.5px] font-medium text-[#e6edf3]">
+                {t('appearance.autoCompileOnApply')}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.autoCompileOnApply}
+              data-pref-autocompile-toggle="true"
+              onClick={() =>
+                updateSettings({ autoCompileOnApply: !settings.autoCompileOnApply })
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition ${
+                settings.autoCompileOnApply ? 'bg-emerald-600' : 'bg-[#30363d]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                  settings.autoCompileOnApply ? 'translate-x-4.5' : 'translate-x-1'
                 }`}
               />
             </button>

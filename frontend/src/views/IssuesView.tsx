@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleDot,
@@ -67,7 +68,12 @@ interface IssuesViewProps {
   onOpenPdfAnnotate: () => void
   onGeneratePRPrompt: (issueIds: string[]) => void
   onOpenPR: (prId: string) => void
-  onApplyPR: (prId: string, option: string, force: boolean) => Promise<void>
+  onApplyPR: (
+    prId: string,
+    option: string,
+    force: boolean,
+    overrideText?: string,
+  ) => Promise<void>
   onRejectPR: (
     prId: string,
     reason: string,
@@ -140,6 +146,8 @@ export function IssuesView({
   const [query, setQuery] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null)
+  const [viewedPrIdByIssue, setViewedPrIdByIssue] = useState<Record<string, string>>({})
+  const [expandedPastPrsByIssue, setExpandedPastPrsByIssue] = useState<Record<string, boolean>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
   const [cancellingReqId, setCancellingReqId] = useState<string | null>(null)
 
@@ -442,7 +450,36 @@ export function IssuesView({
   // =========================================================================
   if (activeIssue) {
     const ctx = contextMap[activeIssue.id]
-    const linkedPrs = prsByIssueId.get(activeIssue.id) ?? []
+    const statusOrder: Record<PRProposal['status'], number> = {
+      rejected: 0,
+      reverted: 1,
+      applied: 2,
+      open: 3,
+    }
+    // Reverse raw newest-first `prs` so equal-second creations preserve oldest -> newest order,
+    // and tie-break equal timestamps by lifecycle status (rejected/superseded < reverted < applied < open).
+    const chronologicalPrs = prs
+      .filter((p) => p.issue_id === activeIssue.id)
+      .reverse()
+      .sort((a, b) => {
+        const cmp = a.created_at.localeCompare(b.created_at)
+        if (cmp !== 0) return cmp
+        return (statusOrder[a.status] ?? 0) - (statusOrder[b.status] ?? 0)
+      })
+    const latestOpenPr = [...chronologicalPrs].reverse().find((p) => p.status === 'open') ?? null
+    const latestAppliedPr =
+      [...chronologicalPrs].reverse().find((p) => p.status === 'applied') ?? null
+    const defaultActivePr = latestOpenPr ?? latestAppliedPr
+    const manualPrId = viewedPrIdByIssue[activeIssue.id]
+    const manualPr = manualPrId
+      ? chronologicalPrs.find((p) => p.id === manualPrId) ?? null
+      : null
+    const displayedPr =
+      manualPr ??
+      defaultActivePr ??
+      (chronologicalPrs.length > 0 ? chronologicalPrs[chronologicalPrs.length - 1] : null)
+    const hasOnlyPastPrs = chronologicalPrs.length > 0 && !defaultActivePr
+    const showPastPrs = Boolean(expandedPastPrsByIssue[activeIssue.id])
     const linkedChanges = changesByIssueId.get(activeIssue.id) ?? []
     const isBusy = busyId === activeIssue.id
     const currentIdx = filtered.findIndex((i) => i.id === activeIssue.id)
@@ -653,31 +690,7 @@ export function IssuesView({
               }
             />
 
-            {/* 2. Linked PR Proposals & Applied Change Receipts */}
-            {linkedPrs.map((pr) => (
-              <InlinePrCard
-                key={pr.id}
-                pr={pr}
-                repoId={repoId}
-                onApplyPR={onApplyPR}
-                onRejectPR={onRejectPR}
-                onRevertPR={onRevertPR}
-                onSaveDistilledRule={onSaveDistilledRule}
-                onOpenFullView={onOpenPR}
-              />
-            ))}
-
-            {linkedChanges.map((chg) => (
-              <ChangeReceiptCard
-                key={chg.id}
-                change={chg}
-                repoId={repoId}
-                onRevert={onRevertChange}
-                onOpenPR={onOpenPR}
-              />
-            ))}
-
-            {/* 3. Comment Thread */}
+            {/* 2. Unified Continuous Conversation */}
             <CommentThread
               repoId={repoId}
               targetType="issue"
@@ -689,6 +702,79 @@ export function IssuesView({
               onLinkedPrSeen={onLinkedPrSeen}
               onToast={onToast}
             />
+
+            {/* 3. Single Active Versioned Proposal Slot (v1 → v2 → v3) */}
+            {displayedPr &&
+              (hasOnlyPastPrs ? (
+                <div
+                  data-collapsed-rejected-prs="true"
+                  className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedPastPrsByIssue((prev) => ({
+                        ...prev,
+                        [activeIssue.id]: !prev[activeIssue.id],
+                      }))
+                    }
+                    className="flex w-full items-center justify-between px-3.5 py-2 text-xs font-medium text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {showPastPrs ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                      <GitPullRequest className="h-3.5 w-3.5" />
+                      {t('pr.pastProposals', { n: chronologicalPrs.length })}
+                    </span>
+                    <span className="font-mono text-[10px]">#{displayedPr.id}</span>
+                  </button>
+                  {showPastPrs && (
+                    <div className="border-t border-[var(--po-border)] p-3">
+                      <InlinePrCard
+                        pr={displayedPr}
+                        repoId={repoId}
+                        allVersions={chronologicalPrs}
+                        onSelectVersion={(prId) =>
+                          setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
+                        }
+                        onApplyPR={onApplyPR}
+                        onRejectPR={onRejectPR}
+                        onRevertPR={onRevertPR}
+                        onSaveDistilledRule={onSaveDistilledRule}
+                        onOpenFullView={onOpenPR}
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <InlinePrCard
+                  pr={displayedPr}
+                  repoId={repoId}
+                  allVersions={chronologicalPrs}
+                  onSelectVersion={(prId) =>
+                    setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
+                  }
+                  onApplyPR={onApplyPR}
+                  onRejectPR={onRejectPR}
+                  onRevertPR={onRevertPR}
+                  onSaveDistilledRule={onSaveDistilledRule}
+                  onOpenFullView={onOpenPR}
+                />
+              ))}
+
+            {/* 4. Direct Applied Change Receipts */}
+            {linkedChanges.map((chg) => (
+              <ChangeReceiptCard
+                key={chg.id}
+                change={chg}
+                repoId={repoId}
+                onRevert={onRevertChange}
+                onOpenPR={onOpenPR}
+              />
+            ))}
           </div>
         </div>
       </div>

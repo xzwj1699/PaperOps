@@ -21,14 +21,10 @@ PaperOps integrates with OpenCode via its built-in stdio MCP server
 
 ## Core Guardrails (Thread-First Two-Boundary Contract)
 
-1. **Before user approval — strictly read-only on manuscript & figure files**:
-   Inspect files read-only and submit `.tex` revisions via `paperops_create_pr`
-   (or `paperops pr create`) with **Plan A (Minimal Diff)** and optional
-   **Plan B (Alternative)**, or attach plot previews via `--attach` /
-   `attachments`, so the author reviews inline in `http://127.0.0.1:8789`.
-   Whenever a replacement or consolidated PR overlaps an older `open` PR in the
-   same file, you **MUST** pass `supersedes=["<old_pr_id>"]` (CLI:
-   `--supersedes <old_pr_id>`) so obsolete proposals auto-close cleanly.
+1. **Respect `agent_edit_policy` & Dual-Intent Comments (`inbox` / `paperops_get_inbox`)**:
+   - `review_first` (default): strictly read-only before approval — propose `.tex` revisions via `paperops_create_pr` / `paperops pr create` (Plan A / Plan B) and attach previews via `--attach` / `attachments`.
+   - `assisted_auto`: prose/argument changes remain proposal-only; mechanical compile/macro/layout fixes may be edited directly only with an immediate reversible `paperops_record_change` / `paperops change record` receipt.
+   - Dual intent: `kind == "comment"` (`discuss_only`) = reply/discuss ONLY (no unsolicited PR); `kind in ("request_pr", "request_changes")` (`propose_pr`) = create/revise PR with `supersedes` / `--supersedes` and reply with `linked_pr_id`.
 2. **After explicit user approval in a thread** (e.g. `"用 C 吧"` / `"apply
    option C"` for a chart, script, or build update): You MAY execute the
    approved edit and MUST immediately record a verifiable Change Receipt via

@@ -1062,16 +1062,30 @@ def test_dismiss_by_rule_and_bilingual_settings(
     # Settings default & persistence + propagation into /api/agent/status
     default_settings = client.get("/api/settings")
     assert default_settings.status_code == 200
-    assert default_settings.json() == {"ui_language": "zh", "review_language": "zh"}
+    assert default_settings.json() == {
+        "ui_language": "zh",
+        "review_language": "zh",
+        "agent_edit_policy": "review_first",
+    }
 
     updated = client.patch(
         "/api/settings",
         json={"ui_language": "en", "review_language": "en"},
     )
     assert updated.status_code == 200
-    assert updated.json() == {"ui_language": "en", "review_language": "en"}
-    assert client.get("/api/settings").json() == {"ui_language": "en", "review_language": "en"}
-    assert client.get("/api/agent/status").json()["review_language"] == "en"
+    assert updated.json() == {
+        "ui_language": "en",
+        "review_language": "en",
+        "agent_edit_policy": "review_first",
+    }
+    assert client.get("/api/settings").json() == {
+        "ui_language": "en",
+        "review_language": "en",
+        "agent_edit_policy": "review_first",
+    }
+    status_json = client.get("/api/agent/status").json()
+    assert status_json["review_language"] == "en"
+    assert status_json["agent_edit_policy"] == "review_first"
 
 
 def test_mcp_stdio_server_demo_and_connect(

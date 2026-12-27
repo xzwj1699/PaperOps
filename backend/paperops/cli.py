@@ -34,7 +34,9 @@ from .patcher import (
 )
 from .rules import (
     ensure_default_profiles,
+    get_comment_intent_guidance,
     get_data_dir,
+    get_edit_policy_guidance,
     load_all_rules,
     load_settings,
     merge_profile_rules,
@@ -687,10 +689,15 @@ def pr_create(
 @pr.command("apply")
 @click.argument("pr_id")
 @click.option("--option", "option_label", type=click.Choice(["A", "B"]), default=None)
+@click.option("--override-text", default=None, help="Optional tweaked replacement text instead of the option's proposed_text.")
 @click.option("--force", is_flag=True, help="Override Advisor Protected-Lines guard.")
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def pr_apply(
-    pr_id: str, option_label: str | None, force: bool, as_json: bool
+    pr_id: str,
+    option_label: str | None,
+    override_text: str | None,
+    force: bool,
+    as_json: bool,
 ) -> None:
     """Apply a PR proposal atomically with exact reverse-hunk Undo support."""
     store = PaperOpsStore()
@@ -708,6 +715,7 @@ def pr_apply(
             pr_id=pr_id,
             option_label=option_label,  # type: ignore[arg-type]
             force=force,
+            override_text=override_text,
         )
     except (GuardBlockedError, PatchConflictError, PatchNotFoundError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -717,15 +725,29 @@ def pr_apply(
         updated.options[0] if updated.options else None,
     )
     pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+    was_overridden = (
+        override_text is not None
+        and chosen_opt is not None
+        and override_text != chosen_opt.proposed_text
+    )
+    effective_diff = (
+        compute_unified_diff(updated.file, chosen_opt.original_text, override_text or "")
+        if was_overridden and chosen_opt is not None
+        else (chosen_opt.unified_diff if chosen_opt else None)
+    )
     record_change_receipt(
         store=store,
         repo=repo,
-        summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+        summary=(
+            f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
+            if was_overridden
+            else f"已应用 Plan {updated.selected_option}: {pr_title}"
+        ),
         files_changed=[updated.file],
         issue_id=updated.issue_id,
         pr_id=updated.id,
         author="user",
-        diff_text=chosen_opt.unified_diff if chosen_opt else None,
+        diff_text=effective_diff,
         resolve_issue=True,
     )
 
@@ -1109,12 +1131,18 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
     pending_reviews = store.list_review_requests(repo_id=repo.id, status="pending")
     settings = load_settings()
 
+    policy_guidance = get_edit_policy_guidance(settings.agent_edit_policy)
     enriched: list[dict[str, Any]] = []
     for c in pending:
+        intent_meta = get_comment_intent_guidance(c.kind, settings.agent_edit_policy)
         item: dict[str, Any] = {
             "comment": c.model_dump(mode="json"),
             "target": None,
             "review_language": settings.review_language,
+            "agent_edit_policy": settings.agent_edit_policy,
+            "policy_guidance": policy_guidance,
+            "intent": intent_meta["intent"],
+            "intent_guidance": intent_meta["intent_guidance"],
         }
         if c.target_type == "issue":
             iss = store.get_issue(c.target_id)
@@ -1139,6 +1167,8 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
                 "review_request": req_dict,
                 "persona_prompts": req_dict["persona_prompts"],
                 "review_language": settings.review_language,
+                "agent_edit_policy": settings.agent_edit_policy,
+                "policy_guidance": policy_guidance,
             }
         )
 
@@ -1147,14 +1177,22 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
         return
 
     if not pending and not pending_reviews:
-        console.print(f"[green]Inbox clean for {repo.name}[/green] — no pending comments or review requests.")
+        console.print(
+            f"[green]Inbox clean for {repo.name}[/green] — no pending comments or review requests "
+            f"(policy={settings.agent_edit_policy})."
+        )
         return
+
+    console.print(
+        f"[bold]Agent Edit Policy:[/bold] {settings.agent_edit_policy} — {policy_guidance}"
+    )
 
     if pending:
         table = Table(title=f"Pending Comments — {repo.name} ({len(pending)})")
         table.add_column("Comment ID", style="cyan")
         table.add_column("Target")
         table.add_column("Kind")
+        table.add_column("Intent")
         table.add_column("File:Line")
         table.add_column("Comment")
         for entry in enriched:
@@ -1167,6 +1205,7 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
                 c["id"],
                 f"{c['target_type']}:{c['target_id']}",
                 c["kind"],
+                entry.get("intent", "discuss_only"),
                 loc,
                 c["body"][:80],
             )
@@ -1412,15 +1451,16 @@ def watch_cmd(
                             if as_json:
                                 _emit_json(data)
                             else:
+                                policy_tag = data.get("agent_edit_policy", "review_first")
                                 if has_comments:
                                     count = len(data["comments"])
                                     click.echo(
-                                        f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}):"
+                                        f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}, policy={policy_tag}):"
                                     )
                                 else:
                                     count = len(data["review_requests"])
                                     click.echo(
-                                        f"[PaperOps Watch] 收到 {count} 条深度审稿请求 (repo={data.get('repo_id')}):"
+                                        f"[PaperOps Watch] 收到 {count} 条深度审稿请求 (repo={data.get('repo_id')}, policy={policy_tag}):"
                                     )
                                 _emit_json(data)
                             return

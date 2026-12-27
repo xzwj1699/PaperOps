@@ -16,6 +16,7 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   ShieldAlert,
   Sparkles,
   Undo2,
@@ -61,7 +62,12 @@ interface PRWorkbenchViewProps {
   onAgentAnswered: (hasLinkedPr: boolean) => void
   onLinkedPrSeen?: (linkedPrIds: string[]) => void
   onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
-  onApplyPR: (prId: string, option: string, force: boolean) => Promise<void>
+  onApplyPR: (
+    prId: string,
+    option: string,
+    force: boolean,
+    overrideText?: string,
+  ) => Promise<void>
   onRejectPR: (
     prId: string,
     reason: string,
@@ -145,6 +151,8 @@ export function PRWorkbenchView({
   const [closingConflictId, setClosingConflictId] = useState<string | null>(null)
   const [activeOptionLabel, setActiveOptionLabel] = useState<string>('A')
   const [forceApply, setForceApply] = useState(false)
+  const [editingBeforeApply, setEditingBeforeApply] = useState(false)
+  const [editedText, setEditedText] = useState('')
   const [actionBusy, setActionBusy] = useState<'apply' | 'reject' | 'revert' | null>(null)
 
   // Resizable & collapsible PR Queue column
@@ -415,6 +423,8 @@ export function PRWorkbenchView({
     const defaultLabel = selectedPr.selected_option || selectedPr.options[0]?.label || 'A'
     setActiveOptionLabel(defaultLabel)
     setForceApply(false)
+    setEditingBeforeApply(false)
+    setEditedText('')
   }, [selectedPr?.id, selectedPr?.selected_option])
 
   // Fetch ±4-line context & auto-jump PDF page whenever selected PR changes
@@ -480,11 +490,12 @@ export function PRWorkbenchView({
     [prs],
   )
 
-  const handleApply = async () => {
+  const handleApply = async (overrideText?: string) => {
     if (!selectedPr || !activeOption) return
     setActionBusy('apply')
     try {
-      await onApplyPR(selectedPr.id, activeOption.label, forceApply)
+      await onApplyPR(selectedPr.id, activeOption.label, forceApply, overrideText)
+      setEditingBeforeApply(false)
     } finally {
       setActionBusy(null)
     }
@@ -1132,6 +1143,24 @@ export function PRWorkbenchView({
 
                     <button
                       type="button"
+                      data-pr-edit-apply-btn="true"
+                      disabled={actionBusy !== null || !activeOption}
+                      onClick={() => {
+                        if (editingBeforeApply) {
+                          setEditingBeforeApply(false)
+                        } else if (activeOption) {
+                          setEditedText(activeOption.proposed_text)
+                          setEditingBeforeApply(true)
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/22 disabled:opacity-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {t('pr.editApply')}
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={
                         actionBusy !== null ||
                         !activeOption ||
@@ -1393,6 +1422,53 @@ export function PRWorkbenchView({
                     </button>
                   )
                 })}
+              </div>
+            )}
+
+            {/* Inline Edit & Apply Panel */}
+            {editingBeforeApply && selectedPr.status === 'open' && activeOption && (
+              <div
+                data-pr-edit-apply-panel="true"
+                className="space-y-2.5 rounded-xl border border-sky-500/45 bg-[var(--po-bg-surface)] p-4"
+              >
+                <div className="flex items-center justify-between text-xs font-semibold text-[var(--po-text-primary)]">
+                  <span>
+                    {t('pr.editApply')} (Plan {activeOption.label})
+                  </span>
+                  <span className="font-mono text-[11px] font-normal text-[var(--po-text-muted)]">
+                    {selectedPr.file}:L{selectedPr.line_start}–L{selectedPr.line_end}
+                  </span>
+                </div>
+                <textarea
+                  data-pr-edit-apply-textarea="true"
+                  rows={Math.min(14, Math.max(5, editedText.split('\n').length + 1))}
+                  value={editedText}
+                  onChange={(e) => setEditedText(e.target.value)}
+                  className="w-full resize-y rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--po-text-primary)] focus:border-sky-500 focus:outline-none"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingBeforeApply(false)}
+                    className="rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)]"
+                  >
+                    {lang === 'en' ? 'Cancel' : '取消'}
+                  </button>
+                  <button
+                    type="button"
+                    data-pr-confirm-edit-apply="true"
+                    disabled={actionBusy !== null || (selectedPr.guard_blocked && !forceApply)}
+                    onClick={() => void handleApply(editedText)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {actionBusy === 'apply' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    {t('pr.confirmEditApply')}
+                  </button>
+                </div>
               </div>
             )}
 

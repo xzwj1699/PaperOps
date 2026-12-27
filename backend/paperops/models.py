@@ -40,6 +40,7 @@ ReviewRequestStatus = Literal["pending", "completed", "cancelled"]
 PersonaSourceTag = Literal["advisor", "pc", "de_ai", "external"]
 PersonaScope = Literal["builtin", "personal", "repo"]
 AgentMode = Literal["watcher", "antigravity", "llm", "manual"]
+AgentEditPolicy = Literal["review_first", "assisted_auto"]
 WatcherState = Literal["listening", "working", "offline"]
 LanguageCode = Literal["zh", "en"]
 
@@ -135,6 +136,7 @@ class PRProposal(BaseModel):
     reject_reason: str | None = None
     backup_snapshot: str | None = None
     snapshot_path: str | None = None
+    applied_text: str | None = None
     comment_count: int = 0
     pending_comment_count: int = 0
     overlapping_pr_ids: list[str] = Field(default_factory=list)
@@ -329,6 +331,10 @@ class PRBatchDismissRequest(BaseModel):
 class PRApplyRequest(BaseModel):
     option: PROptionLabel | None = None
     force: bool = False
+    override_text: str | None = None
+
+
+ApplyPRRequest = PRApplyRequest
 
 
 class PRRejectRequest(BaseModel):
@@ -472,11 +478,13 @@ class DismissByRuleResponse(BaseModel):
 class PaperOpsSettings(BaseModel):
     ui_language: LanguageCode = "zh"
     review_language: LanguageCode = "zh"
+    agent_edit_policy: AgentEditPolicy = "review_first"
 
 
 class SettingsPatchRequest(BaseModel):
     ui_language: LanguageCode | None = None
     review_language: LanguageCode | None = None
+    agent_edit_policy: AgentEditPolicy | None = None
 
 
 class ReviewComment(BaseModel):
@@ -641,4 +649,5 @@ class AgentStatusResponse(BaseModel):
     llm_configured: bool
     mode: AgentMode
     review_language: LanguageCode = "zh"
+    agent_edit_policy: AgentEditPolicy = "review_first"
     workspace_fingerprint: str | None = None

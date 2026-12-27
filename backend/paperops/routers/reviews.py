@@ -427,6 +427,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 pr_id=pr_id,
                 option_label=body.option,
                 force=body.force,
+                override_text=body.override_text,
             )
         except (GuardBlockedError, PatchConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -438,15 +439,29 @@ def build_router(ctx: AppContext) -> APIRouter:
             updated.options[0] if updated.options else None,
         )
         pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+        was_overridden = (
+            body.override_text is not None
+            and chosen_opt is not None
+            and body.override_text != chosen_opt.proposed_text
+        )
+        if was_overridden and chosen_opt is not None:
+            effective_diff: str | None = compute_unified_diff(
+                updated.file, chosen_opt.original_text, body.override_text or ""
+            )
+            summary = f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
+        else:
+            effective_diff = chosen_opt.unified_diff if chosen_opt else None
+            summary = f"已应用 Plan {updated.selected_option}: {pr_title}"
+
         receipt = record_change_receipt(
             store=store,
             repo=repo,
-            summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+            summary=summary,
             files_changed=[updated.file],
             issue_id=updated.issue_id,
             pr_id=updated.id,
             author="user",
-            diff_text=chosen_opt.unified_diff if chosen_opt else None,
+            diff_text=effective_diff,
             resolve_issue=True,
         )
         return {"pr": updated, "change": receipt}
@@ -673,6 +688,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             llm_configured=is_llm_configured(),
             mode=get_agent_mode(watcher_connected=connected),
             review_language=settings.review_language,
+            agent_edit_policy=settings.agent_edit_policy,
             workspace_fingerprint=fingerprint,
         )
 
@@ -758,6 +774,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             target_type=target_type or None,
             target_id=target_id or None,
             status=status or None,
+            unified=True,
         )
 
     @router.get(
