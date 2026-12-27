@@ -621,8 +621,8 @@ export default function App() {
       await loadRepoWorkspace(activeRepoId)
       pushToast(
         'success',
-        checkDblp ? 'DBLP 联网审计完成' : '0-Token 确定性审计完成',
-        `新增 ${res.created} 条，当前共 ${res.total_open} 条待处理 Issues`,
+        checkDblp ? 'DBLP 联网检查完成' : '静态检查完成',
+        `新增 ${res.created} 条，当前共 ${res.total_open} 条待处理线索`,
       )
     } catch (err) {
       pushToast('error', '运行审计失败', err instanceof Error ? err.message : undefined)
@@ -1039,7 +1039,7 @@ export default function App() {
     setPendingMenuOpen(false)
     pushToast(
       'success',
-      '已复制监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复！',
+      '已复制监听命令，粘贴到当前 AI 对话即可开启实时监听。',
     )
   }, [pushToast])
 
@@ -1557,7 +1557,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* 0-Token Audit */}
+            {/* Static Audit */}
             <button
               type="button"
               disabled={!activeRepoId || runningAudit}

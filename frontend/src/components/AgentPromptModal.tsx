@@ -196,8 +196,8 @@ export function AgentPromptModal({
               </h2>
               <p className="text-[11px] text-[#8b949e]">
                 {lang === 'en'
-                  ? 'Copy & paste directly into your active AI Coding Agent session with zero extra API keys'
-                  : '复制后直接粘贴到当前 AI Coding Agent 会话执行，0 额外 API Key 消耗'}
+                  ? 'Copy and paste into your AI Agent chat to run'
+                  : '复制后粘贴到 AI Agent 对话中执行'}
                 {repoName ? ` · ${repoName}` : ''}
               </p>
             </div>

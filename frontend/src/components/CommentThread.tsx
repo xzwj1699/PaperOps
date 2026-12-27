@@ -218,22 +218,22 @@ export function CommentThread({
             'success',
             kind === 'request_pr' || kind === 'request_changes'
               ? lang === 'en'
-                ? 'Woke active Gemini chat to draft/revise PR'
-                : '已实时唤醒当前 Gemini 对话生成/修改 PR'
+                ? 'Sent PR request to active AI chat'
+                : '已发送生成/修改 PR 请求'
               : lang === 'en'
-                ? 'Woke active Gemini chat'
-                : '已实时唤醒当前 Gemini 对话',
+                ? 'Sent reply request to active AI chat'
+                : '已发送回复请求',
             lang === 'en'
-              ? 'Reusing warm session context — reply and linked PR will appear automatically.'
-              : '复用同一个对话热上下文，回复与关联 PR 将自动显示。',
+              ? 'Reply and linked PR will appear automatically.'
+              : '回复与关联 PR 将自动显示。',
           )
         } else {
           onToast?.(
             'info',
             lang === 'en' ? 'Comment queued (live watch offline)' : '评论已入队（尚未开启实时监听）',
             lang === 'en'
-              ? 'Copy the watch command to your Gemini chat once for automatic live replies.'
-              : '复制「开启监听」口令发给你的 Gemini 对话一次，后续评论将自动秒回。',
+              ? 'Copy the watch command to your AI chat to enable live replies.'
+              : '复制启动命令发给 AI 对话即可开启实时回复。',
           )
         }
       } else {
@@ -273,8 +273,8 @@ export function CommentThread({
     onToast?.(
       'success',
       lang === 'en'
-        ? 'Watch command copied — paste into your active Antigravity paper chat for live replies!'
-        : '已复制监听口令，发给你正在改论文的 Antigravity 对话即可开启零新对话实时回复！',
+        ? 'Watch command copied — paste into your active AI chat to start live watch.'
+        : '已复制监听命令，粘贴到当前 AI 对话即可开启实时监听。',
     )
     setTimeout(() => setCopiedWatchCmd(false), 2000)
   }
@@ -459,7 +459,7 @@ export function CommentThread({
           </div>
         )}
 
-        {/* GitHub-style Composer */}
+        {/* Comment Composer */}
         <div className="rounded-lg border border-[#30363d] bg-[#0d1117] focus-within:border-sky-500/70">
           <textarea
             rows={2}
@@ -473,7 +473,7 @@ export function CommentThread({
                 !submittingAction
               ) {
                 e.preventDefault()
-                void submitComment('comment', Boolean(agentStatus?.watcher_connected), 'quick')
+                void submitComment('comment', isWatcherLive, 'quick')
               }
             }}
             placeholder={t('comment.placeholder')}
@@ -481,15 +481,38 @@ export function CommentThread({
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#21262d] bg-[#161b22]/70 px-3 py-2">
-            <span className="text-[10px] text-[#6e7681]">{t('comment.footerHint')}</span>
+            {!isWatcherLive ? (
+              <button
+                type="button"
+                data-comment-offline-watch="true"
+                onClick={() => void handleCopyWatchCmd()}
+                title={t('comment.needWatcher')}
+                className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] text-[#8b949e] transition hover:bg-[#21262d] hover:text-[#c9d1d9]"
+              >
+                {copiedWatchCmd ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span className="text-emerald-300">{t('comment.offlineFooterCopied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3 text-[#6e7681]" />
+                    <span>{t('comment.offlineFooterBtn')}</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <span className="font-mono text-[10px] text-[#6e7681]">⌘↵</span>
+            )}
 
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Plain Comment */}
               <button
                 type="button"
+                data-comment-action="plain"
                 disabled={!body.trim() || submittingAction !== null}
                 onClick={() => void submitComment('comment', false, 'plain')}
-                className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:bg-[#2a313c] disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] enabled:hover:bg-[#2a313c] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {submittingAction === 'plain' ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -502,9 +525,11 @@ export function CommentThread({
               {/* Comment & @Agent Reply */}
               <button
                 type="button"
-                disabled={!body.trim() || submittingAction !== null}
+                data-comment-action="reply"
+                disabled={!isWatcherLive || !body.trim() || submittingAction !== null}
+                title={!isWatcherLive ? t('comment.needWatcher') : undefined}
                 onClick={() => void submitComment('comment', true, 'reply')}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 enabled:hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {submittingAction === 'reply' ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -514,10 +539,12 @@ export function CommentThread({
                 {targetType === 'issue' ? t('comment.issueReply') : t('comment.prReply')}
               </button>
 
-              {/* Request PR / Request Changes (clickable even with empty textarea) */}
+              {/* Request PR / Request Changes (clickable even with empty textarea when watcher is live) */}
               <button
                 type="button"
-                disabled={submittingAction !== null}
+                data-comment-action="pr_action"
+                disabled={!isWatcherLive || submittingAction !== null}
+                title={!isWatcherLive ? t('comment.needWatcher') : undefined}
                 onClick={() =>
                   void submitComment(
                     targetType === 'issue' ? 'request_pr' : 'request_changes',
@@ -525,7 +552,7 @@ export function CommentThread({
                     'pr_action',
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white enabled:hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {submittingAction === 'pr_action' ? (
                   <Loader2 className="h-3 w-3 animate-spin" />

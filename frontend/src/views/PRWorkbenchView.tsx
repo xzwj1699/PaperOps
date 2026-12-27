@@ -925,8 +925,8 @@ export function PRWorkbenchView({
                   </h4>
                   <p className="text-[11px] text-[#8b949e]">
                     {lang === 'en'
-                      ? 'Future reviews and 0-token checks will automatically enforce this preference.'
-                      : '后续审稿与 0-Token 审计将自动遵守此规则，避免同类修改反复出现。'}
+                      ? 'Future reviews and static checks will automatically enforce this preference.'
+                      : '后续审稿与静态检查将自动遵守此规则，避免同类修改反复出现。'}
                   </p>
                 </div>
               </div>
