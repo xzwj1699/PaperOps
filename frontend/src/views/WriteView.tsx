@@ -235,6 +235,7 @@ export function WriteView({
   const [cursorLine, setCursorLine] = useState(1)
   const [hasSelection, setHasSelection] = useState(false)
   const [inlineAiSelection, setInlineAiSelection] = useState<WriteInlineAiSelection | null>(null)
+  const [selectionBubble, setSelectionBubble] = useState<{ top: number; left: number } | null>(null)
   const [saving, setSaving] = useState<'save' | 'compile' | null>(null)
   const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
@@ -348,6 +349,12 @@ export function WriteView({
 
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
   const openInlineAiRef = useRef<() => void>(() => {})
+  const mouseDownInEditorRef = useRef(false)
+  const selectionBubbleTimerRef = useRef<number | null>(null)
+  const inlineAiOpenRef = useRef(false)
+  inlineAiOpenRef.current = inlineAiSelection !== null
+  const previewFigureRef = useRef<string | null>(null)
+  previewFigureRef.current = previewFigure
 
   // Persist local layout preferences
   useEffect(() => {
@@ -754,6 +761,11 @@ export function WriteView({
           const docStr = update.state.doc.toString()
           if (update.docChanged) {
             setDirty(docStr !== savedContentRef.current)
+            if (selectionBubbleTimerRef.current !== null) {
+              window.clearTimeout(selectionBubbleTimerRef.current)
+              selectionBubbleTimerRef.current = null
+            }
+            setSelectionBubble(null)
             if (wordCountTimerRef.current !== null) {
               window.clearTimeout(wordCountTimerRef.current)
             }
@@ -777,14 +789,55 @@ export function WriteView({
               setWordCounts((prev) =>
                 prev.selected === selCount ? prev : { ...prev, selected: selCount },
               )
+              if (!update.docChanged && !mouseDownInEditorRef.current) {
+                if (selectionBubbleTimerRef.current !== null) {
+                  window.clearTimeout(selectionBubbleTimerRef.current)
+                }
+                selectionBubbleTimerRef.current = window.setTimeout(() => {
+                  selectionBubbleTimerRef.current = null
+                  setSelectionBubble(computeBubbleCoords(update.view))
+                }, 150)
+              }
             } else {
               setHasSelection(false)
               setWordCounts((prev) => (prev.selected === 0 ? prev : { ...prev, selected: 0 }))
+              if (selectionBubbleTimerRef.current !== null) {
+                window.clearTimeout(selectionBubbleTimerRef.current)
+                selectionBubbleTimerRef.current = null
+              }
+              setSelectionBubble(null)
             }
           }
         }),
       ],
     })
+
+    const computeBubbleCoords = (cmView: EditorView): { top: number; left: number } | null => {
+      if (!activeFileRef.current || inlineAiOpenRef.current || previewFigureRef.current) {
+        return null
+      }
+      const sel = cmView.state.selection.main
+      if (sel.from === sel.to) return null
+      const trimmed = cmView.state.sliceDoc(sel.from, sel.to).trim()
+      if (trimmed.length < 3) return null
+      const startCoords = cmView.coordsAtPos(sel.from) ?? cmView.coordsAtPos(sel.to)
+      const endCoords = cmView.coordsAtPos(sel.to) ?? startCoords
+      if (!startCoords || !endCoords) return null
+
+      const editorRect = cmView.dom.getBoundingClientRect()
+      const pillW = 114
+      const pillH = 30
+      const gap = 8
+
+      let top = startCoords.top - pillH - gap
+      if (top < Math.max(8, editorRect.top + 4)) {
+        top = Math.min(window.innerHeight - pillH - 8, endCoords.bottom + gap)
+      }
+      const minLeft = Math.max(8, editorRect.left + 8)
+      const maxLeft = Math.max(minLeft, Math.min(window.innerWidth - pillW - 8, editorRect.right - pillW - 8))
+      const left = Math.min(maxLeft, Math.max(minLeft, startCoords.left))
+      return { top: Math.round(top), left: Math.round(left) }
+    }
 
     const view = new EditorView({
       state,
@@ -792,7 +845,39 @@ export function WriteView({
     })
     editorViewRef.current = view
 
+    const handleEditorMouseDown = () => {
+      mouseDownInEditorRef.current = true
+      if (selectionBubbleTimerRef.current !== null) {
+        window.clearTimeout(selectionBubbleTimerRef.current)
+        selectionBubbleTimerRef.current = null
+      }
+      setSelectionBubble(null)
+    }
+    const handleWindowMouseUp = () => {
+      if (!mouseDownInEditorRef.current) return
+      mouseDownInEditorRef.current = false
+      requestAnimationFrame(() => {
+        if (editorViewRef.current) {
+          setSelectionBubble(computeBubbleCoords(editorViewRef.current))
+        }
+      })
+    }
+    const handleEditorScroll = () => {
+      if (selectionBubbleTimerRef.current !== null) {
+        window.clearTimeout(selectionBubbleTimerRef.current)
+        selectionBubbleTimerRef.current = null
+      }
+      setSelectionBubble(null)
+    }
+
+    view.dom.addEventListener('mousedown', handleEditorMouseDown)
+    window.addEventListener('mouseup', handleWindowMouseUp)
+    view.scrollDOM.addEventListener('scroll', handleEditorScroll, { passive: true })
+
     return () => {
+      view.dom.removeEventListener('mousedown', handleEditorMouseDown)
+      window.removeEventListener('mouseup', handleWindowMouseUp)
+      view.scrollDOM.removeEventListener('scroll', handleEditorScroll)
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current)
         flashTimerRef.current = null
@@ -800,6 +885,10 @@ export function WriteView({
       if (wordCountTimerRef.current !== null) {
         window.clearTimeout(wordCountTimerRef.current)
         wordCountTimerRef.current = null
+      }
+      if (selectionBubbleTimerRef.current !== null) {
+        window.clearTimeout(selectionBubbleTimerRef.current)
+        selectionBubbleTimerRef.current = null
       }
       view.destroy()
       editorViewRef.current = null
@@ -948,6 +1037,7 @@ export function WriteView({
         : startLineObj.text
     setSymbolPopoverOpen(false)
     setEnvMenuOpen(false)
+    setSelectionBubble(null)
     setInlineAiSelection({
       file,
       lineStart: startLineObj.number,
@@ -956,6 +1046,22 @@ export function WriteView({
     })
   }, [])
   openInlineAiRef.current = handleOpenInlineAi
+
+  // Hide floating selection pill when modal opens, file switches, figure previews, or Esc pressed
+  useEffect(() => {
+    setSelectionBubble(null)
+  }, [activeFile, previewFigure, inlineAiSelection])
+
+  useEffect(() => {
+    if (!selectionBubble) return
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectionBubble(null)
+      }
+    }
+    window.addEventListener('keydown', handleEsc)
+    return () => window.removeEventListener('keydown', handleEsc)
+  }, [selectionBubble])
 
   // Reload tree & reset search on repo change
   useEffect(() => {
@@ -2422,6 +2528,36 @@ export function WriteView({
           </div>
         </div>
       )}
+      {/* Cursor/Notion-style Floating Selection Pill (✨ 问 AI ⌘K) */}
+      {selectionBubble &&
+        !inlineAiSelection &&
+        !previewFigure &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <button
+            type="button"
+            data-write-selection-bubble="true"
+            style={{
+              position: 'fixed',
+              top: `${selectionBubble.top}px`,
+              left: `${selectionBubble.left}px`,
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setSelectionBubble(null)
+              handleOpenInlineAi()
+            }}
+            className="z-[380] inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-primary)] shadow-lg transition hover:border-sky-500/55 hover:bg-[var(--po-bg-hover)]"
+          >
+            <Sparkles className="h-3 w-3 shrink-0 text-sky-400" />
+            <span>{t('write.fmtAskAi')}</span>
+            <kbd className="rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-1 py-0.2 font-mono text-[9.5px] font-normal text-[var(--po-text-muted)]">
+              ⌘K
+            </kbd>
+          </button>,
+          document.body,
+        )}
+
       {/* Inline ⌘K Quick AI Prompt Modal */}
       <WriteInlineAiModal
         open={inlineAiSelection !== null}
