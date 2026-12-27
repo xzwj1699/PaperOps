@@ -56,6 +56,7 @@ interface PdfSplitPaneProps {
   pdfPage: number
   totalPages: number | null
   pdfNonce: number
+  boxAnnotateSignal?: number
   focusLabel?: string | null
   highlightBoxes?: HighlightBox[]
   isDragging?: boolean
@@ -394,6 +395,7 @@ export function PdfSplitPane({
   pdfPage,
   totalPages,
   pdfNonce,
+  boxAnnotateSignal = 0,
   focusLabel,
   highlightBoxes = [],
   isDragging = false,
@@ -414,6 +416,12 @@ export function PdfSplitPane({
   const [committedZoom, setCommittedZoom] = useState<ZoomSetting>('fit')
   const [annotateMode, setAnnotateMode] = useState(false)
   const [pageInput, setPageInput] = useState(String(pdfPage))
+
+  useEffect(() => {
+    if (boxAnnotateSignal > 0) {
+      setAnnotateMode(true)
+    }
+  }, [boxAnnotateSignal])
 
   // PDF.js document & continuous multi-page geometry state
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null)
@@ -1309,6 +1317,8 @@ export function PdfSplitPane({
           {pdfAvailable && (
             <button
               type="button"
+              data-pdf-annotate-btn="true"
+              data-annotate-active={annotateMode ? 'true' : 'false'}
               onClick={() => setAnnotateMode((v) => !v)}
               title={t('pdf.annotateHint')}
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${

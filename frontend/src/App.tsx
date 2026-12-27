@@ -169,6 +169,7 @@ export default function App() {
   const [pdfPage, setPdfPage] = useState(1)
   const [pdfDetectedTotalPages, setPdfDetectedTotalPages] = useState<number | null>(null)
   const [pdfNonce, setPdfNonce] = useState(1)
+  const [boxAnnotateSignal, setBoxAnnotateSignal] = useState(0)
   const [pdfFocusLabel, setPdfFocusLabel] = useState<string | null>(null)
   const [highlightBoxes, setHighlightBoxes] = useState<HighlightBox[]>([])
   const [pdfWidthPct, setPdfWidthPct] = useState<number>(() =>
@@ -1755,6 +1756,7 @@ export default function App() {
                 onOpenPdfAnnotate={() => {
                   setPdfUserToggled(true)
                   setPdfPaneOpen(true)
+                  setBoxAnnotateSignal((n) => n + 1)
                 }}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
                 onOpenPR={handleOpenPR}
@@ -1864,6 +1866,7 @@ export default function App() {
                   pdfPage={pdfPage}
                   totalPages={compile?.pages ?? pdfDetectedTotalPages}
                   pdfNonce={pdfNonce}
+                  boxAnnotateSignal={boxAnnotateSignal}
                   focusLabel={pdfFocusLabel}
                   highlightBoxes={highlightBoxes}
                   isDragging={isAnyDragActive}

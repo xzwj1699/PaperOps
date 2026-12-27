@@ -781,30 +781,62 @@ export function IssuesView({
         {loading && issues.length === 0 ? (
           <div className="py-16 text-center text-xs text-[#8b949e]">{t('issues.loading')}</div>
         ) : filtered.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-6 py-14 text-center">
-            <p className="text-sm font-semibold text-[#e6edf3]">{t('threads.emptyTitle')}</p>
-            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#8b949e]">
-              {t('threads.emptyDesc')}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={onOpenSummonReview}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+          (() => {
+            const hasActiveFilters =
+              sourceFilter !== 'all' ||
+              aiSubFilter !== 'all' ||
+              severityFilter !== 'all' ||
+              statusFilter !== 'all' ||
+              query.trim().length > 0
+            const isFilteredEmpty = threadIssues.length > 0 && hasActiveFilters
+            return (
+              <div
+                data-threads-empty-state="true"
+                className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-6 py-10 text-center"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                {t('threads.ctaSummon')}
-              </button>
-              <button
-                type="button"
-                onClick={onOpenPdfAnnotate}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/15 px-3.5 py-2 text-xs font-semibold text-purple-200 hover:bg-purple-500/25"
-              >
-                <SquareDashedMousePointer className="h-3.5 w-3.5 text-purple-300" />
-                {t('threads.ctaPdfBox')}
-              </button>
-            </div>
-          </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <p className="text-xs font-semibold text-[#e6edf3]">
+                    {isFilteredEmpty ? t('threads.emptyFilteredTitle') : t('threads.emptyTitle')}
+                  </p>
+                  {isFilteredEmpty && (
+                    <button
+                      type="button"
+                      data-threads-reset-filters="true"
+                      onClick={() => {
+                        setSourceFilter('all')
+                        setAiSubFilter('all')
+                        setSeverityFilter('all')
+                        setStatusFilter('all')
+                        setQuery('')
+                      }}
+                      className="rounded-md border border-[#30363d] bg-[#21262d] px-2 py-0.5 text-[11px] font-medium text-sky-300 transition hover:bg-[#2a313c]"
+                    >
+                      {t('threads.viewAll')}
+                    </button>
+                  )}
+                </div>
+                <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenSummonReview}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-500"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {t('threads.ctaSummon')}
+                  </button>
+                  <button
+                    type="button"
+                    data-threads-pdf-annotate-cta="true"
+                    onClick={onOpenPdfAnnotate}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/15 px-3 py-1.5 text-xs font-semibold text-purple-200 hover:bg-purple-500/25"
+                  >
+                    <SquareDashedMousePointer className="h-3.5 w-3.5 text-purple-300" />
+                    {t('threads.ctaPdfBox')}
+                  </button>
+                </div>
+              </div>
+            )
+          })()
         ) : (
           <div className="overflow-hidden rounded-xl border border-[#2b323d] bg-[#161b22] shadow-sm">
             <div className="flex items-center gap-3 border-b border-[#262c36] bg-[#1c222d]/60 px-4 py-2 text-[11px] font-medium text-[#8b949e]">
