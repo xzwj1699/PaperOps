@@ -154,7 +154,7 @@ export function WriteInlineAiModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] shadow-2xl"
+        className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--po-border)] px-4 py-2.5">
@@ -181,9 +181,9 @@ export function WriteInlineAiModal({
         </div>
 
         {/* Body */}
-        <form onSubmit={handleSubmit} className="space-y-3 p-4">
+        <form onSubmit={handleSubmit} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {selection.text.trim() && (
-            <pre className="line-clamp-3 overflow-hidden whitespace-pre-wrap rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--po-text-muted)]">
+            <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--po-text-muted)]">
               {selection.text.trim()}
             </pre>
           )}
