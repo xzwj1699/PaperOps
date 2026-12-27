@@ -1881,6 +1881,7 @@ export default function App() {
                   onCompile={() => void handleCompile()}
                   onCreateIssueFromPdf={handleCreateIssueFromPdf}
                   onEditSource={handleEditSourceFromPdf}
+                  onToast={pushToast}
                 />
               </div>
             </>

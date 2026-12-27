@@ -68,6 +68,7 @@ interface PdfSplitPaneProps {
   onCompile: () => void
   onCreateIssueFromPdf?: (payload: CreateIssuePayload) => Promise<void>
   onEditSource?: (file: string, line: number) => void
+  onToast?: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
 interface PdfPageCanvasProps {
@@ -407,6 +408,7 @@ export function PdfSplitPane({
   onCompile,
   onCreateIssueFromPdf,
   onEditSource,
+  onToast,
 }: PdfSplitPaneProps) {
   const { t } = useI18n()
   const { settings: appearance, cyclePdfEyeCare } = useAppearance()
@@ -944,6 +946,60 @@ export function PdfSplitPane({
   )
 
   // Drag-to-draw-box (or click) mouse lifecycle on any page
+  const extractTextFromPdfRegion = useCallback(
+    (
+      pageNum: number,
+      x1Pt: number,
+      y1Pt: number,
+      x2Pt: number,
+      y2Pt: number,
+      isPoint = false,
+    ): string => {
+      const pageEl = pageElsRef.current.get(pageNum)
+      if (!pageEl || renderScale <= 0) return ''
+      const textLayer = pageEl.querySelector('[data-pdf-text-layer]')
+      if (!textLayer) return ''
+
+      const curRect = pageEl.getBoundingClientRect()
+      const leftPx = isPoint
+        ? Math.max(curRect.left, curRect.left + x1Pt * renderScale - 160)
+        : curRect.left + Math.min(x1Pt, x2Pt) * renderScale - 4
+      const rightPx = isPoint
+        ? Math.min(curRect.right, curRect.left + x1Pt * renderScale + 160)
+        : curRect.left + Math.max(x1Pt, x2Pt) * renderScale + 4
+      const topPx = isPoint
+        ? curRect.top + y1Pt * renderScale - 10
+        : curRect.top + Math.min(y1Pt, y2Pt) * renderScale - 3
+      const bottomPx = isPoint
+        ? curRect.top + y1Pt * renderScale + 10
+        : curRect.top + Math.max(y1Pt, y2Pt) * renderScale + 3
+
+      const hits: Array<{ top: number; left: number; text: string }> = []
+      const spans = textLayer.querySelectorAll('span')
+      for (const span of spans) {
+        const raw = span.textContent?.trim()
+        if (!raw) continue
+        const r = span.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        if (r.right >= leftPx && r.left <= rightPx && r.bottom >= topPx && r.top <= bottomPx) {
+          hits.push({ top: r.top, left: r.left, text: raw })
+        }
+      }
+      if (hits.length === 0) return ''
+      hits.sort((a, b) => {
+        const rowDiff = Math.round(a.top / 6) - Math.round(b.top / 6)
+        return rowDiff !== 0 ? rowDiff : a.left - b.left
+      })
+      return hits
+        .map((h) => h.text)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 600)
+    },
+    [renderScale],
+  )
+
   const handleMouseDownPage = useCallback(
     (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => {
       if (e.button !== 0) return
@@ -1036,9 +1092,19 @@ export function PdfSplitPane({
           setPinnedBox(drawnBox)
           const thumb = captureBoxThumbnail(pageNum, x1, y1, x2, y2)
           setCropDataUrl(thumb)
+          const selectedText = extractTextFromPdfRegion(pageNum, x1, y1, x2, y2, false)
 
           try {
-            const res = await api.inverseSyncTexBox(repoId, pageNum, x1, y1, x2, y2, 6)
+            const res = await api.inverseSyncTexBox(
+              repoId,
+              pageNum,
+              x1,
+              y1,
+              x2,
+              y2,
+              6,
+              selectedText,
+            )
             setInverseResult(res)
           } catch (err) {
             setInverseError(err instanceof Error ? err.message : 'Inverse SyncTeX box failed')
@@ -1047,8 +1113,9 @@ export function PdfSplitPane({
           }
         } else {
           setClickPt({ page: pageNum, x: x1, y: y1 })
+          const selectedText = extractTextFromPdfRegion(pageNum, x1, y1, x1, y1, true)
           try {
-            const res = await api.inverseSyncTex(repoId, pageNum, x1, y1)
+            const res = await api.inverseSyncTex(repoId, pageNum, x1, y1, selectedText)
             setInverseResult({
               found: res.found,
               file: res.file,
@@ -1058,6 +1125,9 @@ export function PdfSplitPane({
               section_title: res.section_title,
               context_lines: res.context_lines,
               box: res.box,
+              synctex_available: res.synctex_available,
+              matched_by: res.matched_by,
+              reason: res.reason,
             })
             if (res.box) {
               setPinnedBox(res.box)
@@ -1073,7 +1143,14 @@ export function PdfSplitPane({
       window.addEventListener('mousemove', handleMove)
       window.addEventListener('mouseup', handleUp)
     },
-    [annotateMode, captureBoxThumbnail, positionPopoverNearClientRect, renderScale, repoId],
+    [
+      annotateMode,
+      captureBoxThumbnail,
+      extractTextFromPdfRegion,
+      positionPopoverNearClientRect,
+      renderScale,
+      repoId,
+    ],
   )
 
   // Overleaf-style Double-Click on PDF -> Instant Jump to Code in WriteView
@@ -1092,9 +1169,10 @@ export function PdfSplitPane({
         0,
         Math.min(rect.height / renderScale, (e.clientY - rect.top) / renderScale),
       )
+      const selectedText = extractTextFromPdfRegion(pageNum, xPt, yPt, xPt, yPt, true)
 
       try {
-        const res = await api.inverseSyncTex(repoId, pageNum, xPt, yPt)
+        const res = await api.inverseSyncTex(repoId, pageNum, xPt, yPt, selectedText)
         if (res.found && res.file && res.line != null) {
           try {
             window.getSelection()?.removeAllRanges()
@@ -1102,12 +1180,14 @@ export function PdfSplitPane({
             // ignore
           }
           onEditSource(res.file, res.line)
+        } else if (!res.found && res.reason === 'no_synctex') {
+          onToast?.('info', t('pdf.noSynctexToast'))
         }
       } catch {
         // ignore when synctex cannot resolve double-click coordinate
       }
     },
-    [annotateMode, onEditSource, renderScale, repoId],
+    [annotateMode, extractTextFromPdfRegion, onEditSource, onToast, renderScale, repoId, t],
   )
 
   const closePopover = () => {
@@ -1504,6 +1584,14 @@ export function PdfSplitPane({
                         {t('pdf.popoverTitle')}
                       </span>
                     )}
+                    {inverseResult?.matched_by === 'text_fallback' && (
+                      <span
+                        data-synctex-matched-by="text_fallback"
+                        className="shrink-0 whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+                      >
+                        {t('pdf.textMatchBadge')}
+                      </span>
+                    )}
                     {inverseResult?.section_title && (
                       <span className="inline-flex items-center gap-1 truncate rounded bg-[#0d1117] px-1.5 py-0.5 text-[10px] text-[#8b949e]">
                         <BookOpen className="h-2.5 w-2.5 text-sky-400" />
@@ -1546,8 +1634,29 @@ export function PdfSplitPane({
                     {inverseError}
                   </div>
                 ) : !inverseResult?.found || !inverseResult.file ? (
-                  <div className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    {t('pdf.notFound')}
+                  <div
+                    data-synctex-reason={inverseResult?.reason ?? 'outside_repo'}
+                    className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                  >
+                    <p className="leading-relaxed">
+                      {inverseResult?.reason === 'no_synctex'
+                        ? t('pdf.noSynctexHint')
+                        : t('pdf.notFound')}
+                    </p>
+                    {inverseResult?.reason === 'no_synctex' && (
+                      <button
+                        type="button"
+                        disabled={compiling}
+                        onClick={() => {
+                          closePopover()
+                          onCompile()
+                        }}
+                        className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                      >
+                        <Hammer className="h-3 w-3" />
+                        {t('topbar.compile')}
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="mt-2 space-y-2">

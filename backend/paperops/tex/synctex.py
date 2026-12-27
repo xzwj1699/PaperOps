@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import gzip
 from pathlib import Path
 import re
@@ -1086,3 +1087,273 @@ def pdf_box_to_tex_range(
 
 
 pdf_box_to_tex = pdf_box_to_tex_range
+find_synctex_file = _find_synctex_file
+
+
+# --- Pure-Text PDF -> .tex Fallback Matcher (when .synctex.gz is absent or misses) ---
+
+_LIGATURE_MAP = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\u00ad": "",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": " ",
+        "\u2014": " ",
+    }
+)
+_WORD_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
+_DROP_CMD_WITH_ARG_RE = re.compile(
+    r"\\(?:cite[a-z]*\*?(?:\[[^\]]*\])*|ref|eqref|cref|Cref|autoref|pageref|label|vspace\*?|hspace\*?|begin|end)\s*\{[^{}]*\}(?:\[[^\]]*\])?"
+)
+_UNWRAP_INLINE_TEX_RE = re.compile(
+    r"\\(?:textbf|emph|textit|texttt|textsc|textrm|textsf|underline|text|mathrm|mathbf|mathit|paragraph\*?|section\*?|subsection\*?|subsubsection\*?|caption\*?)(?:\[[^\]]*\])?\{([^{}]*)\}"
+)
+_OUTLINE_INC_RE = re.compile(r"\\(?:input|include|subfile)\s*\{([^{}]+)\}")
+
+
+def _normalize_text_tokens(text: str) -> tuple[str, list[str]]:
+    """Normalize PDF or cleaned LaTeX text into lowercase word tokens (handling ligatures & line-break hyphens)."""
+    s = text.translate(_LIGATURE_MAP)
+    s = re.sub(r"([A-Za-z])-\s*\r?\n\s*([A-Za-z])", r"\1\2", s)
+    s = s.lower()
+    tokens = _WORD_TOKEN_RE.findall(s)
+    return " ".join(tokens), tokens
+
+
+def _clean_tex_line_for_text_match(raw_line: str) -> str:
+    """Strip LaTeX comments and unwrap common inline formatting macros for plain-text comparison."""
+    code = strip_tex_comment(raw_line)
+    if not code.strip():
+        return ""
+    cleaned = _DROP_CMD_WITH_ARG_RE.sub(" ", code)
+    for _ in range(5):
+        updated = _UNWRAP_INLINE_TEX_RE.sub(r" \1 ", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = re.sub(r"\\[a-zA-Z@]+\*?", " ", cleaned)
+    cleaned = cleaned.replace("~", " ").replace("$", " ").replace("{", " ").replace("}", " ")
+    return cleaned
+
+
+def _ordered_repo_tex_files(repo_dir: Path, main_tex: str) -> list[str]:
+    """Return repo-relative .tex files in main_tex \\input/\\include order followed by any remaining .tex files."""
+    from ..store import list_repo_source_files
+
+    ordered: list[str] = []
+    visited: set[Path] = set()
+
+    def _walk(path: Path) -> None:
+        rp = path.resolve()
+        if rp in visited or not rp.is_file():
+            return
+        try:
+            rel = rp.relative_to(repo_dir).as_posix()
+        except ValueError:
+            return
+        visited.add(rp)
+        ordered.append(rel)
+        try:
+            txt = rp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        for raw_ln in txt.splitlines():
+            code = strip_tex_comment(raw_ln)
+            for m in _OUTLINE_INC_RE.finditer(code):
+                ref = m.group(1).strip().strip('"').strip("'")
+                if not ref or ref.startswith("/") or "\\" in ref:
+                    continue
+                cands = [ref] if ref.lower().endswith(".tex") else [ref, f"{ref}.tex"]
+                for cand in cands:
+                    for base in (repo_dir, rp.parent):
+                        try:
+                            target = (base / cand).resolve()
+                            target.relative_to(repo_dir)
+                            if target.is_file():
+                                _walk(target)
+                                break
+                        except ValueError:
+                            continue
+
+    main_path = (repo_dir / main_tex).resolve()
+    if main_path.is_file():
+        _walk(main_path)
+
+    all_tex = list_repo_source_files(repo_dir, main_tex=main_tex)["tex_files"]
+    for rel in all_tex:
+        if rel not in ordered:
+            ordered.append(rel)
+    return ordered
+
+
+def _longest_common_token_run(query_tokens: list[str], win_tokens: list[str]) -> int:
+    """Compute the longest contiguous sequence of query tokens appearing in win_tokens."""
+    if not query_tokens or not win_tokens:
+        return 0
+    pos_map: dict[str, list[int]] = {}
+    for idx, tok in enumerate(win_tokens):
+        pos_map.setdefault(tok, []).append(idx)
+    best = 0
+    qn = len(query_tokens)
+    wn = len(win_tokens)
+    for qi, qtok in enumerate(query_tokens):
+        if qn - qi <= best:
+            break
+        for wi in pos_map.get(qtok, ()):
+            run = 1
+            while qi + run < qn and wi + run < wn and query_tokens[qi + run] == win_tokens[wi + run]:
+                run += 1
+            if run > best:
+                best = run
+    return best
+
+
+def match_pdf_text_to_tex(
+    repo_path: Path | str,
+    selected_text: str,
+    *,
+    main_tex: str = "main.tex",
+    radius: int = 6,
+) -> dict[str, Any] | None:
+    """Fallback matcher mapping boxed/selected PDF text directly to its .tex file and line range."""
+    if not selected_text or not selected_text.strip():
+        return None
+
+    q_phrase, q_tokens = _normalize_text_tokens(selected_text)
+    if len(q_tokens) < 3:
+        return None
+
+    q_counter = Counter(q_tokens)
+    q_set = set(q_tokens)
+    q_bigrams = set(zip(q_tokens, q_tokens[1:]))
+    q_len = len(q_tokens)
+
+    min_overlap = 3 if q_len <= 4 else 4
+    min_recall = 0.6 if q_len <= 4 else 0.45
+
+    repo_dir = Path(repo_path).expanduser().resolve()
+    tex_files = _ordered_repo_tex_files(repo_dir, main_tex)
+
+    best_score: tuple[Any, ...] | None = None
+    best_hit: tuple[str, int, int, list[str]] | None = None
+
+    for rel_file in tex_files:
+        fpath = (repo_dir / rel_file).resolve()
+        try:
+            fpath.relative_to(repo_dir)
+            raw_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            continue
+        if not raw_lines:
+            continue
+
+        line_tokens: list[list[str]] = []
+        line_token_sets: list[set[str]] = []
+        for raw_ln in raw_lines:
+            _, toks = _normalize_text_tokens(_clean_tex_line_for_text_match(raw_ln))
+            line_tokens.append(toks)
+            line_token_sets.append(set(toks))
+
+        total_lines = len(raw_lines)
+        for start in range(total_lines):
+            if not line_tokens[start]:
+                continue
+            # Fast skip: start line must share at least one query token
+            if not (line_token_sets[start] & q_set):
+                continue
+
+            win_tokens: list[str] = []
+            max_end = min(total_lines, start + 8)
+            for end in range(start, max_end):
+                toks_end = line_tokens[end]
+                if toks_end:
+                    win_tokens.extend(toks_end)
+                else:
+                    # Do not extend a window across blank paragraph breaks if we already have tokens
+                    if end > start:
+                        break
+                    continue
+
+                if not toks_end or not (line_token_sets[end] & q_set):
+                    # End line should contribute to the match so line_end stays tight
+                    continue
+
+                win_counter = Counter(win_tokens)
+                overlap = sum((q_counter & win_counter).values())
+                if overlap < min_overlap:
+                    continue
+                recall = overlap / q_len
+                if recall < min_recall:
+                    continue
+
+                precision = overlap / max(1, len(win_tokens))
+                win_phrase = " ".join(win_tokens)
+                exact_phrase = 1 if q_phrase in win_phrase else 0
+                lcs_run = _longest_common_token_run(q_tokens, win_tokens)
+                lcs_ratio = lcs_run / q_len
+
+                if q_bigrams:
+                    win_bigrams = set(zip(win_tokens, win_tokens[1:]))
+                    bigram_recall = len(q_bigrams & win_bigrams) / len(q_bigrams)
+                else:
+                    bigram_recall = 0.0
+
+                # Require reasonable sequence coherence on longer queries so scattered stopwords don't falsely match
+                if q_len >= 6 and exact_phrase == 0 and lcs_run < 2 and bigram_recall < 0.15:
+                    continue
+
+                score = (
+                    exact_phrase,
+                    round(lcs_ratio, 3),
+                    round(recall, 3),
+                    round(bigram_recall, 3),
+                    round(precision, 3),
+                    -(end - start),
+                )
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_hit = (rel_file, start + 1, end + 1, raw_lines)
+
+    if best_hit is None:
+        return None
+
+    rel_file, l_start, l_end, all_lines = best_hit
+    total = len(all_lines)
+    ctx_start = max(1, l_start - max(0, int(radius)))
+    ctx_end = min(total, l_end + max(0, int(radius)))
+    context_lines = [
+        {
+            "num": idx,
+            "text": all_lines[idx - 1],
+            "highlight": (l_start <= idx <= l_end),
+        }
+        for idx in range(ctx_start, ctx_end + 1)
+    ]
+    section_title = extract_section_title_for_line(all_lines, l_start)
+    snippet_lines = [
+        all_lines[i - 1].strip()
+        for i in range(l_start, l_end + 1)
+        if all_lines[i - 1].strip()
+    ]
+    snippet = "\n".join(snippet_lines)
+    if len(snippet) > 600:
+        snippet = snippet[:597].rstrip() + "..."
+
+    return {
+        "found": True,
+        "file": rel_file,
+        "line": l_start,
+        "line_start": l_start,
+        "line_end": l_end,
+        "snippet": snippet,
+        "section_title": section_title,
+        "context_lines": context_lines,
+        "matched_by": "text_fallback",
+    }

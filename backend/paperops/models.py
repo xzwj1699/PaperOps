@@ -439,6 +439,9 @@ class InverseSyncTexResponse(BaseModel):
     section_title: str | None = None
     context_lines: list[ContextLine] = Field(default_factory=list)
     box: HighlightBox | None = None
+    synctex_available: bool = False
+    matched_by: Literal["synctex", "text_fallback"] | None = None
+    reason: Literal["no_synctex", "outside_repo"] | None = None
 
 
 class InverseSyncTexBoxResponse(BaseModel):
@@ -450,6 +453,9 @@ class InverseSyncTexBoxResponse(BaseModel):
     section_title: str | None = None
     context_lines: list[ContextLine] = Field(default_factory=list)
     box: HighlightBox | None = None
+    synctex_available: bool = False
+    matched_by: Literal["synctex", "text_fallback"] | None = None
+    reason: Literal["no_synctex", "outside_repo"] | None = None
 
 
 class DismissByRuleRequest(BaseModel):

@@ -26,6 +26,8 @@ from ..tex import (
     extract_repo_symbols,
     extract_section_title_for_line,
     find_existing_pdf,
+    find_synctex_file,
+    match_pdf_text_to_tex,
     open_local_pdf,
     pdf_box_to_tex_range,
     pdf_to_tex_location,
@@ -203,11 +205,20 @@ def build_router(ctx: AppContext) -> APIRouter:
         x: float = Query(...),
         y: float = Query(...),
         radius: int = Query(default=6, ge=0, le=50),
+        selected_text: str = Query(default=""),
     ) -> InverseSyncTexResponse:
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         pdf_path_obj = find_existing_pdf(
             repo, last_compile.pdf_path if last_compile else None
+        )
+        synctex_available = (
+            find_synctex_file(
+                Path(repo.path).expanduser().resolve(),
+                main_tex=repo.main_tex,
+                pdf_path=pdf_path_obj,
+            )
+            is not None
         )
         result = pdf_to_tex_location(
             repo_path=repo.path,
@@ -218,14 +229,54 @@ def build_router(ctx: AppContext) -> APIRouter:
             main_tex=repo.main_tex,
             context_radius=radius,
         )
+        if result["found"]:
+            return InverseSyncTexResponse(
+                found=True,
+                file=result["file"],
+                line=result["line"],
+                snippet=result["snippet"],
+                section_title=result["section_title"],
+                context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+                box=HighlightBox(**result["box"]) if result["box"] else None,
+                synctex_available=True,
+                matched_by="synctex",
+                reason=None,
+            )
+
+        if selected_text.strip():
+            fallback = match_pdf_text_to_tex(
+                repo.path,
+                selected_text,
+                main_tex=repo.main_tex,
+                radius=radius,
+            )
+            if fallback is not None:
+                return InverseSyncTexResponse(
+                    found=True,
+                    file=fallback["file"],
+                    line=fallback["line"],
+                    snippet=fallback["snippet"],
+                    section_title=fallback["section_title"],
+                    context_lines=[
+                        ContextLine(**cl) for cl in fallback["context_lines"]
+                    ],
+                    box=None,
+                    synctex_available=synctex_available,
+                    matched_by="text_fallback",
+                    reason=None,
+                )
+
         return InverseSyncTexResponse(
-            found=bool(result["found"]),
-            file=result["file"],
-            line=result["line"],
-            snippet=result["snippet"],
-            section_title=result["section_title"],
-            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
-            box=HighlightBox(**result["box"]) if result["box"] else None,
+            found=False,
+            file=None,
+            line=None,
+            snippet=None,
+            section_title=None,
+            context_lines=[],
+            box=None,
+            synctex_available=synctex_available,
+            matched_by=None,
+            reason="no_synctex" if not synctex_available else "outside_repo",
         )
 
     @router.get(
@@ -240,11 +291,20 @@ def build_router(ctx: AppContext) -> APIRouter:
         x2: float = Query(...),
         y2: float = Query(...),
         radius: int = Query(default=6, ge=0, le=50),
+        selected_text: str = Query(default=""),
     ) -> InverseSyncTexBoxResponse:
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         pdf_path_obj = find_existing_pdf(
             repo, last_compile.pdf_path if last_compile else None
+        )
+        synctex_available = (
+            find_synctex_file(
+                Path(repo.path).expanduser().resolve(),
+                main_tex=repo.main_tex,
+                pdf_path=pdf_path_obj,
+            )
+            is not None
         )
         result = pdf_box_to_tex_range(
             repo_path=repo.path,
@@ -257,15 +317,58 @@ def build_router(ctx: AppContext) -> APIRouter:
             main_tex=repo.main_tex,
             radius=radius,
         )
+        drawn_box = HighlightBox(**result["box"]) if result["box"] else None
+        if result["found"]:
+            return InverseSyncTexBoxResponse(
+                found=True,
+                file=result["file"],
+                line_start=result["line_start"],
+                line_end=result["line_end"],
+                snippet=result["snippet"],
+                section_title=result["section_title"],
+                context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
+                box=drawn_box,
+                synctex_available=True,
+                matched_by="synctex",
+                reason=None,
+            )
+
+        if selected_text.strip():
+            fallback = match_pdf_text_to_tex(
+                repo.path,
+                selected_text,
+                main_tex=repo.main_tex,
+                radius=radius,
+            )
+            if fallback is not None:
+                return InverseSyncTexBoxResponse(
+                    found=True,
+                    file=fallback["file"],
+                    line_start=fallback["line_start"],
+                    line_end=fallback["line_end"],
+                    snippet=fallback["snippet"],
+                    section_title=fallback["section_title"],
+                    context_lines=[
+                        ContextLine(**cl) for cl in fallback["context_lines"]
+                    ],
+                    box=drawn_box,
+                    synctex_available=synctex_available,
+                    matched_by="text_fallback",
+                    reason=None,
+                )
+
         return InverseSyncTexBoxResponse(
-            found=bool(result["found"]),
-            file=result["file"],
-            line_start=result["line_start"],
-            line_end=result["line_end"],
-            snippet=result["snippet"],
-            section_title=result["section_title"],
-            context_lines=[ContextLine(**cl) for cl in result["context_lines"]],
-            box=HighlightBox(**result["box"]) if result["box"] else None,
+            found=False,
+            file=None,
+            line_start=None,
+            line_end=None,
+            snippet=None,
+            section_title=None,
+            context_lines=[],
+            box=drawn_box,
+            synctex_available=synctex_available,
+            matched_by=None,
+            reason="no_synctex" if not synctex_available else "outside_repo",
         )
 
     @router.get("/api/repos/{repo_id}/symbols")

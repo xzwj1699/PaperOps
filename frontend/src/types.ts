@@ -326,6 +326,9 @@ export interface InverseSyncTexResponse {
   section_title: string | null
   context_lines: ContextLine[]
   box: HighlightBox | null
+  synctex_available?: boolean
+  matched_by?: 'synctex' | 'text_fallback' | null
+  reason?: 'no_synctex' | 'outside_repo' | null
 }
 
 export interface InverseSyncTexBoxResponse {
@@ -337,6 +340,9 @@ export interface InverseSyncTexBoxResponse {
   section_title: string | null
   context_lines: ContextLine[]
   box: HighlightBox | null
+  synctex_available?: boolean
+  matched_by?: 'synctex' | 'text_fallback' | null
+  reason?: 'no_synctex' | 'outside_repo' | null
 }
 
 export type CommentTargetType = 'issue' | 'pr'

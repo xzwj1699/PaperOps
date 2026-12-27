@@ -518,12 +518,17 @@ export const api = {
     page: number,
     x: number,
     y: number,
+    selectedText?: string,
   ): Promise<InverseSyncTexResponse> {
     const params = new URLSearchParams({
       page: String(Math.max(1, Math.floor(page))),
       x: x.toFixed(2),
       y: y.toFixed(2),
     })
+    const trimmed = selectedText?.trim()
+    if (trimmed) {
+      params.set('selected_text', trimmed.slice(0, 600))
+    }
     return request<InverseSyncTexResponse>(
       `/api/repos/${encodeURIComponent(repoId)}/synctex/inverse?${params.toString()}`,
     )
@@ -537,6 +542,7 @@ export const api = {
     x2: number,
     y2: number,
     radius = 6,
+    selectedText?: string,
   ): Promise<InverseSyncTexBoxResponse> {
     const params = new URLSearchParams({
       page: String(Math.max(1, Math.floor(page))),
@@ -546,6 +552,10 @@ export const api = {
       y2: y2.toFixed(2),
       radius: String(radius),
     })
+    const trimmed = selectedText?.trim()
+    if (trimmed) {
+      params.set('selected_text', trimmed.slice(0, 600))
+    }
     return request<InverseSyncTexBoxResponse>(
       `/api/repos/${encodeURIComponent(repoId)}/synctex/inverse-box?${params.toString()}`,
     )

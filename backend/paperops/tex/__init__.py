@@ -16,6 +16,8 @@ from .symbols import (
 )
 from .synctex import (
     estimate_pdf_page,
+    find_synctex_file,
+    match_pdf_text_to_tex,
     pdf_box_to_tex,
     pdf_box_to_tex_range,
     pdf_point_to_tex,
@@ -53,8 +55,10 @@ __all__ = [
     "find_binary",
     "find_existing_artifacts",
     "find_existing_pdf",
+    "find_synctex_file",
     "get_tex_install_command",
     "inspect_tex_environment",
+    "match_pdf_text_to_tex",
     "normalize_heading",
     "open_local_pdf",
     "parse_compile_diagnostics",

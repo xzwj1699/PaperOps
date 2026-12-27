@@ -343,6 +343,128 @@ def _makefile_looks_like_latex(repo_dir: Path) -> bool:
     )
 
 
+def _ensure_makefile_synctex(
+    repo_dir: Path,
+    main_tex: str,
+    pdf_found: Path,
+    engines_raw: dict[str, str | None],
+    env: dict[str, str],
+    timeout_seconds: int = 45,
+) -> tuple[bool, str]:
+    """Run a safe, non-destructive secondary SyncTeX pass after Makefile builds if .synctex.gz is missing or stale."""
+    from .synctex import find_synctex_file
+
+    existing_synctex = find_synctex_file(
+        repo_dir, main_tex=main_tex, pdf_path=pdf_found
+    )
+    try:
+        pdf_mtime = pdf_found.stat().st_mtime
+        if existing_synctex is not None and existing_synctex.stat().st_mtime >= (
+            pdf_mtime - 2.0
+        ):
+            return True, "up_to_date"
+    except OSError:
+        pass
+
+    main_tex_path = repo_dir / main_tex
+    if not main_tex_path.is_file():
+        return False, "skipped:missing_main_tex"
+
+    makefile_text = ""
+    makefile_path = repo_dir / "Makefile"
+    if makefile_path.is_file():
+        try:
+            makefile_text = makefile_path.read_text(
+                encoding="utf-8", errors="replace"
+            ).lower()
+        except OSError:
+            makefile_text = ""
+
+    pdf_dir = pdf_found.parent.resolve()
+    use_outdir = pdf_dir != repo_dir.resolve()
+    pass_timeout = max(5, min(45, int(timeout_seconds)))
+
+    cmd: list[str] | None = None
+    fallback_cmd: list[str] | None = None
+    engine_label = ""
+
+    if "tectonic" in makefile_text and engines_raw.get("tectonic"):
+        tec = engines_raw["tectonic"]
+        assert tec is not None
+        engine_label = "tectonic"
+        cmd = [tec, "-X", "compile", main_tex, "--synctex", "--keep-logs"]
+        fallback_cmd = [tec, "--synctex", "--keep-logs", main_tex]
+        if use_outdir:
+            cmd.extend(["--outdir", str(pdf_dir)])
+            fallback_cmd.extend(["--outdir", str(pdf_dir)])
+    elif "xelatex" in makefile_text and engines_raw.get("xelatex"):
+        xe = engines_raw["xelatex"]
+        assert xe is not None
+        engine_label = "xelatex"
+        cmd = [xe, "-synctex=1", "-interaction=nonstopmode"]
+        if use_outdir:
+            cmd.append(f"-output-directory={pdf_dir}")
+        cmd.append(main_tex)
+    elif engines_raw.get("pdflatex"):
+        pdf_bin = engines_raw["pdflatex"]
+        assert pdf_bin is not None
+        engine_label = "pdflatex"
+        cmd = [pdf_bin, "-synctex=1", "-interaction=nonstopmode"]
+        if use_outdir:
+            cmd.append(f"-output-directory={pdf_dir}")
+        cmd.append(main_tex)
+    elif engines_raw.get("tectonic"):
+        tec = engines_raw["tectonic"]
+        assert tec is not None
+        engine_label = "tectonic"
+        cmd = [tec, "-X", "compile", main_tex, "--synctex", "--keep-logs"]
+        fallback_cmd = [tec, "--synctex", "--keep-logs", main_tex]
+        if use_outdir:
+            cmd.extend(["--outdir", str(pdf_dir)])
+            fallback_cmd.extend(["--outdir", str(pdf_dir)])
+    elif engines_raw.get("xelatex"):
+        xe = engines_raw["xelatex"]
+        assert xe is not None
+        engine_label = "xelatex"
+        cmd = [xe, "-synctex=1", "-interaction=nonstopmode"]
+        if use_outdir:
+            cmd.append(f"-output-directory={pdf_dir}")
+        cmd.append(main_tex)
+
+    if cmd is None:
+        return False, "skipped:no_local_engine"
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=pass_timeout,
+            check=False,
+        )
+        generated = find_synctex_file(repo_dir, main_tex=main_tex, pdf_path=pdf_found)
+        if generated is None and fallback_cmd is not None and proc.returncode != 0:
+            subprocess.run(
+                fallback_cmd,
+                cwd=str(repo_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=pass_timeout,
+                check=False,
+            )
+            generated = find_synctex_file(
+                repo_dir, main_tex=main_tex, pdf_path=pdf_found
+            )
+        if generated is not None:
+            return True, f"generated:{engine_label}"
+        return False, f"skipped:{engine_label}_no_synctex"
+    except (OSError, subprocess.TimeoutExpired):
+        return False, f"skipped:{engine_label}_error"
+
+
 def _augmented_tex_env(extra_bin_dirs_raw: list[str]) -> dict[str, str]:
     env = dict(os.environ)
     existing = env.get("PATH", "")
@@ -588,12 +710,28 @@ def compile_latex(
                 check=False,
             )
             pdf_found, log_found = find_existing_artifacts(repo_dir, main_tex)
+            synctex_note = ""
+            if proc.returncode == 0 and pdf_found is not None:
+                ok_st, st_status = _ensure_makefile_synctex(
+                    repo_dir=repo_dir,
+                    main_tex=main_tex,
+                    pdf_found=pdf_found,
+                    engines_raw=engines_raw,
+                    env=env,
+                    timeout_seconds=min(45, timeout_seconds),
+                )
+                if st_status.startswith("generated:"):
+                    synctex_note = f"\n[PaperOps] Auto-generated SyncTeX index ({st_status})."
+                elif not ok_st and st_status.startswith("skipped:"):
+                    synctex_note = f"\n[PaperOps] SyncTeX supplementary pass {st_status}."
             log_text = (
                 log_found.read_text(encoding="utf-8", errors="replace")
                 if log_found is not None
                 else (proc.stdout + "\n" + proc.stderr)
             )
             ov_cnt, ov_lines, warn_cnt, tail = parse_latex_log(log_text)
+            if synctex_note:
+                tail = (tail + synctex_note).strip()
             diagnostics = parse_compile_diagnostics(
                 log_text, repo_path=repo_dir, main_tex=main_tex
             )
