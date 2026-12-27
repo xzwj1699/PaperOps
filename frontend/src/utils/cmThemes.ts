@@ -1,5 +1,5 @@
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import type { Extension } from '@codemirror/state'
+import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import { vim } from '@replit/codemirror-vim'
@@ -311,4 +311,35 @@ export function getCmTypographyExtension(
 
 export function getCmVimExtension(enabled: boolean): Extension {
   return enabled ? vim() : []
+}
+
+export function getCmSearchPhrases(lang: 'zh' | 'en'): Extension {
+  if (lang === 'en') {
+    return EditorState.phrases.of({
+      Find: 'Find...',
+      Replace: 'Replace...',
+      next: 'Next',
+      previous: 'Prev',
+      all: 'All',
+      'match case': 'Case',
+      regexp: 'Regex',
+      'by word': 'Word',
+      replace: 'Replace',
+      'replace all': 'Replace All',
+      close: 'Close',
+    })
+  }
+  return EditorState.phrases.of({
+    Find: '查找...',
+    Replace: '替换为...',
+    next: '下一个',
+    previous: '上一个',
+    all: '全选',
+    'match case': '区分大小写',
+    regexp: '正则',
+    'by word': '全词',
+    replace: '替换',
+    'replace all': '全部替换',
+    close: '关闭',
+  })
 }

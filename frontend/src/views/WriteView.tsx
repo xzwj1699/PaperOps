@@ -69,6 +69,7 @@ import type {
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
 import {
+  getCmSearchPhrases,
   getCmThemeExtension,
   getCmTypographyExtension,
   getCmVimExtension,
@@ -323,6 +324,7 @@ export function WriteView({
   const themeCompartmentRef = useRef<Compartment>(new Compartment())
   const typographyCompartmentRef = useRef<Compartment>(new Compartment())
   const vimCompartmentRef = useRef<Compartment>(new Compartment())
+  const phrasesCompartmentRef = useRef<Compartment>(new Compartment())
 
   const savedContentRef = useRef<string>('')
   const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
@@ -711,6 +713,7 @@ export function WriteView({
           ),
         ),
         wrapCompartmentRef.current.of(EditorView.lineWrapping),
+        phrasesCompartmentRef.current.of(getCmSearchPhrases(lang)),
         ...createLatexEditingExtensions(),
         keymap.of([
           {
@@ -822,6 +825,14 @@ export function WriteView({
       effects: vimCompartmentRef.current.reconfigure(getCmVimExtension(appearance.vimMode)),
     })
   }, [appearance.vimMode])
+
+  useEffect(() => {
+    const view = editorViewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: phrasesCompartmentRef.current.reconfigure(getCmSearchPhrases(lang)),
+    })
+  }, [lang])
 
   // Load file into CodeMirror
   const loadFile = useCallback(
