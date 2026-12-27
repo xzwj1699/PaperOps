@@ -65,20 +65,22 @@ LaTeX manuscripts without silently overwriting human-polished prose.
 
 ---
 
-## Standard Workflow (`Write` → `Threads` → `Changes` → `Checks`)
+## Standard Workflow (`Overview` → `Write` → `Discussions` → `Checks` → `Personas & Rules`)
 
 PaperOps covers the full **Day-0 to Camera-Ready** lifecycle alongside a
-zero-flicker Split-Pane PDF:
-- **`Write (写作)`**: Built-in CodeMirror 6 LaTeX editor with resizable file
-  tree, `Cmd+S` / `Ctrl+S` atomic save + incremental compile, cursor-to-PDF
-  SyncTeX forward jump, and PDF-to-Editor inverse jump (**Edit Source**).
-- **`Threads (审阅线索)`**: Focused high-signal discussion threads (PDF notes,
-  `Summon AI Review`, imported advisor/OpenReview feedback) with inline
-  Proposals and Change Receipts.
-- **`Changes (改动总览)`**: Plan A/B PR Diff Workbench + chronological Applied
-  History with 1-click Undo.
-- **`Checks (投稿体检)`**: 0-token deterministic LaTeX/Style, BibTeX/DBLP, and
-  Double-Blind pre-submission CI checks.
+zero-flicker Split-Pane PDF across 5 clean tabs:
+- **`Write (写作)`**: Built-in CodeMirror 6 LaTeX editor with collapsible
+  directory tree, outline, offline KaTeX math palette & live preview, `Cmd+K`
+  inline Ask AI selection bubble, `Cmd+S` / `Ctrl+S` save + compile, and
+  bidirectional SyncTeX.
+- **`Discussions (讨论区)`**: Unified thread-per-spot collaboration hub
+  combining anchored PDF/editor threads, in-place `v1 → v2` Plan A/B proposal
+  cards (with inline `Edit & Apply` and auto-compile PDF), non-conflicting
+  batch apply (`待批提案`), and Applied History with 1-click Undo (`已应用`).
+- **`Checks (投稿检查)`**: Static LaTeX/Style, BibTeX/DBLP, and Double-Blind
+  pre-submission checks plus Clean Submission / arXiv ZIP export.
+- **`Personas & Rules (角色与规则)`**: Pluggable `SKILL.md` review personas
+  and opt-in YAML rule packs (`presets/rules/`).
 
 ### 1. Day-0 New Paper Scaffold (`paperops new`) or Register Existing Repo
 
@@ -146,11 +148,11 @@ Filter flags:
 - `--severity`: `critical | major | minor | style`
 - `--status`: `open | pr_ready | resolved | rejected | dismissed`
 
-**Clean `Threads (审阅线索)` vs `Checks (投稿体检)` Separation (Web Workbench)**:
+**Clean `Discussions (讨论区)` vs `Checks (投稿检查)` Separation (Web Workbench)**:
 - Every issue carries a computed `kind` (`"thread"` or `"check"`):
-  - **`Threads (审阅线索)`**: Shows ONLY high-signal human & curated AI discussion items (`user`, `advisor`, `pc`, `external`, and curated `de_ai`) — zero mechanical rule clutter!
-  - **`Checks (投稿体检)`**: Unified Pre-Submission CI view housing all deterministic `kind == "check"` findings (**LaTeX & Style** grouped by `rule_id` with 1-click **Mute Rule**, **BibTeX** + DBLP upgrader, and **Double-Blind Anonymity**) alongside PDF compile metrics.
-- **PDF.js Bidirectional SyncTeX**: Selecting a Thread or PR renders column-aware **amber highlight boxes** (`highlight_boxes` from `GET /api/repos/{repo_id}/context`) directly over the matching PDF lines; clicking the PDF in **Click-to-Annotate (`点选批注` / `Alt+Click`)** mode calls `GET /api/repos/{repo_id}/synctex/inverse` to resolve exact `.tex` `file:line` and file a `user` Thread (optionally waking the live watcher!).
+  - **`Discussions (讨论区)`**: Unified hub for all anchored human & curated AI discussion threads (`user`, `advisor`, `pc`, `external`, and curated `de_ai`), in-place versioned PR proposals (`v1 → v2`), batch non-conflicting apply, and applied history/Undo — zero mechanical rule clutter!
+  - **`Checks (投稿检查)`**: Unified Pre-Submission view housing all deterministic `kind == "check"` findings (**LaTeX & Style** grouped by `rule_id` with 1-click **Disable Rule**, **BibTeX** + DBLP upgrader, and **Double-Blind Anonymity**) alongside PDF compile metrics and Clean Submission ZIP export.
+- **PDF.js Bidirectional SyncTeX**: Selecting a discussion or proposal renders column-aware **amber highlight boxes** (`highlight_boxes` from `GET /api/repos/{repo_id}/context`) directly over the matching PDF lines; boxing the PDF in **Box Comment (`框选批注`)** mode calls `GET /api/repos/{repo_id}/synctex/inverse-box` (with pure-text fallback when `.synctex.gz` is absent) to resolve exact `.tex` `file:line` and open a `user` discussion thread.
 
 ### 3. File Structured Review Issues (`paperops issue add`)
 
@@ -316,7 +318,9 @@ multiple papers:
      - Strictly follow the comment's dual intent and active `agent_edit_policy`:
        - If `kind == "comment"` (`intent: "discuss_only"`): answer the question
          or discuss trade-offs concisely in the thread ONLY — **do NOT create an
-         unsolicited PR proposal**!
+         unsolicited PR proposal**! When inviting the user to request a formal
+         diff in Chinese replies, refer to the UI button as **`生成提案`** (in
+         English: **`Propose`**), never legacy `Request PR`.
        - If `kind` is `request_pr` or `request_changes` (`intent: "propose_pr"`):
          draft a Plan A / Plan B minimal-diff PR via `paperops pr create`
          (passing `--supersedes <old_pr_id>` when revising an existing open PR)
