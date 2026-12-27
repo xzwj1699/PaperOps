@@ -1586,6 +1586,13 @@ export default function App() {
                 type="button"
                 disabled={!activeRepoId || compiling}
                 onClick={() => void handleCompile()}
+                title={
+                  compile
+                    ? lang === 'en'
+                      ? `${compile.pages != null ? `${compile.pages} pages` : '? pages'} · ${compile.overfull_count} overfull${compile.ok ? '' : ' · Compile failed'}`
+                      : `${compile.pages != null ? `${compile.pages} 页` : '? 页'} · ${compile.overfull_count} 处溢出${compile.ok ? '' : ' · 编译失败'}`
+                    : undefined
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
               >
                 {compiling ? (
@@ -1594,20 +1601,11 @@ export default function App() {
                   <Hammer className="h-3.5 w-3.5 text-purple-400" />
                 )}
                 {t('topbar.compile')}
-                {compile && (
-                  <span className="ml-1 flex items-center gap-1 rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px]">
-                    <span className="text-[#c9d1d9]">
-                      {compile.pages != null ? `${compile.pages}p` : '?p'}
-                    </span>
-                    <span className="text-[#484f58]">·</span>
-                    <span
-                      className={
-                        compile.overfull_count > 0 ? 'text-amber-300' : 'text-emerald-400'
-                      }
-                    >
-                      {compile.overfull_count} ovf
-                    </span>
-                  </span>
+                {compile && !compile.ok && (
+                  <span
+                    aria-label="Compile failed"
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
+                  />
                 )}
               </button>
 
