@@ -6,7 +6,6 @@ import {
   FileArchive,
   FileCode2,
   FolderGit2,
-  GitPullRequest,
   Hammer,
   History,
   LayoutDashboard,
@@ -70,9 +69,8 @@ import type {
   WriteJumpTarget,
 } from './types'
 import { BibAnonView } from './views/BibAnonView'
-import { IssuesView } from './views/IssuesView'
+import { IssuesView, type DiscussionStatusFilter } from './views/IssuesView'
 import { OverviewView } from './views/OverviewView'
-import { PRWorkbenchView } from './views/PRWorkbenchView'
 import { RulesStudioView } from './views/RulesStudioView'
 import { WriteView } from './views/WriteView'
 
@@ -114,7 +112,6 @@ const NAV_ITEMS: Array<{
   { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
   { id: 'write', labelKey: 'nav.write', icon: PenLine },
   { id: 'issues', labelKey: 'nav.issues', icon: MessageSquare },
-  { id: 'prs', labelKey: 'nav.prs', icon: GitPullRequest },
   { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: ShieldCheck },
   { id: 'rules', labelKey: 'nav.rules', icon: Sliders },
 ]
@@ -157,6 +154,10 @@ export default function App() {
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
   const [focusPrId, setFocusPrId] = useState<string | null>(null)
   const [focusIssueId, setFocusIssueId] = useState<string | null>(null)
+  const [requestedDiscussionFilter, setRequestedDiscussionFilter] = useState<{
+    filter: DiscussionStatusFilter
+    nonce: number
+  } | null>(null)
   const [writeJumpTarget, setWriteJumpTarget] = useState<WriteJumpTarget | null>(null)
   const pendingMenuRef = useRef<HTMLDivElement | null>(null)
 
@@ -1090,9 +1091,14 @@ export default function App() {
 
   const handleOpenPR = useCallback(
     (prId: string) => {
-      setFocusPrId(prId)
-      setActiveTab('prs')
-      if (activeRepoId && !prsRef.current.some((p) => p.id === prId)) {
+      setActiveTab('issues')
+      const pr = prsRef.current.find((p) => p.id === prId)
+      if (pr?.issue_id) {
+        setFocusIssueId(pr.issue_id)
+      } else {
+        setFocusPrId(prId)
+      }
+      if (activeRepoId && !pr) {
         void loadRepoWorkspace(activeRepoId, { silent: true })
       }
     },
@@ -1238,17 +1244,20 @@ export default function App() {
     }
   }
 
-  // Live nav counters (strict Threads vs Checks separation)
-  const openThreadCount = useMemo(
-    () =>
-      issues.filter(
-        (i) =>
-          getIssueKind(i) === 'thread' &&
-          (i.status === 'open' || i.status === 'pr_ready'),
-      ).length,
-    [issues],
-  )
-  const openPrsCount = overview?.stats.open_prs ?? 0
+  // Live nav counters (strict Discussions vs Checks separation)
+  const activeDiscussionCount = useMemo(() => {
+    const threadIds = new Set<string>()
+    let openThreads = 0
+    for (const i of issues) {
+      if (getIssueKind(i) !== 'thread') continue
+      threadIds.add(i.id)
+      if (i.status === 'open' || i.status === 'pr_ready') openThreads += 1
+    }
+    const standaloneOpenPrs = prs.filter(
+      (p) => p.status === 'open' && (!p.issue_id || !threadIds.has(p.issue_id)),
+    ).length
+    return openThreads + standaloneOpenPrs
+  }, [issues, prs])
   const openCheckCount = useMemo(
     () =>
       issues.filter(
@@ -1308,12 +1317,9 @@ export default function App() {
                 let badge: number | null = null
                 let dotCls = 'bg-zinc-500'
 
-                if (item.id === 'issues' && openThreadCount > 0) {
-                  badge = openThreadCount
+                if (item.id === 'issues' && activeDiscussionCount > 0) {
+                  badge = activeDiscussionCount
                   dotCls = 'bg-amber-400'
-                } else if (item.id === 'prs' && openPrsCount > 0) {
-                  badge = openPrsCount
-                  dotCls = 'bg-emerald-400'
                 } else if (item.id === 'bib-anon' && openCheckCount > 0) {
                   badge = openCheckCount
                   dotCls = 'bg-rose-400'
@@ -1435,12 +1441,9 @@ export default function App() {
                 let badge: number | null = null
                 let badgeCls = 'bg-[#21262d] text-[#8b949e]'
 
-                if (item.id === 'issues' && openThreadCount > 0) {
-                  badge = openThreadCount
+                if (item.id === 'issues' && activeDiscussionCount > 0) {
+                  badge = activeDiscussionCount
                   badgeCls = 'bg-sky-500/20 text-sky-300'
-                } else if (item.id === 'prs' && openPrsCount > 0) {
-                  badge = openPrsCount
-                  badgeCls = 'bg-emerald-500/20 text-emerald-300'
                 } else if (item.id === 'bib-anon' && openCheckCount > 0) {
                   badge = openCheckCount
                   badgeCls = 'bg-amber-500/20 text-amber-300'
@@ -1832,11 +1835,20 @@ export default function App() {
                 repoId={activeRepoId}
                 overview={overview}
                 issues={issues}
+                prs={prs}
                 changes={changes}
                 loading={loadingRepoData}
                 onUpdateSection={handleUpdateSection}
                 onOpenPdf={handleOpenPdf}
-                onNavigate={setActiveTab}
+                onNavigate={(tab, opts) => {
+                  setActiveTab(tab)
+                  if (tab === 'issues' && opts?.discussionFilter) {
+                    setRequestedDiscussionFilter({
+                      filter: opts.discussionFilter,
+                      nonce: Date.now(),
+                    })
+                  }
+                }}
                 onGenerateSectionPrompt={(sectionFile) =>
                   setSummonModalState({ open: true, initialScope: sectionFile })
                 }
@@ -1876,7 +1888,11 @@ export default function App() {
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
                 focusIssueId={focusIssueId}
+                focusPrId={focusPrId}
+                requestedFilter={requestedDiscussionFilter}
                 onClearFocusIssue={() => setFocusIssueId(null)}
+                onClearFocusPr={() => setFocusPrId(null)}
+                onClearRequestedFilter={() => setRequestedDiscussionFilter(null)}
                 onUpdateStatus={handleUpdateIssueStatus}
                 onCancelReviewRequest={handleCancelReviewRequest}
                 onOpenSummonReview={() => setSummonModalState({ open: true })}
@@ -1890,38 +1906,14 @@ export default function App() {
                 onApplyPR={handleApplyPR}
                 onRejectPR={handleRejectPR}
                 onRevertPR={handleRevertPR}
-                onRevertChange={handleRevertChange}
-                onSaveDistilledRule={handleCreateRule}
-                onCommentsMutated={handleCommentsMutated}
-                onAgentAnswered={handleAgentAnswered}
-                onLinkedPrSeen={handleLinkedPrSeen}
-                onToast={pushToast}
-                onJumpToPdf={handleJumpToPdf}
-              />
-            ) : activeTab === 'prs' && activeRepoId ? (
-              <PRWorkbenchView
-                repoId={activeRepoId}
-                prs={prs}
-                changes={changes}
-                loading={loadingRepoData}
-                pdfPaneOpen={showRightPdfPane}
-                agentStatus={agentStatus}
-                commentsByTarget={commentsByTarget}
-                focusPrId={focusPrId}
-                onClearFocusPr={() => setFocusPrId(null)}
-                onOpenPR={handleOpenPR}
-                onCommentsMutated={handleCommentsMutated}
-                onAgentAnswered={handleAgentAnswered}
-                onLinkedPrSeen={handleLinkedPrSeen}
-                onToast={pushToast}
-                onApplyPR={handleApplyPR}
-                onRejectPR={handleRejectPR}
-                onRevertPR={handleRevertPR}
                 onBatchApplyPRs={handleBatchApplyPRs}
                 onBatchDismissPRs={handleBatchDismissPRs}
                 onRevertChange={handleRevertChange}
                 onSaveDistilledRule={handleCreateRule}
-                onGeneratePRPrompt={() => openPromptModal('pr')}
+                onCommentsMutated={handleCommentsMutated}
+                onAgentAnswered={handleAgentAnswered}
+                onLinkedPrSeen={handleLinkedPrSeen}
+                onToast={pushToast}
                 onJumpToPdf={handleJumpToPdf}
               />
             ) : activeTab === 'bib-anon' && activeRepoId ? (

@@ -44,7 +44,7 @@ paperops demo
 | **Math & table editing** | Online editor; manual table formatting | No live preview or visual builders | **123-symbol offline KaTeX palette, live equation preview, CSV/Markdown → `booktabs` builder** |
 | **Themes & PDF eye-care** | Fixed light interface | No PDF preview | **6 curated light/dark themes, Focus Mode, Paper / Sepia / Dark PDF modes, Vim** |
 | **Git history & submission ZIP** | Git sync behind paywall; manual cleanup | No visual milestones or clean bundling | **Visual Git History, Milestones, quick Git init, clean Submission / arXiv ZIP** |
-| **Controlled diff review** | Manual editing only | Blindly rewrites paragraphs & voice | **PDF box annotations → Plan A/B Myers word-level diffs → Apply & exact reverse-hunk Undo** |
+| **Controlled diff review** | Manual editing only | One giant chat; blindly rewrites prose | **Thread-per-spot Discussions, `Ask AI (⌘K)`, Plan A/B `v1→v2` Myers diffs, Edit & Apply, Undo** |
 | **Agent cost & lock-in** | Paid AI add-ons | Tied to a single provider | **Bring Your Own Agent via MCP (`paperops mcp`), CLI, and live `paperops watch`** |
 
 ---
@@ -53,7 +53,7 @@ paperops demo
 
 ### Overleaf-Grade Writing & Offline Math
 
-Write comfortably offline in a bundled **CodeMirror 6** LaTeX editor with a collapsible hierarchical directory tree, semantic `\cite` / `\ref` / `\includegraphics` / macro autocomplete, document outline, `⌘⇧F` cross-file search, clickable compile diagnostics, a 123-symbol offline KaTeX palette with live equation preview, and an Excel/CSV/Markdown → `booktabs` table builder.
+Write comfortably offline in a bundled **CodeMirror 6** LaTeX editor with a collapsible hierarchical directory tree, semantic `\cite` / `\ref` / `\includegraphics` / macro autocomplete, document outline, `⌘⇧F` cross-file search, clickable compile diagnostics, a floating **`Ask AI (⌘K)`** selection bubble, a 123-symbol offline KaTeX palette with live equation preview, and an Excel/CSV/Markdown → `booktabs` table builder.
 
 <table>
   <tr>
@@ -78,12 +78,12 @@ Switch smoothly (with zero flash) across **PaperOps Midnight**, **Overleaf Class
   <img src="docs/assets/theme-tokyo-eyecare.png" alt="Tokyo Night theme with Dark Eye-Care PDF, Vim mode, and 6-theme Appearance Popover" width="100%" />
 </p>
 
-### PR-Driven AI Review (Not Blind Rewrites)
+### PR-Driven AI Collaboration (Not Blind Rewrites)
 
-Box-annotate directly on the PDF canvas (native TextLayer selection + pinch-to-zoom + bidirectional SyncTeX) to open a threaded Markdown discussion with your agent. Agents propose **Plan A / Plan B** edits with Myers word-level side-by-side diffs instead of silently overwriting prose — protected by automatic `git blame` guards on human-edited lines, exact reverse-hunk Undo, and pluggable `SKILL.md` / Markdown reviewer personas (`presets/personas/`).
+Split sprawling paper chats into **anchored thread-per-spot Discussions** — box-annotate directly on the PDF canvas or select source lines with **`Ask AI (⌘K)`** to start a focused Markdown thread. Inside the unified **`Discussions`** tab (`Pending · Ready Proposals · Applied · Closed`), review single in-place **`v1 → v2`** versioned **Plan A / Plan B** Myers word-level diffs, tweak inline with **`Edit & Apply`**, apply non-conflicting proposals in batch with automatic PDF re-compile, or reverse any hunk with exact Undo. Choose per-repo `agent_edit_policy` (`Review First` default, or `Assisted Auto`), protect co-author lines via `git blame`, and customize pluggable `SKILL.md` personas (`presets/personas/`), opt-in YAML rule packs (`presets/rules/`), and shared `Team / Lab` rules.
 
 <p align="center">
-  <img src="docs/assets/pr-workbench-midnight.png" alt="PaperOps Midnight PR Workbench showing Plan A/B Myers word-level side-by-side diff and amber SyncTeX PDF highlight" width="100%" />
+  <img src="docs/assets/pr-workbench-midnight.png" alt="PaperOps Midnight proposal review showing Plan A/B Myers word-level side-by-side diff and amber SyncTeX PDF highlight" width="100%" />
 </p>
 
 ### Pre-Submission Checks & Delivery
@@ -158,8 +158,8 @@ backend/paperops/
 frontend/src/
 ├── themes.css         # 6-theme semantic design tokens & Tailwind v4 bridge
 ├── utils/             # themeManager.ts, cmThemes.ts (synced CM6 + Vim)
-├── views/write/       # WriteFileTreePane, WriteOutlinePane, WriteSearchPane, WriteDiagnosticsDrawer, WriteFigureViewer
-└── components/        # PdfSplitPane, AppearancePopover, MathSymbolPopover, LiveMathBar, TableBuilderModal, HistoryModal, ExportModal
+├── views/             # 5-tab workbench: OverviewView, WriteView (+ write/), IssuesView (Discussions), BibAnonView (Checks), RulesStudioView
+└── components/        # PdfSplitPane, WriteInlineAiModal, InlinePrCard, AppearancePopover, MathSymbolPopover, LiveMathBar, TableBuilderModal, HistoryModal, ExportModal
 ```
 
 Read [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) for data flows and security invariants, and [**`CONTRIBUTING.md`**](CONTRIBUTING.md) to add themes, auditors, or persona presets (`presets/personas/`).

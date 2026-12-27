@@ -101,14 +101,15 @@ paperops/
 │   │   │   ├── WriteSearchPane.tsx
 │   │   │   ├── WriteDiagnosticsDrawer.tsx
 │   │   │   └── WriteFigureViewer.tsx
-│   │   ├── OverviewView.tsx   # KPI dashboard & per-section review progress
-│   │   ├── IssuesView.tsx     # Focused Threads view (PDF notes, Summon AI Review, inline PR/Receipt cards)
-│   │   ├── PRWorkbenchView.tsx# Changes view (file-grouped Plan A/B PR queue + Applied History)
+│   │   ├── OverviewView.tsx   # Balanced 4-card KPI dashboard & per-section review progress
+│   │   ├── IssuesView.tsx     # Unified Discussions view (Pending / Ready Proposals / Applied / Closed, v1->v2 InlinePrCard, batch apply)
 │   │   ├── BibAnonView.tsx    # Unified Pre-Submission Checks (LaTeX/Style, BibTeX, Double-Blind)
-│   │   └── RulesStudioView.tsx# Personas & Rules Studio (SKILL.md importer + regex rule manager)
-│   └── components/            # Shared UI (PdfSplitPane, AppearancePopover, HistoryModal, ExportModal,
+│   │   └── RulesStudioView.tsx# Personas & Rules Studio (SKILL.md importer, YAML rule packs, Team/Lab rules)
+│   └── components/            # Shared UI (PdfSplitPane, WriteInlineAiModal, InlinePrCard, AppearancePopover, HistoryModal, ExportModal,
 │                              # MathSymbolPopover, LiveMathBar, TableBuilderModal, DiffViewer, CommentThread, ...)
-├── presets/personas/          # Community-sharable SKILL.md-compatible reviewer persona presets
+├── presets/
+│   ├── personas/              # Community-sharable SKILL.md-compatible reviewer persona presets
+│   └── rules/                 # Opt-in YAML style rule packs (concise-academic, de-ai-writing, quantitative-claims)
 ├── integrations/              # BYOA templates for Claude Code, Cursor, Codex CLI, OpenCode
 ├── skills/paperops/SKILL.md   # Open-source Agent Skill
 ├── tests/                     # Pytest unit & integration test suite
@@ -141,25 +142,26 @@ PaperOps ships 6 curated themes (`midnight`, `overleaf`, `editorial`, `gemini`, 
 2. Return normalized issue dicts matching `{file, line_start, line_end, source, severity, rule_id, title, rationale, snippet}`.
 3. Register the check in `run_all_audits(...)` inside `backend/paperops/auditors/__init__.py` and add synthetic offline fixtures + assertions in `tests/test_auditors.py` (never require live internet in unit tests).
 
-### 3. Adding a Community Reviewer Persona Preset
+### 3. Adding a Community Reviewer Persona Preset or Opt-In Rule Pack
 
-1. Create a Markdown file under `presets/personas/<slug>.md` with YAML frontmatter:
-   ```markdown
-   ---
-   id: my-venue-reviewer
-   name: My Venue Reviewer
-   name_zh: 目标会议审稿人
-   description: Short English summary of what this reviewer checks.
-   description_zh: 简短中文说明该角色的审稿侧重点。
-   source_tag: pc
-   color: indigo
-   ---
+- **Persona Presets (`presets/personas/<slug>.md`)**: Create a Markdown file with YAML frontmatter:
+  ```markdown
+  ---
+  id: my-venue-reviewer
+  name: My Venue Reviewer
+  name_zh: 目标会议审稿人
+  description: Short English summary of what this reviewer checks.
+  description_zh: 简短中文说明该角色的审稿侧重点。
+  source_tag: pc
+  color: indigo
+  ---
 
-   # My Venue Reviewer
+  # My Venue Reviewer
 
-   Concise, structured rubric instructions...
-   ```
-2. Verify it imports cleanly with `paperops persona import presets/personas/<slug>.md --json` (or `paperops.personas.parse_persona_content`).
+  Concise, structured rubric instructions...
+  ```
+  Verify it imports cleanly with `paperops persona import presets/personas/<slug>.md --json` (or `paperops.personas.parse_persona_content`).
+- **Opt-In YAML Rule Packs (`presets/rules/<slug>.yaml`)**: Follow the schema in `presets/rules/concise-academic.yaml` (clean role-neutral regex rules that users or `Team / Lab` repos can toggle on demand without noisy defaults).
 
 ---
 

@@ -37,7 +37,6 @@ interface InlinePrCardProps {
   ) => Promise<StyleRule | null | undefined>
   onRevertPR: (prId: string) => Promise<void>
   onSaveDistilledRule: (payload: CreateRulePayload) => Promise<void>
-  onOpenFullView: (prId: string) => void
 }
 
 export function InlinePrCard({
@@ -49,7 +48,6 @@ export function InlinePrCard({
   onRejectPR,
   onRevertPR,
   onSaveDistilledRule,
-  onOpenFullView,
 }: InlinePrCardProps) {
   const { lang, t } = useI18n()
   const [activeOptionLabel, setActiveOptionLabel] = useState(
@@ -217,14 +215,6 @@ export function InlinePrCard({
             </div>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => onOpenFullView(pr.id)}
-          className="text-[11px] font-medium text-sky-400 hover:text-sky-300"
-        >
-          {t('changes.fullReview')}
-        </button>
       </div>
 
       {/* Body */}

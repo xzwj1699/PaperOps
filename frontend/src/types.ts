@@ -21,7 +21,7 @@ export type RuleCategory =
   | 'figure'
   | 'custom'
 
-export type NavTab = 'overview' | 'write' | 'issues' | 'prs' | 'bib-anon' | 'rules'
+export type NavTab = 'overview' | 'write' | 'issues' | 'bib-anon' | 'rules'
 
 export interface PaperRepo {
   id: string

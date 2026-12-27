@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FileSearch,
   FileText,
-  GitPullRequest,
   Loader2,
   MessageSquare,
   ShieldCheck,
@@ -24,6 +23,7 @@ import type {
   HighlightBox,
   Issue,
   NavTab,
+  PRProposal,
   RepoOverview,
   SectionState,
   SectionStatus,
@@ -34,11 +34,12 @@ interface OverviewViewProps {
   repoId: string
   overview: RepoOverview | null
   issues: Issue[]
+  prs?: PRProposal[]
   changes?: ChangeReceipt[]
   loading: boolean
   onUpdateSection: (file: string, status: SectionStatus) => Promise<void>
   onOpenPdf: () => Promise<void>
-  onNavigate: (tab: NavTab) => void
+  onNavigate: (tab: NavTab, opts?: { discussionFilter?: 'active' | 'pr_ready' | 'applied' }) => void
   onGenerateSectionPrompt: (sectionFile: string) => void
   onJumpToPdf: (
     page: number | null | undefined,
@@ -90,6 +91,7 @@ export function OverviewView({
   repoId,
   overview,
   issues,
+  prs = [],
   changes = [],
   loading,
   onUpdateSection,
@@ -121,8 +123,12 @@ export function OverviewView({
     let criticalThreads = 0
     let openChecks = 0
     let anonChecks = 0
+    const threadIds = new Set<string>()
 
     for (const item of issues) {
+      if (getIssueKind(item) === 'thread') {
+        threadIds.add(item.id)
+      }
       if (item.status !== 'open' && item.status !== 'pr_ready') continue
       if (getIssueKind(item) === 'thread') {
         openThreads += 1
@@ -133,9 +139,22 @@ export function OverviewView({
       }
     }
 
+    const standaloneOpenPrs = prs.filter(
+      (p) => p.status === 'open' && (!p.issue_id || !threadIds.has(p.issue_id)),
+    ).length
+    const activeDiscussions = openThreads + standaloneOpenPrs
+    const openPrs = prs.filter((p) => p.status === 'open').length
     const appliedChanges = changes.filter((c) => c.status === 'applied').length
-    return { openThreads, criticalThreads, openChecks, anonChecks, appliedChanges }
-  }, [issues, changes])
+    return {
+      openThreads,
+      activeDiscussions,
+      openPrs,
+      criticalThreads,
+      openChecks,
+      anonChecks,
+      appliedChanges,
+    }
+  }, [issues, prs, changes])
 
   const sectionIssueCounts = useMemo(() => {
     const map = new Map<string, { threads: number; checks: number }>()
@@ -221,17 +240,24 @@ export function OverviewView({
 
   return (
     <div className="space-y-5 p-6">
-      {/* Responsive KPI Grid (never cramps or wraps "14 页" awkwardly!) */}
+      {/* Balanced 4-Card KPI Grid */}
       <div
         data-overview-kpi-grid="true"
-        className="grid grid-cols-[repeat(auto-fit,minmax(168px,1fr))] gap-3"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
       >
-        {/* Card 1: Threads (kind === 'thread' ONLY) */}
-        <button
-          type="button"
-          data-kpi-card="threads"
-          onClick={() => onNavigate('issues')}
-          className="group rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
+        {/* Card 1: Unified Discussions (Threads + Proposals + Applied) */}
+        <div
+          role="button"
+          tabIndex={0}
+          data-kpi-card="discussions"
+          onClick={() => onNavigate('issues', { discussionFilter: 'active' })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onNavigate('issues', { discussionFilter: 'active' })
+            }
+          }}
+          className="group cursor-pointer rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
         >
           <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
             <span className="truncate">{t('overview.openIssues')}</span>
@@ -239,44 +265,35 @@ export function OverviewView({
           </div>
           <div className="mt-2 flex flex-wrap items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
-              {openMetrics.openThreads}
+              {openMetrics.activeDiscussions}
             </span>
-            {openMetrics.criticalThreads > 0 ? (
-              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-red-300">
-                {openMetrics.criticalThreads} Critical
-              </span>
-            ) : (
-              <span className="text-[11px] whitespace-nowrap text-emerald-400">0 Critical</span>
-            )}
+            <button
+              type="button"
+              data-kpi-open-prs-chip="true"
+              onClick={(e) => {
+                e.stopPropagation()
+                onNavigate('issues', { discussionFilter: 'pr_ready' })
+              }}
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition ${
+                Math.max(stats.open_prs, openMetrics.openPrs) > 0
+                  ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-[#21262d] text-[#8b949e] hover:text-[#e6edf3]'
+              }`}
+            >
+              {t('overview.openProposalsPill', {
+                n: Math.max(stats.open_prs, openMetrics.openPrs),
+              })}
+            </button>
           </div>
-          <div className="mt-1.5 truncate text-[11px] text-[#8b949e] group-hover:text-sky-400">
-            {t('overview.goIssues')}
-          </div>
-        </button>
-
-        {/* Card 2: Changes (Proposals + Applied) */}
-        <button
-          type="button"
-          data-kpi-card="changes"
-          onClick={() => onNavigate('prs')}
-          className="group rounded-xl border border-[#262c36] bg-[#161b22] p-4 text-left transition hover:border-[#3c4452]"
-        >
-          <div className="flex items-center justify-between gap-2 text-xs text-[#8b949e]">
-            <span className="truncate">{t('overview.openPrs')}</span>
-            <GitPullRequest className="h-4 w-4 shrink-0 text-emerald-400" />
-          </div>
-          <div className="mt-2 flex flex-wrap items-baseline gap-2">
-            <span className="text-2xl font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
-              {stats.open_prs}
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <span className="truncate text-[#8b949e] group-hover:text-sky-400">
+              {t('overview.goIssues')}
             </span>
-            <span className="text-[11px] whitespace-nowrap text-[#8b949e]">
+            <span className="shrink-0 whitespace-nowrap text-[#6e7681]">
               {t('overview.appliedPrs', { n: appliedCount })}
             </span>
           </div>
-          <div className="mt-1.5 truncate text-[11px] text-[#8b949e] group-hover:text-emerald-400">
-            {t('overview.goPrs')}
-          </div>
-        </button>
+        </div>
 
         {/* Card 3: Section Progress */}
         <div

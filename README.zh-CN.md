@@ -44,7 +44,7 @@ paperops demo
 | **数学公式与表格** | 在线纯手工编写 | 无实时公式预览与建表工具 | **123 符号离线 KaTeX 面板、实时公式预览、CSV/Markdown → `booktabs` 建表器** |
 | **主题与 PDF 护眼** | 固定单一浅色界面 | 无法预览排版 PDF | **6 套精选明暗主题、专注写作模式、原纸 / 护眼 / 暗色 PDF、Vim 键位** |
 | **Git 历史与投稿打包** | Git 同步需付费，手工清理注释 | 缺乏可视化里程碑与干净打包 | **可视化 Git 版本历史、里程碑、快速初始化 Git、干净投稿 / arXiv ZIP 导出** |
-| **可控 Diff 审阅** | 仅手工修改 | 容易整段重写、破坏原有语感 | **PDF 框选批注 → Plan A/B Myers 词级并排 Diff → 确认应用与精确逆向撤回** |
+| **可控 Diff 审阅** | 仅手工修改 | 单一长聊天框，容易整段重写 | **按位置锚定讨论区、`问 AI (⌘K)`、Plan A/B `v1→v2` 词级 Diff、微调后应用与精确撤回** |
 | **Agent 成本与锁定** | 付费 AI 插件 | 绑定单一模型厂商 | **自带现有 Agent（BYOA）：原生 MCP（`paperops mcp`）、CLI 与实时 `paperops watch`** |
 
 ---
@@ -53,7 +53,7 @@ paperops demo
 
 ### Overleaf 级离线写作与数学体验
 
-内置 **CodeMirror 6** LaTeX 编辑器，完整配备可折叠层级目录树、`\cite` / `\ref` / `\includegraphics` / 宏命令语义补全、文档大纲、`⌘⇧F` 跨文件搜索、可点击编译诊断抽屉、123 符号离线 KaTeX 公式面板与实时预览栏，以及支持从 Excel / CSV / Markdown 导入的 `booktabs` 可视化建表器。
+内置 **CodeMirror 6** LaTeX 编辑器，完整配备可折叠层级目录树、`\cite` / `\ref` / `\includegraphics` / 宏命令语义补全、文档大纲、`⌘⇧F` 跨文件搜索、可点击编译诊断抽屉、选中即现的 **`问 AI (⌘K)`** 悬浮入口、123 符号离线 KaTeX 公式面板与实时预览栏，以及支持从 Excel / CSV / Markdown 导入的 `booktabs` 可视化建表器。
 
 <table>
   <tr>
@@ -78,12 +78,12 @@ paperops demo
   <img src="docs/assets/theme-tokyo-eyecare.png" alt="Tokyo Night 暗色主题、暗色护眼 PDF、Vim 模式与 6 主题外观面板" width="100%" />
 </p>
 
-### PR 驱动的 AI 审阅（告别盲目整段改写）
+### PR 驱动的 AI 协作（告别盲目整段改写）
 
-直接在 PDF 画布上框选批注（原生 TextLayer 划词复制 + 触控板双指缩放 + 双向 SyncTeX），即可在评论线程中与 Agent 多轮讨论。所有正文修改均以 **Plan A / Plan B** 形式呈现 Myers 词级并排 Diff，配合人工段落 `git blame` 保护锁、精确逆向补丁撤回，以及可插拔的 `SKILL.md` / Markdown 审稿角色（`presets/personas/`），跨学科研究者与导师均可按需定制。
+把杂乱的长对话拆分为**按段落锚定的讨论区线程** —— 在 PDF 画布上框选批注，或在源码中划词按 **`问 AI (⌘K)`** 即可就地发起讨论。在统一的 **`讨论区`** 标签页（`待处理 · 待批提案 · 已应用 · 已关闭`）内，直接在单张 **`v1 → v2`** 版本化提案卡片中对比 **Plan A / Plan B** Myers 词级并排 Diff，支持 **`微调后应用`**、无冲突提案批量采纳、采纳后自动重编译 PDF，以及精确逆向撤回。支持按仓库配置 `agent_edit_policy`（默认`先审后改`，可选`辅助直改`）、人工段落 `git blame` 保护锁、可插拔 `SKILL.md` 审稿角色（`presets/personas/`）、按需启用的 YAML 规则包（`presets/rules/`）与团队共享规则（`Team / Lab`）。
 
 <p align="center">
-  <img src="docs/assets/pr-workbench-midnight.png" alt="PaperOps Midnight 主题 PR 审阅台、Plan A/B Myers 词级并排 Diff 与 SyncTeX 琥珀色高亮" width="100%" />
+  <img src="docs/assets/pr-workbench-midnight.png" alt="PaperOps Midnight 主题提案审阅、Plan A/B Myers 词级并排 Diff 与 SyncTeX 琥珀色高亮" width="100%" />
 </p>
 
 ### 投稿前静态检查与干净交付
@@ -158,8 +158,8 @@ backend/paperops/
 frontend/src/
 ├── themes.css         # 6 套主题语义设计令牌与 Tailwind v4 桥接
 ├── utils/             # themeManager.ts, cmThemes.ts（同步 CM6 主题与 Vim）
-├── views/write/       # WriteFileTreePane, WriteOutlinePane, WriteSearchPane, WriteDiagnosticsDrawer, WriteFigureViewer
-└── components/        # PdfSplitPane, AppearancePopover, MathSymbolPopover, LiveMathBar, TableBuilderModal, HistoryModal, ExportModal
+├── views/             # 5 标签工作台：OverviewView, WriteView (+ write/), IssuesView（讨论区）, BibAnonView（投稿检查）, RulesStudioView
+└── components/        # PdfSplitPane, WriteInlineAiModal, InlinePrCard, AppearancePopover, MathSymbolPopover, LiveMathBar, TableBuilderModal, HistoryModal, ExportModal
 ```
 
 更多模块数据流与安全不变量请参阅 [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md)；如需新增主题、静态审计规则或社区角色预设（`presets/personas/`），欢迎阅读 [**`CONTRIBUTING.md`**](CONTRIBUTING.md)。
