@@ -235,17 +235,14 @@ export function ExportModal({
       <div className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#262c36] bg-[#161b22] px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <FileArchive className="h-4 w-4 shrink-0 text-emerald-400" />
-              <h2 className="text-sm font-semibold text-[#e6edf3]">{t('export.title')}</h2>
-              {repoName && (
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#8b949e]">
-                  {repoName}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-[#8b949e]">{t('export.subtitle')}</p>
+          <div className="flex min-w-0 items-center gap-2">
+            <FileArchive className="h-4 w-4 shrink-0 text-emerald-400" />
+            <h2 className="text-sm font-semibold text-[#e6edf3]">{t('export.title')}</h2>
+            {repoName && (
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#8b949e]">
+                {repoName}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">

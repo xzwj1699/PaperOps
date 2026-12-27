@@ -361,7 +361,7 @@ export function AgentPromptModal({
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
-                  {lang === 'en' ? 'Copy Prompt' : '一键复制指令'}
+                  {lang === 'en' ? 'Copy Prompt' : '复制指令'}
                 </>
               )}
             </button>

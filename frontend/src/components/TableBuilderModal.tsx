@@ -154,13 +154,10 @@ export function TableBuilderModal({
     >
       <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#262c36] bg-[#161b22] px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <Table2 className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-[#e6edf3]">{t('table.title')}</h2>
-            </div>
-            <p className="mt-0.5 text-xs text-[#8b949e]">{t('table.subtitle')}</p>
+        <div className="flex items-center justify-between gap-3 border-b border-[#262c36] bg-[#161b22] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Table2 className="h-4 w-4 text-sky-400" />
+            <h2 className="text-sm font-semibold text-[#e6edf3]">{t('table.title')}</h2>
           </div>
           <button
             type="button"

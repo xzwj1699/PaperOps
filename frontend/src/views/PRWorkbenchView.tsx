@@ -1536,13 +1536,13 @@ export function PRWorkbenchView({
                 <div className="text-xs">
                   <div className="font-semibold text-sky-200">
                     {lang === 'en'
-                      ? 'Auto-distill into a reusable style rule'
-                      : '自动提炼为品味规则草稿 (Distill Rule)'}
+                      ? 'Distill into a style rule draft'
+                      : '提炼为规则草稿'}
                   </div>
                   <p className="mt-0.5 text-[11px] text-[#8b949e]">
                     {lang === 'en'
-                      ? 'Generates a structured rule card immediately so you can save it to your profile in one click.'
-                      : '拒绝后立即生成一条结构化规则预览卡片，一键沉淀到个人/导师规则库。'}
+                      ? 'Creates a rule preview card you can save to your profile.'
+                      : '拒绝后生成规则草稿，可保存至规则库。'}
                   </p>
                 </div>
               </label>

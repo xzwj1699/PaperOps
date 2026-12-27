@@ -133,7 +133,7 @@ export const THEME_CATALOG: ThemeMeta[] = [
     scheme: 'dark',
     nameZh: '极简黑曜',
     nameEn: 'Mono Obsidian',
-    descZh: '纯粹极客黑曜石 + 锋利细线',
+    descZh: '纯黑曜石 + 极细边框',
     descEn: 'Pure obsidian + hairline borders',
     swatches: {
       sidebar: '#050506',

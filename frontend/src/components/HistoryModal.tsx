@@ -332,17 +332,14 @@ export function HistoryModal({
       <div className="flex h-[84vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] shadow-2xl">
         {/* Modal Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#262c36] bg-[#161b22] px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <History className="h-4 w-4 shrink-0 text-sky-400" />
-              <h2 className="text-sm font-semibold text-[#e6edf3]">{t('history.title')}</h2>
-              {repoName && (
-                <span className="shrink-0 whitespace-nowrap rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#8b949e]">
-                  {repoName}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-[#8b949e]">{t('history.subtitle')}</p>
+          <div className="flex min-w-0 items-center gap-2">
+            <History className="h-4 w-4 shrink-0 text-sky-400" />
+            <h2 className="text-sm font-semibold text-[#e6edf3]">{t('history.title')}</h2>
+            {repoName && (
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#8b949e]">
+                {repoName}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

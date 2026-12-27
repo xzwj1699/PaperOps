@@ -264,14 +264,11 @@ export function BibAnonView({
   return (
     <div data-checks-view="true" className="space-y-5 p-6">
       {/* Top Hero Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#262c36] bg-gradient-to-r from-[#161b22] via-[#161b22] to-emerald-950/25 p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            {t('checks.title')}
-          </h2>
-          <p className="mt-1 text-xs text-[#8b949e]">{t('checks.desc')}</p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#262c36] bg-gradient-to-r from-[#161b22] via-[#161b22] to-emerald-950/25 px-5 py-4">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
+          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+          {t('checks.title')}
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#8b949e]">

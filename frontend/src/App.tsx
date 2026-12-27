@@ -407,7 +407,7 @@ export default function App() {
               lang === 'en' ? 'AI deep review completed' : 'AI 深度审稿已完成',
               lang === 'en'
                 ? `Filed ${newlyCompleted.issues_created} review thread(s).`
-                : `已新增 ${newlyCompleted.issues_created} 条高信噪比审阅线索。`,
+                : `已新增 ${newlyCompleted.issues_created} 条审阅线索。`,
             )
           }
         })
@@ -721,7 +721,7 @@ export default function App() {
         lang === 'en' ? `Disabled rule ${ruleId}` : `已禁用规则 ${ruleId}`,
         lang === 'en'
           ? `Ignored ${res.dismissed_count} open item(s)${res.rule_disabled ? ' and disabled rule' : ''}.`
-          : `已批量忽略 ${res.dismissed_count} 条体检项${res.rule_disabled ? '，并在个人品味配置中禁用该规则' : ''}。`,
+          : `已忽略 ${res.dismissed_count} 条检查项${res.rule_disabled ? '，并在规则库中禁用该规则' : ''}。`,
       )
     } catch (err) {
       pushToast(
@@ -1061,7 +1061,7 @@ export default function App() {
         pushToast(
           'info',
           `已复制 ${count} 条待处理评论的批量指令`,
-          '请粘贴到 AI Agent 会话一键处理并回复。',
+          '请粘贴到 AI Agent 会话处理。',
         )
       } else {
         pushToast('info', '当前没有待派发的评论')
@@ -1108,7 +1108,7 @@ export default function App() {
           : '已唤醒当前 Gemini 对话开始深度审阅！',
         lang === 'en'
           ? 'New review threads will appear automatically when finished.'
-          : '审稿完成后将自动刷新高信噪比审阅线索。',
+          : '审稿完成后将自动刷新线索列表。',
       )
     }
   }

@@ -540,9 +540,7 @@ export function RulesStudioView({
           )}
         </div>
 
-        {subTab === 'personas' ? (
-          <p className="text-[11px] text-[#8b949e]">{t('personas.subtitle')}</p>
-        ) : (
+        {subTab === 'rules' && (
           <>
             <p className="text-[11px] text-[#8b949e]">
               {t('rules.descPrefix')}{' '}

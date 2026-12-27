@@ -292,9 +292,7 @@ export function MathSymbolPopover({
           </>
         ) : (
           <span className="text-[#6e7681]">
-            {lang === 'en'
-              ? 'Click any symbol to insert at cursor (wraps selection when applicable)'
-              : '点击任意符号即可插入到光标处（选中文本时自动包裹）'}
+            {lang === 'en' ? 'Hover a symbol to view its LaTeX command' : '悬停符号查看 LaTeX 命令'}
           </span>
         )}
       </div>

@@ -381,13 +381,10 @@ export function OverviewView({
       {/* Section Review Tracker */}
       <div className="rounded-xl border border-[#262c36] bg-[#161b22]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] px-5 py-3.5">
-          <div>
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
-              <BookOpen className="h-4 w-4 text-sky-400" />
-              {t('overview.trackerTitle')}
-            </h3>
-            <p className="mt-0.5 text-[11px] text-[#8b949e]">{t('overview.trackerDesc')}</p>
-          </div>
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
+            <BookOpen className="h-4 w-4 text-sky-400" />
+            {t('overview.trackerTitle')}
+          </h3>
           <div className="flex items-center gap-3 text-[11px] text-[#8b949e]">
             <span className="flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-zinc-500" /> {t('overview.unreviewed')}{' '}

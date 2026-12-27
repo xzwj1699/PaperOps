@@ -233,22 +233,19 @@ export function SummonReviewModal({
         className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#262c36] px-5 py-4">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-300">
-              <Sparkles className="h-4 w-4" />
+        <div className="flex items-center justify-between gap-3 border-b border-[#262c36] px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-300">
+              <Sparkles className="h-3.5 w-3.5" />
             </div>
-            <div>
-              <h2 className="text-sm font-semibold text-[#e6edf3]">
-                {t('summon.title')}
-                {repoName ? (
-                  <span className="ml-2 font-mono text-xs font-normal text-[#8b949e]">
-                    · {repoName}
-                  </span>
-                ) : null}
-              </h2>
-              <p className="mt-0.5 text-[11px] text-[#8b949e]">{t('summon.subtitle')}</p>
-            </div>
+            <h2 className="text-sm font-semibold text-[#e6edf3]">
+              {t('summon.title')}
+              {repoName ? (
+                <span className="ml-2 font-mono text-xs font-normal text-[#8b949e]">
+                  · {repoName}
+                </span>
+              ) : null}
+            </h2>
           </div>
 
           <button
