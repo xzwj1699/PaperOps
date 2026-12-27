@@ -10,7 +10,6 @@ import {
   CircleDot,
   Clock,
   FileSearch,
-  Filter,
   GitMerge,
   GitPullRequest,
   Loader2,
@@ -27,6 +26,7 @@ import { IssueStatusBadge, PRStatusBadge, SeverityBadge, SourceBadge } from '../
 import { ChangeReceiptCard } from '../components/ChangeReceiptCard'
 import { CommentThread } from '../components/CommentThread'
 import { ContextSnippetBox } from '../components/ContextSnippetBox'
+import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect'
 import { InlinePrCard } from '../components/InlinePrCard'
 import { MarkdownBody } from '../components/MarkdownBody'
 import { useI18n } from '../i18n'
@@ -48,7 +48,6 @@ import type {
 import { getIssueKind } from '../utils/issueKind'
 
 type ThreadSourceFilter = 'all' | 'user' | 'ai' | 'external'
-type AiPersonaSubFilter = 'all' | 'advisor' | 'pc' | 'de_ai'
 export type DiscussionStatusFilter = 'active' | 'pr_ready' | 'applied' | 'closed' | 'all'
 
 type DiscussionItem =
@@ -117,7 +116,7 @@ interface IssuesViewProps {
   ) => void
 }
 
-const AI_SOURCES = new Set(['advisor', 'pc', 'de_ai'])
+const NON_AI_SOURCES = new Set(['user', 'external', 'audit', 'bib', 'anon'])
 
 const PR_STATUS_ORDER: Record<PRProposal['status'], number> = {
   rejected: 0,
@@ -196,7 +195,7 @@ export function IssuesView({
   const { lang, t } = useI18n()
 
   const [sourceFilter, setSourceFilter] = useState<ThreadSourceFilter>('all')
-  const [aiSubFilter, setAiSubFilter] = useState<AiPersonaSubFilter>('all')
+  const [aiSubFilter, setAiSubFilter] = useState<string>('all')
   const [severityFilter, setSeverityFilter] = useState<'all' | IssueSeverity>('all')
   const [statusFilter, setStatusFilter] = useState<DiscussionStatusFilter>('active')
   const [query, setQuery] = useState('')
@@ -334,21 +333,24 @@ export function IssuesView({
     )
   }, [changes, appliedPrsList])
 
-  // Live pill counts
+  // Live pill counts (guaranteed: active + closed === all, pr_ready <= active)
   const statusCounts = useMemo(() => {
     let active = 0
     let prReady = 0
     let closed = 0
     for (const item of allItems) {
       if (item.kind === 'issue') {
-        if (item.issue.status === 'open' || item.issue.status === 'pr_ready') active += 1
+        if (item.issue.status === 'open' || item.issue.status === 'pr_ready') {
+          active += 1
+        } else {
+          closed += 1
+        }
         if (item.openPr) prReady += 1
-        if (item.issue.status === 'resolved' || item.issue.status === 'dismissed') closed += 1
       } else {
         if (item.pr.status === 'open') {
           active += 1
           prReady += 1
-        } else if (item.pr.status === 'rejected' || item.pr.status === 'reverted') {
+        } else {
           closed += 1
         }
       }
@@ -404,9 +406,9 @@ export function IssuesView({
         }
       } else if (statusFilter === 'closed') {
         if (item.kind === 'issue') {
-          if (item.issue.status !== 'resolved' && item.issue.status !== 'dismissed') return false
+          if (item.issue.status === 'open' || item.issue.status === 'pr_ready') return false
         } else {
-          if (item.pr.status !== 'rejected' && item.pr.status !== 'reverted') return false
+          if (item.pr.status === 'open') return false
         }
       } else if (statusFilter === 'applied') {
         // Rendered by dedicated applied feed below
@@ -418,7 +420,7 @@ export function IssuesView({
       if (sourceFilter === 'user' && itemSource !== 'user') return false
       if (sourceFilter === 'external' && itemSource !== 'external') return false
       if (sourceFilter === 'ai') {
-        if (!AI_SOURCES.has(itemSource)) return false
+        if (!itemSource || NON_AI_SOURCES.has(itemSource)) return false
         if (aiSubFilter !== 'all' && itemSource !== aiSubFilter) return false
       }
       if (severityFilter !== 'all') {
@@ -727,34 +729,82 @@ export function IssuesView({
       .join(' · ')
   }
 
-  const SOURCE_PILLS: Array<{ id: ThreadSourceFilter; label: string }> = [
-    { id: 'all', label: t('threads.filterAll') },
-    { id: 'user', label: t('threads.filterUser') },
-    { id: 'ai', label: t('threads.filterAi') },
-    { id: 'external', label: t('threads.filterExternal') },
+  const SOURCE_OPTIONS: Array<CustomSelectOption<ThreadSourceFilter>> = [
+    { value: 'all', label: t('threads.filterAll') },
+    { value: 'user', label: t('threads.filterUser') },
+    { value: 'ai', label: t('threads.filterAi') },
+    { value: 'external', label: t('threads.filterExternal') },
   ]
 
-  const AI_SUB_PILLS: Array<{ id: AiPersonaSubFilter; label: string }> = [
-    { id: 'all', label: t('threads.aiSubAll') },
-    { id: 'advisor', label: t('threads.aiSubAdvisor') },
-    { id: 'pc', label: t('threads.aiSubPc') },
-    { id: 'de_ai', label: t('threads.aiSubDeAi') },
+  const aiPersonaOptions = useMemo<Array<CustomSelectOption<string>>>(() => {
+    const seen = new Set<string>()
+    const opts: Array<CustomSelectOption<string>> = [
+      { value: 'all', label: t('threads.aiSubAll') },
+    ]
+    for (const p of personas) {
+      if (!p.id || seen.has(p.id)) continue
+      seen.add(p.id)
+      opts.push({
+        value: p.id,
+        label: lang === 'en' ? p.name : p.name_zh || p.name,
+      })
+    }
+    for (const item of allItems) {
+      const src = item.kind === 'issue' ? item.issue.source : item.pr.author_persona
+      if (!src || NON_AI_SOURCES.has(src) || seen.has(src)) continue
+      seen.add(src)
+      opts.push({ value: src, label: src })
+    }
+    return opts
+  }, [personas, allItems, lang, t])
+
+  const SEVERITY_OPTIONS: Array<CustomSelectOption<'all' | IssueSeverity>> = [
+    { value: 'all', label: t('issues.allSeverities') },
+    { value: 'critical', label: 'Critical' },
+    { value: 'major', label: 'Major' },
+    { value: 'minor', label: 'Minor' },
   ]
 
-  const SEVERITIES: Array<{ id: 'all' | IssueSeverity; label: string }> = [
-    { id: 'all', label: t('issues.allSeverities') },
-    { id: 'critical', label: 'Critical' },
-    { id: 'major', label: 'Major' },
-    { id: 'minor', label: 'Minor' },
-  ]
-
-  const STATUSES: Array<{ id: DiscussionStatusFilter; label: string; count: number }> = [
+  const THREAD_STATUSES: Array<{
+    id: Exclude<DiscussionStatusFilter, 'applied'>
+    label: string
+    count: number
+  }> = [
     { id: 'active', label: t('threads.statusActive'), count: statusCounts.active },
     { id: 'pr_ready', label: t('threads.statusPrReady'), count: statusCounts.pr_ready },
-    { id: 'applied', label: t('threads.statusApplied'), count: statusCounts.applied },
     { id: 'closed', label: t('threads.statusClosed'), count: statusCounts.closed },
     { id: 'all', label: t('threads.statusAll'), count: statusCounts.all },
   ]
+
+  const filteredAppliedPrs = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return appliedPrsList
+    return appliedPrsList.filter((pr) =>
+      `${pr.id} ${pr.file} ${pr.options.map((o) => `${o.title} ${o.summary}`).join(' ')}`
+        .toLowerCase()
+        .includes(q),
+    )
+  }, [appliedPrsList, query])
+
+  const filteredDirectAppliedReceipts = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return directAppliedReceipts
+    return directAppliedReceipts.filter((chg) =>
+      `${chg.id} ${chg.summary} ${chg.files_changed.join(' ')}`.toLowerCase().includes(q),
+    )
+  }, [directAppliedReceipts, query])
+
+  const hasSecondaryFilters =
+    query.trim().length > 0 ||
+    (statusFilter !== 'applied' &&
+      (sourceFilter !== 'all' || aiSubFilter !== 'all' || severityFilter !== 'all'))
+
+  const resetSecondaryFilters = () => {
+    setQuery('')
+    setSourceFilter('all')
+    setAiSubFilter('all')
+    setSeverityFilter('all')
+  }
 
   const openItemDetail = (item: DiscussionItem) => {
     if (item.kind === 'issue') {
@@ -1446,182 +1496,160 @@ export function IssuesView({
 
   return (
     <div data-threads-view="true" data-threads-list="true" className="flex h-full flex-col">
-      {/* Clean Filter & Batch Header */}
-      <div className="space-y-3 border-b border-[#262c36] bg-[#161b22]/80 px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[200px] max-w-md flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
+      {/* Ultra-clean 2-Row Linear / GitHub Issues Header */}
+      <div
+        data-discussions-header="true"
+        className="space-y-2.5 border-b border-[var(--po-border)] bg-[var(--po-bg-surface)] px-5 py-3"
+      >
+        {/* Row 1: Calm Theme-Aligned Thread Tabs (left) + Distinct Applied History (right) */}
+        <div
+          data-discussions-row-1="true"
+          className="flex items-center justify-between gap-2"
+        >
+          <div
+            data-discussion-status-group="true"
+            className="po-select-segmented inline-flex min-w-0 items-center rounded-lg p-0.5 text-[11px]"
+          >
+            {THREAD_STATUSES.map((st) => {
+              const isActive = statusFilter === st.id
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-discussion-status-pill={st.id}
+                  onClick={() => {
+                    setStatusFilter(st.id)
+                    setSelectedKeys(new Set())
+                  }}
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition ${
+                    isActive ? 'po-select-seg-active' : 'po-select-seg-idle'
+                  }`}
+                >
+                  <span>{st.label}</span>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      isActive ? 'opacity-90' : 'text-[var(--po-text-faint)]'
+                    }`}
+                  >
+                    {st.count}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-discussion-status-pill="applied"
+            onClick={() => {
+              setStatusFilter('applied')
+              setSelectedKeys(new Set())
+            }}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+              statusFilter === 'applied'
+                ? 'po-select-seg-active'
+                : 'border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]'
+            }`}
+          >
+            <GitMerge className="h-3 w-3 shrink-0 opacity-80" />
+            <span>{t('threads.statusAppliedHistory')}</span>
+            <span
+              className={`font-mono text-[10px] ${
+                statusFilter === 'applied' ? 'opacity-90' : 'text-[var(--po-text-faint)]'
+              }`}
+            >
+              {statusCounts.applied}
+            </span>
+          </button>
+        </div>
+
+        {/* Row 2: Single Sleek Search + Compact CustomSelect Dropdowns (ZERO wrapping, ZERO orphan pipes) */}
+        <div
+          data-discussions-row-2="true"
+          className="flex items-center gap-2"
+        >
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--po-text-muted)]" />
             <input
               type="text"
+              data-discussions-search="true"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t('threads.searchPlaceholder')}
-              className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1.5 pr-3 pl-8 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+              className="h-[28px] w-full rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] pr-7 pl-8 text-xs text-[var(--po-text-primary)] placeholder-[var(--po-text-faint)] transition focus:border-[var(--po-accent)] focus:outline-none"
             />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {showBatchProposalTools && hasVisibleOpenPrs && (
+            {query && (
               <button
                 type="button"
-                data-discussions-select-nonconflicting="true"
-                onClick={handleSelectNonConflictingPrs}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
+                aria-label="Clear search"
+                onClick={() => setQuery('')}
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
               >
-                {t('threads.batchSelectNonConflicting')}
+                <X className="h-3 w-3" />
               </button>
             )}
-
-            {selectedOpenPrIds.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  data-discussions-batch-apply="true"
-                  disabled={batchBusy !== null || selectedPrsHaveConflict}
-                  title={selectedPrsHaveConflict ? t('pr.batchConflictTip') : undefined}
-                  onClick={() => void handleBatchApply()}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {batchBusy === 'apply' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <GitMerge className="h-3.5 w-3.5" />
-                  )}
-                  {t('threads.batchApplySelected', { n: selectedOpenPrIds.length })}
-                </button>
-                <button
-                  type="button"
-                  data-discussions-batch-dismiss="true"
-                  disabled={batchBusy !== null}
-                  onClick={() => void handleBatchDismiss()}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-45"
-                >
-                  {batchBusy === 'dismiss' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <XCircle className="h-3.5 w-3.5" />
-                  )}
-                  {t('threads.batchDismissSelected')}
-                </button>
-              </>
-            )}
-
-            {selectedIssueIds.length > 0 && selectedOpenPrIds.length === 0 && (
-              <button
-                type="button"
-                onClick={() => onGeneratePRPrompt(selectedIssueIds)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {t('issues.bulkPrBtn', { n: selectedIssueIds.length })}
-              </button>
-            )}
-
-            {statusFilter !== 'applied' && (
-              <span className="rounded-md border border-[#262c36] bg-[#0d1117] px-2.5 py-1.5 text-[11px] text-[#8b949e]">
-                {t('issues.showingCount', { shown: filteredItems.length, total: allItems.length })}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Status Filter Pills (Primary) + Source & Severity Filters */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1">
-            {STATUSES.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                data-discussion-status-pill={st.id}
-                onClick={() => {
-                  setStatusFilter(st.id)
-                  setSelectedKeys(new Set())
-                }}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition ${
-                  statusFilter === st.id
-                    ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/40'
-                    : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
-                }`}
-              >
-                <span>{st.label}</span>
-                <span className="font-mono text-[10px] opacity-80">{st.count}</span>
-              </button>
-            ))}
           </div>
 
           {statusFilter !== 'applied' && (
             <>
-              <div
-                data-thread-source-pills="true"
-                className="flex flex-wrap items-center gap-1 border-l border-[#262c36] pl-3"
-              >
-                <Filter className="mr-1 h-3.5 w-3.5 text-[#8b949e]" />
-                {SOURCE_PILLS.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    data-source-pill={s.id}
-                    onClick={() => {
-                      setSourceFilter(s.id)
-                      if (s.id !== 'ai') setAiSubFilter('all')
-                    }}
-                    className={`rounded-md px-2 py-1 font-medium transition ${
-                      sourceFilter === s.id
-                        ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
-                        : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
+              <CustomSelect<ThreadSourceFilter>
+                size="xs"
+                value={sourceFilter}
+                onChange={(next) => {
+                  setSourceFilter(next)
+                  if (next !== 'ai') setAiSubFilter('all')
+                }}
+                options={SOURCE_OPTIONS}
+                menuMinWidth={128}
+                ariaLabel={t('threads.sourceLabel')}
+                dataTestId="discussions-source-select"
+                className="shrink-0"
+                buttonClassName="h-[28px]"
+              />
 
-              <div className="flex items-center gap-1 border-l border-[#262c36] pl-3">
-                {SEVERITIES.map((sev) => (
-                  <button
-                    key={sev.id}
-                    type="button"
-                    onClick={() => setSeverityFilter(sev.id)}
-                    className={`rounded-md px-2 py-1 font-medium transition ${
-                      severityFilter === sev.id
-                        ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-500/40'
-                        : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
-                    }`}
-                  >
-                    {sev.label}
-                  </button>
-                ))}
-              </div>
+              {sourceFilter === 'ai' && aiPersonaOptions.length > 1 && (
+                <CustomSelect<string>
+                  size="xs"
+                  value={aiSubFilter}
+                  onChange={setAiSubFilter}
+                  options={aiPersonaOptions}
+                  menuMinWidth={140}
+                  ariaLabel={t('threads.personaLabel')}
+                  dataTestId="discussions-persona-select"
+                  className="shrink-0"
+                  buttonClassName="h-[28px] max-w-[140px]"
+                />
+              )}
+
+              <CustomSelect<'all' | IssueSeverity>
+                size="xs"
+                value={severityFilter}
+                onChange={setSeverityFilter}
+                options={SEVERITY_OPTIONS}
+                menuMinWidth={112}
+                ariaLabel={t('threads.severityLabel')}
+                dataTestId="discussions-severity-select"
+                className="shrink-0"
+                buttonClassName="h-[28px]"
+              />
             </>
           )}
-        </div>
 
-        {/* Sub-pills when AI Deep Review is selected */}
-        {statusFilter !== 'applied' && sourceFilter === 'ai' && (
-          <div
-            data-ai-sub-pills="true"
-            className="flex flex-wrap items-center gap-1.5 border-t border-[#21262d] pt-2 text-[11px]"
-          >
-            {AI_SUB_PILLS.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => setAiSubFilter(sub.id)}
-                className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                  aiSubFilter === sub.id
-                    ? 'bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-500/40'
-                    : 'bg-[#0d1117] text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                {sub.label}
-              </button>
-            ))}
-          </div>
-        )}
+          {hasSecondaryFilters && (
+            <button
+              type="button"
+              data-discussions-reset-btn="true"
+              onClick={resetSecondaryFilters}
+              className="shrink-0 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium text-[var(--po-accent-text)] transition hover:bg-[var(--po-bg-hover)]"
+            >
+              {t('threads.resetFilters')}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Discussions Body */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
         {/* Live Pending AI Deep Review Request Banner(s) */}
         {pendingReviewRequests.length > 0 && (
           <div className="space-y-2">
@@ -1689,16 +1717,29 @@ export function IssuesView({
 
         {/* Dedicated Applied Changes Feed (Applied PRs + Direct Change Receipts with Undo!) */}
         {statusFilter === 'applied' ? (
-          appliedPrsList.length === 0 && directAppliedReceipts.length === 0 ? (
+          filteredAppliedPrs.length === 0 && filteredDirectAppliedReceipts.length === 0 ? (
             <div
               data-threads-empty-state="true"
-              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-6 py-10 text-center"
+              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-6 py-10 text-center"
             >
-              <p className="text-xs font-semibold text-[#e6edf3]">{t('threads.emptyApplied')}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <p className="text-xs font-semibold text-[var(--po-text-primary)]">
+                  {query.trim() ? t('threads.emptyFilteredTitle') : t('threads.emptyApplied')}
+                </p>
+                {query.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--po-accent-text)] transition hover:bg-[var(--po-bg-hover)]"
+                  >
+                    {t('threads.resetFilters')}
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div data-applied-history-feed="true" className="space-y-4">
-              {appliedPrsList.map((pr) => (
+              {filteredAppliedPrs.map((pr) => (
                 <div key={pr.id} className="space-y-1.5">
                   <InlinePrCard
                     pr={pr}
@@ -1710,7 +1751,7 @@ export function IssuesView({
                   />
                 </div>
               ))}
-              {directAppliedReceipts.map((chg) => (
+              {filteredDirectAppliedReceipts.map((chg) => (
                 <ChangeReceiptCard
                   key={chg.id}
                   change={chg}
@@ -1722,7 +1763,9 @@ export function IssuesView({
             </div>
           )
         ) : loading && issues.length === 0 && prs.length === 0 ? (
-          <div className="py-16 text-center text-xs text-[#8b949e]">{t('issues.loading')}</div>
+          <div className="py-16 text-center text-xs text-[var(--po-text-muted)]">
+            {t('issues.loading')}
+          </div>
         ) : filteredItems.length === 0 ? (
           (() => {
             const hasActiveFilters =
@@ -1735,10 +1778,10 @@ export function IssuesView({
             return (
               <div
                 data-threads-empty-state="true"
-                className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-6 py-10 text-center"
+                className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-6 py-10 text-center"
               >
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <p className="text-xs font-semibold text-[#e6edf3]">
+                  <p className="text-xs font-semibold text-[var(--po-text-primary)]">
                     {isFilteredEmpty ? t('threads.emptyFilteredTitle') : t('threads.emptyTitle')}
                   </p>
                   {isFilteredEmpty && (
@@ -1752,7 +1795,7 @@ export function IssuesView({
                         setStatusFilter('all')
                         setQuery('')
                       }}
-                      className="rounded-md border border-[#30363d] bg-[#21262d] px-2 py-0.5 text-[11px] font-medium text-sky-300 transition hover:bg-[#2a313c]"
+                      className="rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--po-accent-text)] transition hover:bg-[var(--po-bg-hover)]"
                     >
                       {t('threads.viewAll')}
                     </button>
@@ -1781,18 +1824,106 @@ export function IssuesView({
             )
           })()
         ) : (
-          <div className="overflow-hidden rounded-xl border border-[#2b323d] bg-[#161b22] shadow-sm">
-            <div className="flex items-center gap-3 border-b border-[#262c36] bg-[#1c222d]/60 px-4 py-2 text-[11px] font-medium text-[#8b949e]">
-              <input
-                type="checkbox"
-                checked={allVisibleSelected}
-                onChange={toggleSelectAll}
-                className="h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-                aria-label="Select all visible discussions"
-              />
-              <span className="flex-1">{t('issues.tableHeader')}</span>
+          <div className="overflow-hidden rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] shadow-sm">
+            {/* GitHub Issues-style List Table Header with integrated Batch Proposal Actions */}
+            <div
+              data-discussions-table-header="true"
+              className="flex min-h-[38px] flex-wrap items-center justify-between gap-2 border-b border-[var(--po-border)] bg-[var(--po-bg-subtle)] px-4 py-1.5 text-[11px] font-medium text-[var(--po-text-muted)]"
+            >
+              <div className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAll}
+                  className="h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
+                  aria-label="Select all visible discussions"
+                />
+                {selectedKeys.size > 0 ? (
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-[var(--po-text-primary)]">
+                      {t('pr.batchSelected', { n: selectedKeys.size })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedKeys(new Set())}
+                      className="text-[11px] font-medium text-[var(--po-text-muted)] transition hover:text-[var(--po-text-primary)]"
+                    >
+                      {t('pr.batchCancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span>{t('issues.tableHeader')}</span>
+                    <span className="font-mono text-[10px] text-[var(--po-text-faint)]">
+                      {filteredItems.length}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {(showBatchProposalTools || selectedIssueIds.length > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {showBatchProposalTools && hasVisibleOpenPrs && (
+                    <button
+                      type="button"
+                      data-discussions-select-nonconflicting="true"
+                      onClick={handleSelectNonConflictingPrs}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
+                    >
+                      {t('threads.batchSelectNonConflicting')}
+                    </button>
+                  )}
+
+                  {selectedOpenPrIds.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        data-discussions-batch-apply="true"
+                        disabled={batchBusy !== null || selectedPrsHaveConflict}
+                        title={selectedPrsHaveConflict ? t('pr.batchConflictTip') : undefined}
+                        onClick={() => void handleBatchApply()}
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {batchBusy === 'apply' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <GitMerge className="h-3 w-3" />
+                        )}
+                        {t('threads.batchApplySelected', { n: selectedOpenPrIds.length })}
+                      </button>
+                      <button
+                        type="button"
+                        data-discussions-batch-dismiss="true"
+                        disabled={batchBusy !== null}
+                        onClick={() => void handleBatchDismiss()}
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] font-semibold text-red-300 transition hover:bg-red-500/20 disabled:opacity-45"
+                      >
+                        {batchBusy === 'dismiss' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <XCircle className="h-3 w-3" />
+                        )}
+                        {t('threads.batchDismissSelected')}
+                      </button>
+                    </>
+                  )}
+
+                  {selectedIssueIds.length > 0 && selectedOpenPrIds.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onGeneratePRPrompt(selectedIssueIds)}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm transition hover:bg-emerald-500"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      {t('issues.bulkPrBtn', { n: selectedIssueIds.length })}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-            <div className="divide-y divide-[#21262d]">{filteredItems.map(renderCompactRow)}</div>
+            <div className="divide-y divide-[var(--po-border-muted)]">
+              {filteredItems.map(renderCompactRow)}
+            </div>
           </div>
         )}
       </div>
