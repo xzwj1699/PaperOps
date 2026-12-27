@@ -628,3 +628,54 @@ rules:
     assert any(r["id"] == "lab_no_obviously" for r in parsed_team["rules"])
 
 
+def test_agent_status_workspace_fingerprint_tracks_mutations(tmp_path: Path) -> None:
+    client, repo_id, repo_dir = _make_client_and_repo(tmp_path, name="SyncPaper")
+    (repo_dir / "main.tex").write_text("Original line.\n", encoding="utf-8")
+
+    # Without repo_id -> workspace_fingerprint is None
+    st_global = client.get("/api/agent/status").json()
+    assert st_global["workspace_fingerprint"] is None
+
+    # With repo_id (both query and repo-scoped route) -> stable non-empty fingerprint
+    fp0 = client.get(f"/api/agent/status?repo_id={repo_id}").json()["workspace_fingerprint"]
+    fp0_repo = client.get(f"/api/repos/{repo_id}/agent/status").json()["workspace_fingerprint"]
+    assert isinstance(fp0, str) and len(fp0) == 16
+    assert fp0 == fp0_repo
+
+    # Creating an issue changes fingerprint immediately
+    iss = client.post(
+        f"/api/repos/{repo_id}/issues",
+        json={"file": "main.tex", "line_start": 1, "title": "Check claim", "source": "advisor"},
+    ).json()
+    fp1 = client.get(f"/api/agent/status?repo_id={repo_id}").json()["workspace_fingerprint"]
+    assert fp1 != fp0
+
+    # Updating issue status changes fingerprint even when count stays identical
+    client.patch(f"/api/issues/{iss['id']}", json={"status": "resolved"})
+    fp2 = client.get(f"/api/agent/status?repo_id={repo_id}").json()["workspace_fingerprint"]
+    assert fp2 != fp1
+
+    # Creating a PR changes fingerprint
+    pr = client.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "issue_id": iss["id"],
+            "file": "main.tex",
+            "line_start": 1,
+            "line_end": 1,
+            "options": [{"label": "A", "title": "Fix", "original_text": "Original line.", "proposed_text": "Revised line."}],
+        },
+    ).json()
+    fp3 = client.get(f"/api/agent/status?repo_id={repo_id}").json()["workspace_fingerprint"]
+    assert fp3 != fp2
+
+    # Adding a comment changes fingerprint
+    client.post(
+        f"/api/repos/{repo_id}/comments",
+        json={"target_type": "issue", "target_id": iss["id"], "body": "已生成关联提案", "author": "agent", "kind": "reply", "linked_pr_id": pr["id"]},
+    )
+    fp4 = client.get(f"/api/agent/status?repo_id={repo_id}").json()["workspace_fingerprint"]
+    assert fp4 != fp3
+
+
+

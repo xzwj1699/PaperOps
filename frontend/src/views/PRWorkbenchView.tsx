@@ -59,6 +59,7 @@ interface PRWorkbenchViewProps {
   onOpenPR: (prId: string) => void
   onCommentsMutated: () => void
   onAgentAnswered: (hasLinkedPr: boolean) => void
+  onLinkedPrSeen?: (linkedPrIds: string[]) => void
   onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onApplyPR: (prId: string, option: string, force: boolean) => Promise<void>
   onRejectPR: (
@@ -123,6 +124,7 @@ export function PRWorkbenchView({
   onOpenPR,
   onCommentsMutated,
   onAgentAnswered,
+  onLinkedPrSeen,
   onToast,
   onApplyPR,
   onRejectPR,
@@ -1468,6 +1470,7 @@ export function PRWorkbenchView({
               onOpenPR={onOpenPR}
               onCommentsMutated={onCommentsMutated}
               onAgentAnswered={onAgentAnswered}
+              onLinkedPrSeen={onLinkedPrSeen}
               onToast={onToast}
             />
           </div>

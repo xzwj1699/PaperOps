@@ -133,6 +133,12 @@ export default function App() {
   const [overview, setOverview] = useState<RepoOverview | null>(null)
   const [issues, setIssues] = useState<Issue[]>([])
   const [prs, setPrs] = useState<PRProposal[]>([])
+  const prsRef = useRef<PRProposal[]>(prs)
+  prsRef.current = prs
+  const lastFingerprintRef = useRef<{ repoId: string | null; fp: string }>({
+    repoId: null,
+    fp: '',
+  })
   const [changes, setChanges] = useState<ChangeReceipt[]>([])
   const [reviewRequests, setReviewRequests] = useState<ReviewRequest[]>([])
   const [rules, setRules] = useState<StyleRule[]>([])
@@ -255,28 +261,6 @@ export default function App() {
     }
   }, [pushToast])
 
-  const loadAgentStatus = useCallback(async (repoId?: string | null) => {
-    try {
-      const status = await api.getAgentStatus(repoId)
-      setAgentStatus((prev) => {
-        if (
-          prev &&
-          prev.watcher_connected === status.watcher_connected &&
-          prev.watcher_state === status.watcher_state &&
-          prev.mode === status.mode &&
-          prev.antigravity_connected === status.antigravity_connected &&
-          prev.llm_configured === status.llm_configured &&
-          prev.review_language === status.review_language
-        ) {
-          return prev
-        }
-        return status
-      })
-    } catch {
-      setAgentStatus((prev) => (prev === null ? prev : null))
-    }
-  }, [])
-
   const loadRepoComments = useCallback(async (repoId: string) => {
     try {
       const list = await api.listComments(repoId)
@@ -287,8 +271,9 @@ export default function App() {
   }, [])
 
   const loadRepoWorkspace = useCallback(
-    async (repoId: string) => {
-      setLoadingRepoData(true)
+    async (repoId: string, opts?: { silent?: boolean }) => {
+      const silent = Boolean(opts?.silent)
+      if (!silent) setLoadingRepoData(true)
       try {
         const [ov, iss, prList, cmts, chgList, revReqs] = await Promise.all([
           api.getOverview(repoId),
@@ -305,12 +290,53 @@ export default function App() {
         setChanges(chgList)
         setReviewRequests(revReqs)
       } catch (err) {
-        pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
+        if (!silent) {
+          pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
+        }
       } finally {
-        setLoadingRepoData(false)
+        if (!silent) setLoadingRepoData(false)
       }
     },
     [pushToast],
+  )
+
+  const loadAgentStatus = useCallback(
+    async (repoId?: string | null) => {
+      try {
+        const status = await api.getAgentStatus(repoId)
+        setAgentStatus((prev) => {
+          if (
+            prev &&
+            prev.watcher_connected === status.watcher_connected &&
+            prev.watcher_state === status.watcher_state &&
+            prev.mode === status.mode &&
+            prev.antigravity_connected === status.antigravity_connected &&
+            prev.llm_configured === status.llm_configured &&
+            prev.review_language === status.review_language &&
+            prev.workspace_fingerprint === status.workspace_fingerprint
+          ) {
+            return prev
+          }
+          return status
+        })
+
+        const fp = status.workspace_fingerprint ?? ''
+        if (repoId && fp) {
+          const prevFp = lastFingerprintRef.current
+          if (prevFp.repoId === repoId && prevFp.fp && prevFp.fp !== fp) {
+            lastFingerprintRef.current = { repoId, fp }
+            void loadRepoWorkspace(repoId, { silent: true })
+          } else {
+            lastFingerprintRef.current = { repoId, fp }
+          }
+        } else if (lastFingerprintRef.current.repoId !== (repoId ?? null)) {
+          lastFingerprintRef.current = { repoId: repoId ?? null, fp: '' }
+        }
+      } catch {
+        setAgentStatus((prev) => (prev === null ? prev : null))
+      }
+    },
+    [loadRepoWorkspace],
   )
 
   const loadTexStatus = useCallback(async () => {
@@ -1015,10 +1041,27 @@ export default function App() {
     [repoComments],
   )
 
-  const handleOpenPR = useCallback((prId: string) => {
-    setFocusPrId(prId)
-    setActiveTab('prs')
-  }, [])
+  const handleOpenPR = useCallback(
+    (prId: string) => {
+      setFocusPrId(prId)
+      setActiveTab('prs')
+      if (activeRepoId && !prsRef.current.some((p) => p.id === prId)) {
+        void loadRepoWorkspace(activeRepoId, { silent: true })
+      }
+    },
+    [activeRepoId, loadRepoWorkspace],
+  )
+
+  const handleLinkedPrSeen = useCallback(
+    (linkedPrIds: string[]) => {
+      if (!activeRepoId || linkedPrIds.length === 0) return
+      const missing = linkedPrIds.some((id) => !prsRef.current.some((p) => p.id === id))
+      if (missing) {
+        void loadRepoWorkspace(activeRepoId, { silent: true })
+      }
+    },
+    [activeRepoId, loadRepoWorkspace],
+  )
 
   const handleCommentsMutated = useCallback(() => {
     if (activeRepoId) {
@@ -1029,7 +1072,7 @@ export default function App() {
   const handleAgentAnswered = useCallback(
     (hasLinkedPr: boolean) => {
       if (activeRepoId) {
-        void loadRepoWorkspace(activeRepoId)
+        void loadRepoWorkspace(activeRepoId, { silent: true })
       }
       pushToast(
         'success',
@@ -1744,6 +1787,7 @@ export default function App() {
                 reviewRequests={reviewRequests}
                 personas={personas}
                 loading={loadingRepoData}
+                pdfPaneOpen={showRightPdfPane}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
                 focusIssueId={focusIssueId}
@@ -1765,6 +1809,7 @@ export default function App() {
                 onSaveDistilledRule={handleCreateRule}
                 onCommentsMutated={handleCommentsMutated}
                 onAgentAnswered={handleAgentAnswered}
+                onLinkedPrSeen={handleLinkedPrSeen}
                 onToast={pushToast}
                 onJumpToPdf={handleJumpToPdf}
               />
@@ -1782,6 +1827,7 @@ export default function App() {
                 onOpenPR={handleOpenPR}
                 onCommentsMutated={handleCommentsMutated}
                 onAgentAnswered={handleAgentAnswered}
+                onLinkedPrSeen={handleLinkedPrSeen}
                 onToast={pushToast}
                 onApplyPR={handleApplyPR}
                 onRejectPR={handleRejectPR}

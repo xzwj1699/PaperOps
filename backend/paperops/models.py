@@ -641,3 +641,4 @@ class AgentStatusResponse(BaseModel):
     llm_configured: bool
     mode: AgentMode
     review_language: LanguageCode = "zh"
+    workspace_fingerprint: str | None = None

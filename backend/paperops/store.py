@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -1549,3 +1550,87 @@ class PaperOpsStore:
                 "SELECT * FROM review_requests WHERE id = ?", (req_id,)
             ).fetchone()
             return self._row_to_review_request(row) if row else None
+
+    def get_repo_workspace_fingerprint(self, repo_id: str) -> str:
+        """Compute a fast (<1ms) deterministic fingerprint of workspace entities for live UI auto-sync."""
+        with self._conn() as conn:
+            iss = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'pr_ready' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(created_at), ''),
+                       COALESCE(MAX(id), '')
+                FROM issues WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            prs = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'applied' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'reverted' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(created_at), ''),
+                       COALESCE(MAX(id), '')
+                FROM prs WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            cmt = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'answered' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(created_at), ''),
+                       COALESCE(MAX(id), '')
+                FROM comments WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            chg = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'applied' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'reverted' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(created_at), ''),
+                       COALESCE(MAX(id), '')
+                FROM change_receipts WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            rev = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(created_at), ''),
+                       COALESCE(MAX(completed_at), '')
+                FROM review_requests WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+            sec = conn.execute(
+                """
+                SELECT COUNT(*),
+                       COALESCE(SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END), 0),
+                       COALESCE(SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END), 0),
+                       COALESCE(MAX(updated_at), '')
+                FROM sections WHERE repo_id = ?
+                """,
+                (repo_id,),
+            ).fetchone()
+
+        parts = [
+            f"i:{tuple(iss)}",
+            f"p:{tuple(prs)}",
+            f"c:{tuple(cmt)}",
+            f"h:{tuple(chg)}",
+            f"r:{tuple(rev)}",
+            f"s:{tuple(sec)}",
+        ]
+        raw = "|".join(parts)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]

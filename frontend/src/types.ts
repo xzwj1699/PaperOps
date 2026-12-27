@@ -373,6 +373,7 @@ export interface AgentStatus {
   llm_configured: boolean
   mode: 'watcher' | 'llm' | 'manual' | 'antigravity'
   review_language?: 'zh' | 'en'
+  workspace_fingerprint?: string | null
 }
 
 export interface CreateCommentPayload {

@@ -660,12 +660,12 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     # --- Agent-Native Status, Live Watcher Long-Poll & Prompt ---
 
-    @router.get("/api/agent/status", response_model=AgentStatusResponse)
-    def agent_status(
-        repo_id: str | None = Query(default=None),
-    ) -> AgentStatusResponse:
+    def _build_agent_status(repo_id: str | None) -> AgentStatusResponse:
         connected, state = ctx.is_watcher_connected(repo_id)
         settings = load_settings(ctx.current_data_dir())
+        fingerprint: str | None = None
+        if repo_id and repo_id != "*":
+            fingerprint = ctx.store().get_repo_workspace_fingerprint(repo_id)
         return AgentStatusResponse(
             watcher_connected=connected,
             watcher_state=state,
@@ -673,7 +673,21 @@ def build_router(ctx: AppContext) -> APIRouter:
             llm_configured=is_llm_configured(),
             mode=get_agent_mode(watcher_connected=connected),
             review_language=settings.review_language,
+            workspace_fingerprint=fingerprint,
         )
+
+    @router.get("/api/agent/status", response_model=AgentStatusResponse)
+    def agent_status(
+        repo_id: str | None = Query(default=None),
+    ) -> AgentStatusResponse:
+        return _build_agent_status(repo_id)
+
+    @router.get(
+        "/api/repos/{repo_id}/agent/status", response_model=AgentStatusResponse
+    )
+    def repo_agent_status(repo_id: str) -> AgentStatusResponse:
+        ctx.require_repo(repo_id)
+        return _build_agent_status(repo_id)
 
     @router.get("/api/repos/{repo_id}/watch/wait")
     async def watch_repo_wait(

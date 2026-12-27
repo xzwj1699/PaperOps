@@ -144,6 +144,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'threads.reviewBannerQueued': '已排队等待按「{personas}」视角深度审阅 {scope}（未连接实时监听）',
     'threads.reviewFullPaper': '整篇论文',
     'threads.cancelReview': '取消',
+    'threads.backToList': '返回列表',
+    'threads.prev': '上一条',
+    'threads.next': '下一条',
 
     // Step A: Summon AI Review Modal
     'summon.title': '召唤 AI 审稿',
@@ -812,6 +815,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'threads.reviewBannerQueued': 'Review queued for {scope} as "{personas}" (live watch offline)',
     'threads.reviewFullPaper': 'Full Paper',
     'threads.cancelReview': 'Cancel',
+    'threads.backToList': 'Back to Threads',
+    'threads.prev': 'Prev',
+    'threads.next': 'Next',
 
     // Step A: Summon AI Review Modal
     'summon.title': 'Summon AI Review',

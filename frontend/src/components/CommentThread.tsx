@@ -34,6 +34,7 @@ interface CommentThreadProps {
   onOpenPR?: (prId: string) => void
   onCommentsMutated?: () => void
   onAgentAnswered?: (hasLinkedPr: boolean) => void
+  onLinkedPrSeen?: (linkedPrIds: string[]) => void
   onToast?: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
@@ -110,6 +111,7 @@ export function CommentThread({
   onOpenPR,
   onCommentsMutated,
   onAgentAnswered,
+  onLinkedPrSeen,
   onToast,
 }: CommentThreadProps) {
   const { lang, t } = useI18n()
@@ -123,6 +125,8 @@ export function CommentThread({
 
   const hadPendingRef = useRef(false)
   const prevCountRef = useRef(0)
+  const onLinkedPrSeenRef = useRef(onLinkedPrSeen)
+  onLinkedPrSeenRef.current = onLinkedPrSeen
 
   const fetchComments = useCallback(
     async (silent = false) => {
@@ -133,6 +137,17 @@ export function CommentThread({
           target_id: targetId,
         })
         setComments(list)
+
+        const linkedPrIds = Array.from(
+          new Set(
+            list
+              .map((c) => c.linked_pr_id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        )
+        if (linkedPrIds.length > 0) {
+          onLinkedPrSeenRef.current?.(linkedPrIds)
+        }
 
         const hasPendingNow = list.some((c) => c.status === 'pending')
         const hasNewReply =
@@ -525,7 +540,7 @@ export function CommentThread({
                 data-comment-action="plain"
                 disabled={!body.trim() || submittingAction !== null}
                 onClick={() => void submitComment('comment', false, 'plain')}
-                className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] enabled:hover:bg-[#2a313c] disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] enabled:hover:bg-[var(--po-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {submittingAction === 'plain' ? (
                   <Loader2 className="h-3 w-3 animate-spin" />

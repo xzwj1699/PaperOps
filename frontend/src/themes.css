@@ -266,6 +266,7 @@
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#161b22\]\/95,
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#141a22\]\/95 { background-color: color-mix(in srgb, var(--po-bg-surface) 96%, transparent); }
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#161b22\]\/90 { background-color: color-mix(in srgb, var(--po-bg-surface) 92%, transparent); }
+[data-theme]:not([data-theme="midnight"]) .bg-\[\#161b22\]\/85 { background-color: color-mix(in srgb, var(--po-bg-surface) 88%, transparent); }
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#161b22\]\/80,
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#13171f\]\/80 { background-color: color-mix(in srgb, var(--po-bg-surface) 84%, transparent); }
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#161b22\]\/70 { background-color: color-mix(in srgb, var(--po-bg-surface) 76%, transparent); }
@@ -306,8 +307,10 @@
 [data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#1c222d\]\/60:hover,
 [data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#1a202c\]\/70:hover,
 [data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#21262d\]:hover,
+[data-theme]:not([data-theme="midnight"]) .enabled\:hover\:bg-\[\#21262d\]:enabled:hover,
 [data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#262c36\]:hover,
-[data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#2a313c\]:hover { background-color: var(--po-bg-hover); }
+[data-theme]:not([data-theme="midnight"]) .hover\:bg-\[\#2a313c\]:hover,
+[data-theme]:not([data-theme="midnight"]) .enabled\:hover\:bg-\[\#2a313c\]:enabled:hover { background-color: var(--po-bg-hover); }
 
 [data-theme]:not([data-theme="midnight"]) .border-\[\#262c36\],
 [data-theme]:not([data-theme="midnight"]) .border-\[\#21262d\],

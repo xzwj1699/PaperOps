@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowLeft,
+  BookOpen,
   CheckCircle2,
-  ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  CircleDot,
   Clock,
   FileSearch,
   Filter,
@@ -53,6 +56,7 @@ interface IssuesViewProps {
   reviewRequests: ReviewRequest[]
   personas?: ReviewerPersona[]
   loading: boolean
+  pdfPaneOpen?: boolean
   agentStatus: AgentStatus | null
   commentsByTarget: Record<string, CommentCountSummary>
   focusIssueId?: string | null
@@ -74,6 +78,7 @@ interface IssuesViewProps {
   onSaveDistilledRule: (payload: CreateRulePayload) => Promise<void>
   onCommentsMutated: () => void
   onAgentAnswered: (hasLinkedPr: boolean) => void
+  onLinkedPrSeen?: (linkedPrIds: string[]) => void
   onToast: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onJumpToPdf: (
     page: number | null | undefined,
@@ -83,6 +88,19 @@ interface IssuesViewProps {
 
 const AI_SOURCES = new Set(['advisor', 'pc', 'de_ai'])
 
+function ThreadStatusIcon({ status }: { status: IssueStatus }) {
+  if (status === 'pr_ready') {
+    return <GitPullRequest className="h-4 w-4 shrink-0 text-indigo-400" />
+  }
+  if (status === 'resolved') {
+    return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+  }
+  if (status === 'dismissed') {
+    return <XCircle className="h-4 w-4 shrink-0 text-[#6e7681]" />
+  }
+  return <CircleDot className="h-4 w-4 shrink-0 text-emerald-400" />
+}
+
 export function IssuesView({
   repoId,
   issues,
@@ -91,6 +109,7 @@ export function IssuesView({
   reviewRequests,
   personas = [],
   loading,
+  pdfPaneOpen = false,
   agentStatus,
   commentsByTarget,
   focusIssueId,
@@ -108,6 +127,7 @@ export function IssuesView({
   onSaveDistilledRule,
   onCommentsMutated,
   onAgentAnswered,
+  onLinkedPrSeen,
   onToast,
   onJumpToPdf,
 }: IssuesViewProps) {
@@ -119,9 +139,13 @@ export function IssuesView({
   const [statusFilter, setStatusFilter] = useState<ThreadStatusFilter>('active')
   const [query, setQuery] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
+  const [activeIssueId, setActiveIssueId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [cancellingReqId, setCancellingReqId] = useState<string | null>(null)
+
+  const detailScrollRef = useRef<HTMLDivElement | null>(null)
+  const pdfPaneOpenRef = useRef(pdfPaneOpen)
+  pdfPaneOpenRef.current = pdfPaneOpen
 
   const threadIssues = useMemo(
     () => issues.filter((item) => getIssueKind(item) === 'thread'),
@@ -166,13 +190,15 @@ export function IssuesView({
   const [contextMap, setContextMap] = useState<Record<string, FileContextResponse>>({})
   const [contextLoading, setContextLoading] = useState<Record<string, boolean>>({})
   const [contextError, setContextError] = useState<Record<string, string>>({})
+  const contextMapRef = useRef(contextMap)
+  contextMapRef.current = contextMap
 
-  // Reset cached contexts if repo changes
+  // Reset cached contexts and active detail view if repo changes
   useEffect(() => {
     setContextMap({})
     setContextLoading({})
     setContextError({})
-    setExpandedIds(new Set())
+    setActiveIssueId(null)
     setSelectedIds(new Set())
   }, [repoId])
 
@@ -200,21 +226,33 @@ export function IssuesView({
     })
   }, [threadIssues, sourceFilter, aiSubFilter, severityFilter, statusFilter, query])
 
+  const activeIssue = useMemo(() => {
+    if (!activeIssueId) return null
+    return (
+      threadIssues.find((i) => i.id === activeIssueId) ??
+      issues.find((i) => i.id === activeIssueId) ??
+      null
+    )
+  }, [activeIssueId, threadIssues, issues])
+
   const loadIssueContext = useCallback(
-    async (issue: Issue, openPaneOnJump: boolean) => {
+    async (issue: Issue, openPaneOnJump: boolean, syncPdfIfOpen: boolean) => {
       const label = `${issue.file}:${issue.line_start}`
-      const cached = contextMap[issue.id]
+      const shouldJump = openPaneOnJump || syncPdfIfOpen
+      const cached = contextMapRef.current[issue.id]
       if (cached) {
-        const boxes = cached.highlight_boxes ?? []
-        const targetPage = boxes[0]?.page ?? cached.estimated_page
-        if (targetPage != null) {
-          onJumpToPdf(targetPage, {
-            openPane: openPaneOnJump,
-            label,
-            highlightBoxes: boxes,
-          })
-        } else if (openPaneOnJump) {
-          onJumpToPdf(null, { openPane: true, label, highlightBoxes: boxes })
+        if (shouldJump) {
+          const boxes = cached.highlight_boxes ?? []
+          const targetPage = boxes[0]?.page ?? cached.estimated_page
+          if (targetPage != null) {
+            onJumpToPdf(targetPage, {
+              openPane: openPaneOnJump,
+              label,
+              highlightBoxes: boxes,
+            })
+          } else if (openPaneOnJump) {
+            onJumpToPdf(null, { openPane: true, label, highlightBoxes: boxes })
+          }
         }
         return
       }
@@ -235,16 +273,18 @@ export function IssuesView({
           4,
         )
         setContextMap((prev) => ({ ...prev, [issue.id]: ctx }))
-        const boxes = ctx.highlight_boxes ?? []
-        const targetPage = boxes[0]?.page ?? ctx.estimated_page
-        if (targetPage != null) {
-          onJumpToPdf(targetPage, {
-            openPane: openPaneOnJump,
-            label,
-            highlightBoxes: boxes,
-          })
-        } else if (openPaneOnJump) {
-          onJumpToPdf(null, { openPane: true, label, highlightBoxes: boxes })
+        if (shouldJump) {
+          const boxes = ctx.highlight_boxes ?? []
+          const targetPage = boxes[0]?.page ?? ctx.estimated_page
+          if (targetPage != null) {
+            onJumpToPdf(targetPage, {
+              openPane: openPaneOnJump,
+              label,
+              highlightBoxes: boxes,
+            })
+          } else if (openPaneOnJump) {
+            onJumpToPdf(null, { openPane: true, label, highlightBoxes: boxes })
+          }
         }
       } catch (err) {
         setContextError((prev) => ({
@@ -258,26 +298,57 @@ export function IssuesView({
         setContextLoading((prev) => ({ ...prev, [issue.id]: false }))
       }
     },
-    [contextMap, onJumpToPdf, repoId],
+    [onJumpToPdf, repoId],
   )
 
-  // Auto-expand newly created issue from PDF Click-to-Annotate
+  // Open Detail View directly when focusIssueId arrives (e.g. PDF box comment or cross-tab jump)
   useEffect(() => {
     if (!focusIssueId) return
-    const target = threadIssues.find((i) => i.id === focusIssueId)
+    const target =
+      threadIssues.find((i) => i.id === focusIssueId) ??
+      issues.find((i) => i.id === focusIssueId)
     if (!target) return
-    setStatusFilter('active')
-    setSourceFilter('all')
-    setAiSubFilter('all')
-    setSeverityFilter('all')
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      next.add(target.id)
-      return next
-    })
-    void loadIssueContext(target, true)
+    setActiveIssueId(target.id)
     onClearFocusIssue?.()
-  }, [focusIssueId, threadIssues, loadIssueContext, onClearFocusIssue])
+  }, [focusIssueId, threadIssues, issues, onClearFocusIssue])
+
+  // Fetch context & non-intrusively sync Split PDF whenever active detail issue changes
+  useEffect(() => {
+    if (!activeIssue) return
+    detailScrollRef.current?.scrollTo({ top: 0 })
+    void loadIssueContext(activeIssue, false, pdfPaneOpenRef.current)
+  }, [activeIssue?.id, loadIssueContext])
+
+  // Escape key returns to List View when not editing text and no overlay/modal is open
+  useEffect(() => {
+    if (!activeIssueId) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      if (target) {
+        const tag = target.tagName
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return
+        }
+      }
+      if (
+        document.querySelector(
+          '[role="listbox"], [role="dialog"], [data-summon-review-modal], [data-rules-import-modal], [data-appearance-popover], [data-history-modal], [data-export-modal]',
+        )
+      ) {
+        return
+      }
+      e.preventDefault()
+      setActiveIssueId(null)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [activeIssueId])
 
   const allVisibleSelected =
     filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id))
@@ -299,26 +370,8 @@ export function IssuesView({
     })
   }
 
-  const toggleExpand = (issue: Issue) => {
-    const willExpand = !expandedIds.has(issue.id)
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      if (willExpand) next.add(issue.id)
-      else next.delete(issue.id)
-      return next
-    })
-    if (willExpand) {
-      void loadIssueContext(issue, false)
-    }
-  }
-
-  const handleLocatePdf = (issue: Issue) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      next.add(issue.id)
-      return next
-    })
-    void loadIssueContext(issue, true)
+  const openIssueDetail = (issue: Issue) => {
+    setActiveIssueId(issue.id)
   }
 
   const handleStatus = async (id: string, status: IssueStatus) => {
@@ -384,113 +437,115 @@ export function IssuesView({
     { id: 'all', label: t('threads.statusAll') },
   ]
 
-  const renderIssueRow = (issue: Issue) => {
-    const expanded = expandedIds.has(issue.id)
-    const selected = selectedIds.has(issue.id)
-    const isBusy = busyId === issue.id
-    const ctx = contextMap[issue.id]
-    const commentMeta = commentsByTarget[issue.id]
-    const linkedPrs = prsByIssueId.get(issue.id) ?? []
-    const hasOpenPr = linkedPrs.some((pr) => pr.status === 'open')
-    const linkedChanges = changesByIssueId.get(issue.id) ?? []
-    const appliedChangeCount = linkedChanges.filter((c) => c.status === 'applied').length
+  // =========================================================================
+  // View B: Dedicated Thread Detail Page (activeIssue !== null)
+  // =========================================================================
+  if (activeIssue) {
+    const ctx = contextMap[activeIssue.id]
+    const linkedPrs = prsByIssueId.get(activeIssue.id) ?? []
+    const linkedChanges = changesByIssueId.get(activeIssue.id) ?? []
+    const isBusy = busyId === activeIssue.id
+    const currentIdx = filtered.findIndex((i) => i.id === activeIssue.id)
+    const hasPrev = filtered.length > 0 && (currentIdx > 0 || (currentIdx === -1 && filtered.length > 0))
+    const hasNext =
+      filtered.length > 0 &&
+      ((currentIdx >= 0 && currentIdx < filtered.length - 1) ||
+        (currentIdx === -1 && filtered.length > 0))
+
+    const stepPrev = () => {
+      if (filtered.length === 0) return
+      if (currentIdx > 0) setActiveIssueId(filtered[currentIdx - 1].id)
+      else if (currentIdx === -1) setActiveIssueId(filtered[0].id)
+    }
+
+    const stepNext = () => {
+      if (filtered.length === 0) return
+      if (currentIdx >= 0 && currentIdx < filtered.length - 1) {
+        setActiveIssueId(filtered[currentIdx + 1].id)
+      } else if (currentIdx === -1) {
+        setActiveIssueId(filtered[0].id)
+      }
+    }
+
+    const trimmedRationale = (activeIssue.rationale ?? '').trim()
+    const trimmedTitle = (activeIssue.title ?? '').trim()
+    const showDescription = Boolean(trimmedRationale && trimmedRationale !== trimmedTitle)
 
     return (
       <div
-        key={issue.id}
-        data-issue-id={issue.id}
-        className={`transition ${selected ? 'bg-sky-500/[0.06]' : 'hover:bg-[#1c222d]/50'}`}
+        data-threads-view="true"
+        data-issue-detail={activeIssue.id}
+        className="flex h-full flex-col"
       >
-        <div className="flex items-start gap-3 px-4 py-3">
-          <input
-            type="checkbox"
-            checked={selected}
-            onChange={() => toggleSelect(issue.id)}
-            className="mt-1 h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-          />
-
-          <button
-            type="button"
-            onClick={() => toggleExpand(issue)}
-            className="mt-0.5 rounded p-0.5 text-[#8b949e] hover:bg-[#262c36] hover:text-[#e6edf3]"
-            aria-label="Expand thread context and comments"
-          >
-            {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          </button>
-
-          <div className="min-w-0 flex-1 cursor-pointer" onClick={() => toggleExpand(issue)}>
-            <div className="flex flex-wrap items-center gap-2">
-              <SeverityBadge severity={issue.severity} />
-              <SourceBadge source={issue.source} />
-              <span className="text-xs font-semibold text-[#e6edf3]">{issue.title}</span>
-              <IssueStatusBadge status={issue.status} />
-              {hasOpenPr && (
-                <span
-                  data-issue-open-pr-badge="true"
-                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200"
-                >
-                  <GitPullRequest className="h-2.5 w-2.5 text-indigo-300" />
-                  {t('issues.prPending')}
-                </span>
-              )}
-              {appliedChangeCount > 0 && (
-                <span
-                  data-issue-applied-badge="true"
-                  className="inline-flex items-center gap-1 rounded-full border border-teal-500/40 bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-200"
-                >
-                  <CheckCircle2 className="h-2.5 w-2.5 text-teal-300" />
-                  {t('changes.appliedPill', { n: appliedChangeCount })}
-                </span>
-              )}
-              {commentMeta && commentMeta.total > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                  <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
-                  {commentMeta.total}
-                </span>
-              )}
-              {commentMeta && commentMeta.pending > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                  <Clock className="h-2.5 w-2.5 animate-pulse" />
-                  {t('issues.pendingReply')}
-                </span>
-              )}
-            </div>
-
-            <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[#8b949e]">
-              <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[#c9d1d9]">
-                {issue.file}:{issue.line_start}
-                {issue.line_end > issue.line_start ? `-${issue.line_end}` : ''}
-              </span>
-              {ctx?.estimated_page != null && (
-                <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
-                  P.{ctx.estimated_page}
-                </span>
-              )}
-              {issue.rule_id && (
-                <span className="font-mono text-[10px] text-[#6e7681]">#{issue.rule_id}</span>
-              )}
-              <span className="line-clamp-1">{issue.rationale}</span>
-            </div>
-          </div>
-
-          {/* Crisp 3-Action Row Header */}
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {/* Top Detail Action & Navigation Bar */}
+        <div
+          data-issue-detail-header="true"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--po-border)] bg-[var(--po-bg-surface)] px-6 py-2.5"
+        >
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleLocatePdf(issue)}
-              title={t('overview.locatePdf')}
-              className="inline-flex items-center gap-1 rounded border border-purple-500/35 bg-purple-500/10 px-2 py-1 text-[11px] font-medium text-purple-200 hover:bg-purple-500/20"
+              data-issue-back-btn="true"
+              onClick={() => setActiveIssueId(null)}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 text-[var(--po-text-muted)]" />
+              {t('threads.backToList')}
+            </button>
+
+            {filtered.length > 0 && (
+              <div className="flex items-center gap-1 border-l border-[var(--po-border)] pl-2">
+                <button
+                  type="button"
+                  data-issue-prev-btn="true"
+                  disabled={!hasPrev}
+                  onClick={stepPrev}
+                  title={t('threads.prev')}
+                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{t('threads.prev')}</span>
+                </button>
+
+                <span
+                  data-issue-position="true"
+                  className="px-1.5 font-mono text-[11px] text-[var(--po-text-muted)]"
+                >
+                  {currentIdx >= 0 ? `${currentIdx + 1} / ${filtered.length}` : `— / ${filtered.length}`}
+                </span>
+
+                <button
+                  type="button"
+                  data-issue-next-btn="true"
+                  disabled={!hasNext}
+                  onClick={stepNext}
+                  title={t('threads.next')}
+                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <span className="hidden sm:inline">{t('threads.next')}</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-issue-detail-locate-pdf="true"
+              onClick={() => void loadIssueContext(activeIssue, true, true)}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/35 bg-purple-500/12 px-2.5 py-1 text-[11px] font-medium text-purple-200 transition hover:bg-purple-500/22"
             >
               <FileSearch className="h-3 w-3 text-purple-300" />
               {t('overview.locatePdf')}
             </button>
 
-            {issue.status !== 'resolved' ? (
+            {activeIssue.status !== 'resolved' ? (
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleStatus(issue.id, 'resolved')}
-                className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                onClick={() => void handleStatus(activeIssue.id, 'resolved')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/22 disabled:opacity-50"
               >
                 <CheckCircle2 className="h-3 w-3" />
                 {t('issues.resolve')}
@@ -499,60 +554,106 @@ export function IssuesView({
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleStatus(issue.id, 'open')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3]"
+                onClick={() => void handleStatus(activeIssue.id, 'open')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t('issues.reopen')}
               </button>
             )}
 
-            {issue.status !== 'dismissed' && (
+            {activeIssue.status !== 'dismissed' ? (
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void handleStatus(issue.id, 'dismissed')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                onClick={() => void handleStatus(activeIssue.id, 'dismissed')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-muted)] transition hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
               >
                 <XCircle className="h-3 w-3" />
                 {t('issues.dismiss')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleStatus(activeIssue.id, 'open')}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {t('issues.reopen')}
               </button>
             )}
           </div>
         </div>
 
-        {/* Expanded Full ±10-Line Context, Inline PRs, Change Receipts & Comment Thread */}
-        {expanded && (
-          <div className="space-y-3 border-t border-[#21262d] bg-[#0d1117]/70 px-10 py-3.5">
-            <div className="space-y-1">
-              <div className="text-[11px] font-semibold text-[#8b949e]">
-                {t('issues.rationale')}
+        {/* Dedicated Full-Width Detail Content */}
+        <div ref={detailScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <div className="space-y-4">
+            {/* Thread Header */}
+            <div className="space-y-2.5 border-b border-[#21262d] pb-4">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5">
+                  <ThreadStatusIcon status={activeIssue.status} />
+                </span>
+                <h2 className="min-w-0 flex-1 text-[15px] font-semibold leading-snug text-[#e6edf3]">
+                  {activeIssue.title}
+                </h2>
               </div>
-              <MarkdownBody
-                content={issue.rationale}
-                repoId={repoId}
-                compact
-                className="text-[#c9d1d9]"
-              />
+
+              <div className="flex flex-wrap items-center gap-2 pl-6.5 text-[11px]">
+                <IssueStatusBadge status={activeIssue.status} />
+                <SeverityBadge severity={activeIssue.severity} />
+                <SourceBadge source={activeIssue.source} />
+                <span className="rounded bg-[#161b22] px-1.5 py-0.5 font-mono text-[#c9d1d9] ring-1 ring-[#262c36]">
+                  {activeIssue.file}:{activeIssue.line_start}
+                  {activeIssue.line_end > activeIssue.line_start
+                    ? `-${activeIssue.line_end}`
+                    : ''}
+                </span>
+                {ctx?.section_title && (
+                  <span className="inline-flex items-center gap-1 rounded bg-[#161b22] px-1.5 py-0.5 text-[10px] text-[#8b949e] ring-1 ring-[#262c36]">
+                    <BookOpen className="h-2.5 w-2.5 text-sky-400" />
+                    {ctx.section_title}
+                  </span>
+                )}
+                {activeIssue.rule_id && (
+                  <span className="font-mono text-[10px] text-[#6e7681]">
+                    #{activeIssue.rule_id}
+                  </span>
+                )}
+              </div>
+
+              {showDescription && (
+                <div className="pl-6.5 pt-1">
+                  <MarkdownBody
+                    content={trimmedRationale}
+                    repoId={repoId}
+                    compact
+                    className="text-[#c9d1d9]"
+                  />
+                </div>
+              )}
             </div>
 
+            {/* 1. Target Source Snippet */}
             <ContextSnippetBox
               context={ctx}
-              loading={Boolean(contextLoading[issue.id])}
-              error={contextError[issue.id] ?? null}
-              fallbackFile={issue.file}
-              fallbackLineStart={issue.line_start}
-              fallbackSnippet={issue.snippet}
-              metaRight={`ID: ${issue.id}`}
+              loading={Boolean(contextLoading[activeIssue.id])}
+              error={contextError[activeIssue.id] ?? null}
+              fallbackFile={activeIssue.file}
+              fallbackLineStart={activeIssue.line_start}
+              fallbackSnippet={activeIssue.snippet}
+              metaRight={`ID: ${activeIssue.id}`}
               onJumpToPdf={(page) =>
                 onJumpToPdf(page, {
                   openPane: true,
-                  label: `${issue.file}:${issue.line_start}`,
+                  label: `${activeIssue.file}:${activeIssue.line_start}`,
                   highlightBoxes: ctx?.highlight_boxes ?? [],
                 })
               }
             />
 
+            {/* 2. Linked PR Proposals & Applied Change Receipts */}
             {linkedPrs.map((pr) => (
               <InlinePrCard
                 key={pr.id}
@@ -576,18 +677,121 @@ export function IssuesView({
               />
             ))}
 
+            {/* 3. Comment Thread */}
             <CommentThread
               repoId={repoId}
               targetType="issue"
-              targetId={issue.id}
+              targetId={activeIssue.id}
               agentStatus={agentStatus}
               onOpenPR={onOpenPR}
               onCommentsMutated={onCommentsMutated}
               onAgentAnswered={onAgentAnswered}
+              onLinkedPrSeen={onLinkedPrSeen}
               onToast={onToast}
             />
           </div>
-        )}
+        </div>
+      </div>
+    )
+  }
+
+  // =========================================================================
+  // View A: Compact GitHub-Style Issues List (activeIssueId === null)
+  // =========================================================================
+  const renderCompactRow = (issue: Issue) => {
+    const selected = selectedIds.has(issue.id)
+    const ctx = contextMap[issue.id]
+    const commentMeta = commentsByTarget[issue.id]
+    const linkedPrs = prsByIssueId.get(issue.id) ?? []
+    const hasOpenPr = linkedPrs.some((pr) => pr.status === 'open')
+    const linkedChanges = changesByIssueId.get(issue.id) ?? []
+    const appliedChangeCount = linkedChanges.filter((c) => c.status === 'applied').length
+
+    return (
+      <div
+        key={issue.id}
+        data-issue-row={issue.id}
+        data-issue-id={issue.id}
+        role="button"
+        tabIndex={0}
+        onClick={() => openIssueDetail(issue)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            openIssueDetail(issue)
+          }
+        }}
+        className={`group flex cursor-pointer items-center gap-3 px-4 py-3 transition ${
+          selected ? 'bg-sky-500/[0.07]' : 'hover:bg-[#1c222d]/60'
+        }`}
+      >
+        <input
+          type="checkbox"
+          checked={selected}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => toggleSelect(issue.id)}
+          aria-label={`Select thread ${issue.title}`}
+          className="h-3.5 w-3.5 shrink-0 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
+        />
+
+        <ThreadStatusIcon status={issue.status} />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-[13px] font-semibold text-[#e6edf3] transition group-hover:text-sky-300">
+              {issue.title}
+            </span>
+            {hasOpenPr && (
+              <span
+                data-issue-open-pr-badge="true"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200"
+              >
+                <GitPullRequest className="h-2.5 w-2.5 text-indigo-300" />
+                {t('issues.prPending')}
+              </span>
+            )}
+            {appliedChangeCount > 0 && (
+              <span
+                data-issue-applied-badge="true"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-teal-500/40 bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-200"
+              >
+                <CheckCircle2 className="h-2.5 w-2.5 text-teal-300" />
+                {t('changes.appliedPill', { n: appliedChangeCount })}
+              </span>
+            )}
+            {commentMeta && commentMeta.pending > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                <Clock className="h-2.5 w-2.5 animate-pulse" />
+                {t('issues.pendingReply')}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
+            <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+              {issue.file}:{issue.line_start}
+              {issue.line_end > issue.line_start ? `-${issue.line_end}` : ''}
+            </span>
+            {ctx?.estimated_page != null && (
+              <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
+                P.{ctx.estimated_page}
+              </span>
+            )}
+            <SeverityBadge severity={issue.severity} />
+            <SourceBadge source={issue.source} />
+            {issue.status !== 'open' && <IssueStatusBadge status={issue.status} />}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          {commentMeta && commentMeta.total > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
+              <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
+              {commentMeta.total}
+            </span>
+          )}
+          <ChevronRight className="h-4 w-4 text-[#6e7681] transition group-hover:translate-x-0.5 group-hover:text-[#c9d1d9]" />
+        </div>
       </div>
     )
   }
@@ -596,7 +800,7 @@ export function IssuesView({
   const isWatcherLive = Boolean(agentStatus?.watcher_connected)
 
   return (
-    <div data-threads-view="true" className="flex h-full flex-col">
+    <div data-threads-view="true" data-threads-list="true" className="flex h-full flex-col">
       {/* Clean Filter Header */}
       <div className="space-y-3 border-b border-[#262c36] bg-[#161b22]/80 px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -628,7 +832,7 @@ export function IssuesView({
           </div>
         </div>
 
-        {/* 3 Crystal-Clear Source Pills + Compact Severity & Status */}
+        {/* Source Pills + Compact Severity & Status */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px]">
           <div data-thread-source-pills="true" className="flex flex-wrap items-center gap-1">
             <Filter className="mr-1 h-3.5 w-3.5 text-[#8b949e]" />
@@ -711,7 +915,7 @@ export function IssuesView({
         )}
       </div>
 
-      {/* Threads Content */}
+      {/* Threads List Content */}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
         {/* Live Pending AI Deep Review Request Banner(s) */}
         {pendingReviewRequests.length > 0 && (
@@ -848,9 +1052,8 @@ export function IssuesView({
                 aria-label="Select all visible threads"
               />
               <span className="flex-1">{t('issues.tableHeader')}</span>
-              <span>{t('issues.actions')}</span>
             </div>
-            <div className="divide-y divide-[#21262d]">{filtered.map(renderIssueRow)}</div>
+            <div className="divide-y divide-[#21262d]">{filtered.map(renderCompactRow)}</div>
           </div>
         )}
       </div>
