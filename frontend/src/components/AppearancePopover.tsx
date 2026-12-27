@@ -128,7 +128,7 @@ export function AppearancePopover({
         left: `${coords.left}px`,
         width: `${coords.width}px`,
       }}
-      className="z-50 max-h-[calc(100vh-76px)] overflow-y-auto rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+      className="z-[400] max-h-[calc(100vh-76px)] overflow-y-auto rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#262c36] px-4 py-3">

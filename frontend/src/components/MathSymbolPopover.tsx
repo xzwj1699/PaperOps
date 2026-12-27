@@ -171,7 +171,7 @@ export function MathSymbolPopover({
         left: `${coords.left}px`,
         width: `${coords.width}px`,
       }}
-      className="z-50 overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
+      className="z-[400] overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] shadow-2xl"
     >
       {/* Search Header */}
       <div className="flex items-center gap-2 border-b border-[#262c36] bg-[#11161f] px-3 py-2">

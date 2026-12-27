@@ -2016,7 +2016,7 @@ export function WriteView({
                     top: `${envMenuCoords.top}px`,
                     left: `${envMenuCoords.left}px`,
                   }}
-                  className="z-50 w-44 overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl"
+                  className="z-[400] w-44 overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl"
                 >
                   {(
                     [
@@ -2161,7 +2161,7 @@ export function WriteView({
       {renameTarget && (
         <div
           data-write-rename-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) setRenameTarget(null)
           }}
@@ -2246,7 +2246,7 @@ export function WriteView({
       {deleteTarget && (
         <div
           data-write-delete-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) setDeleteTarget(null)
           }}
@@ -2312,7 +2312,7 @@ export function WriteView({
       {uploadConflict && (
         <div
           data-write-conflict-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
           onClick={(e) => {
             if (e.target === e.currentTarget) setUploadConflict(null)
           }}

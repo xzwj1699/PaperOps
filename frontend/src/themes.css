@@ -509,6 +509,19 @@
    Native PaperOps CodeMirror 6 Find & Replace Panel (.cm-panel.cm-search)
    Zero browser-default button gradients, zero default blue focus rings
    ========================================================================== */
+.cm-editor {
+  isolation: isolate;
+}
+
+.cm-editor .cm-panels {
+  z-index: 20 !important;
+}
+
+.cm-editor .cm-tooltip,
+.cm-editor .cm-tooltip-autocomplete {
+  z-index: 30 !important;
+}
+
 .cm-editor .cm-panels.cm-panels-top {
   border-bottom: 1px solid var(--po-border);
   background-color: var(--po-bg-surface);

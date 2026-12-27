@@ -23,7 +23,7 @@ export function ToastContainer({
   if (toasts.length === 0) return null
 
   return (
-    <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex max-w-md flex-col gap-2">
+    <div className="pointer-events-none fixed right-5 bottom-5 z-[600] flex max-w-md flex-col gap-2">
       {toasts.map((t) => {
         const icon =
           t.type === 'success' ? (
