@@ -1,12 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   BookMarked,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  EyeOff,
   FileArchive,
   FileSearch,
-  FileText,
+  FileWarning,
   Globe,
   Hammer,
   Loader2,
@@ -19,12 +20,20 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import { IssueStatusBadge, SeverityBadge, SourceBadge } from '../components/Badge'
+import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect'
 import { MarkdownBody } from '../components/MarkdownBody'
 import { useI18n } from '../i18n'
-import type { CompileReport, HighlightBox, Issue, IssueStatus } from '../types'
+import type {
+  CompileReport,
+  HighlightBox,
+  Issue,
+  IssueStatus,
+  PdfFormatCheckItem,
+  PdfFormatCheckResponse,
+} from '../types'
 import { getIssueKind } from '../utils/issueKind'
 
-type ChecksSubTab = 'style' | 'bib' | 'anon'
+type ChecksSubTab = 'format' | 'anon' | 'bib' | 'style'
 
 interface BibAnonViewProps {
   repoId: string
@@ -62,14 +71,60 @@ export function BibAnonView({
   onOpenExport,
   onJumpToPdf,
 }: BibAnonViewProps) {
-  const { t } = useI18n()
-  const [activeSubTab, setActiveSubTab] = useState<ChecksSubTab>('style')
+  const { lang, t } = useI18n()
+  const [activeSubTab, setActiveSubTab] = useState<ChecksSubTab>('format')
   const [showResolved, setShowResolved] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [expandedCheckIds, setExpandedCheckIds] = useState<Set<string>>(new Set())
   const [busyId, setBusyId] = useState<string | null>(null)
   const [mutingRuleId, setMutingRuleId] = useState<string | null>(null)
   const [locatingId, setLocatingId] = useState<string | null>(null)
+
+  // Local HotCRP/banal PDF format check state
+  const [formatPreset, setFormatPreset] = useState<string>('')
+  const [formatReport, setFormatReport] = useState<PdfFormatCheckResponse | null>(null)
+  const [loadingFormat, setLoadingFormat] = useState(false)
+
+  const loadFormatCheck = useCallback(
+    async (presetOverride?: string) => {
+      if (!repoId) return
+      setLoadingFormat(true)
+      try {
+        const res = await api.getPdfFormatCheck(repoId, {
+          preset: presetOverride || undefined,
+        })
+        setFormatReport(res)
+        if (!presetOverride && res.preset?.id) {
+          setFormatPreset(res.preset.id)
+        }
+      } catch {
+        setFormatReport(null)
+      } finally {
+        setLoadingFormat(false)
+      }
+    },
+    [repoId],
+  )
+
+  // Reset preset and fetch when switching repos or after a fresh compile
+  useEffect(() => {
+    setFormatPreset('')
+    void loadFormatCheck('')
+  }, [repoId, compile?.compiled_at, loadFormatCheck])
+
+  const handlePresetChange = (nextPreset: string) => {
+    setFormatPreset(nextPreset)
+    void loadFormatCheck(nextPreset)
+  }
+
+  const handleRunAllChecks = async () => {
+    await Promise.all([onRunAudit(), loadFormatCheck(formatPreset)])
+  }
+
+  const handleCompileAndRecheck = async () => {
+    await onCompile()
+    await loadFormatCheck(formatPreset)
+  }
 
   const checkIssues = useMemo(
     () => issues.filter((i) => getIssueKind(i) === 'check'),
@@ -85,7 +140,7 @@ export function BibAnonView({
     }
   }, [checkIssues])
 
-  const { styleChecks, bibChecks, anonChecks, arxivUpgrades, ruleGroups } = useMemo(() => {
+  const { bibChecks, anonChecks, arxivUpgrades, ruleGroups } = useMemo(() => {
     const visible = showResolved
       ? checkIssues
       : checkIssues.filter((i) => i.status === 'open' || i.status === 'pr_ready')
@@ -118,13 +173,23 @@ export function BibAnonView({
       .sort((a, b) => b.items.length - a.items.length)
 
     return {
-      styleChecks: style,
       bibChecks: bib,
       anonChecks: anon,
       arxivUpgrades: arxiv,
       ruleGroups: groups,
     }
   }, [checkIssues, showResolved])
+
+  const presetOptions = useMemo<CustomSelectOption[]>(() => {
+    const list = formatReport?.presets ?? []
+    return list.map((p) => ({
+      value: p.id,
+      label: lang === 'en' ? p.name : p.name_zh,
+    }))
+  }, [formatReport?.presets, lang])
+
+  const formatIssueCount =
+    (formatReport?.summary?.fail_count ?? 0) + (formatReport?.summary?.warn_count ?? 0)
 
   const handleStatus = async (id: string, status: IssueStatus) => {
     setBusyId(id)
@@ -192,21 +257,25 @@ export function BibAnonView({
       <div
         key={issue.id}
         data-check-issue-id={issue.id}
-        className="rounded-lg border border-[#262c36] bg-[#161b22] p-4 transition hover:border-[#3c4452]"
+        className="rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)] p-4 transition hover:border-[var(--po-border-strong)]"
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <SeverityBadge severity={issue.severity} />
-              <span className="text-xs font-semibold text-[#e6edf3]">{issue.title}</span>
+              <span className="text-xs font-semibold text-[var(--po-text-primary)]">
+                {issue.title}
+              </span>
               <IssueStatusBadge status={issue.status} />
             </div>
-            <div className="flex items-center gap-2 font-mono text-[11px] text-[#8b949e]">
+            <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--po-text-muted)]">
               <span>
                 {issue.file}:{issue.line_start}
                 {issue.line_end > issue.line_start ? `-${issue.line_end}` : ''}
               </span>
-              {issue.rule_id && <span className="text-[#6e7681]">#{issue.rule_id}</span>}
+              {issue.rule_id && (
+                <span className="text-[var(--po-text-faint)]">#{issue.rule_id}</span>
+              )}
             </div>
           </div>
 
@@ -229,7 +298,7 @@ export function BibAnonView({
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleStatus(issue.id, 'dismissed')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-1 text-[11px] text-[var(--po-text-muted)] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
               >
                 <XCircle className="h-3 w-3" />
                 {t('checks.ignore')}
@@ -239,7 +308,7 @@ export function BibAnonView({
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleStatus(issue.id, 'open')}
-                className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3] disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-1 text-[11px] text-[var(--po-text-muted)] hover:text-[var(--po-text-primary)] disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t('checks.restore')}
@@ -249,11 +318,16 @@ export function BibAnonView({
         </div>
 
         <div className="mt-2.5">
-          <MarkdownBody content={issue.rationale} repoId={repoId} compact className="text-[#c9d1d9]" />
+          <MarkdownBody
+            content={issue.rationale}
+            repoId={repoId}
+            compact
+            className="text-[var(--po-text-secondary)]"
+          />
         </div>
 
         {issue.snippet && (
-          <pre className="mt-2.5 overflow-x-auto rounded-md border border-[#262c36] bg-[#0d1117] p-2.5 font-mono text-[11px] leading-relaxed text-[#c9d1d9]">
+          <pre className="mt-2.5 overflow-x-auto rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--po-text-secondary)]">
             {issue.snippet}
           </pre>
         )}
@@ -261,255 +335,449 @@ export function BibAnonView({
     )
   }
 
+  const renderFormatRow = (item: PdfFormatCheckItem) => {
+    const statusIcon =
+      item.status === 'pass' ? (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+      ) : item.status === 'warn' ? (
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+      ) : (
+        <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+      )
+
+    const actualText = lang === 'en' ? item.actual : item.actual_zh || item.actual
+    const expectedText = lang === 'en' ? item.expected : item.expected_zh || item.expected
+    const detailText = lang === 'en' ? item.detail : item.detail_zh
+
+    return (
+      <div
+        key={item.id}
+        data-format-check-id={item.id}
+        data-format-check-status={item.status}
+        className={`flex flex-col gap-2 px-4 py-3 transition ${
+          item.status === 'fail'
+            ? 'bg-rose-500/[0.04]'
+            : item.status === 'warn'
+              ? 'bg-amber-500/[0.04]'
+              : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            {statusIcon}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--po-text-primary)]">
+                  {lang === 'en' ? item.label : item.label_zh}
+                </span>
+                <span
+                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${
+                    item.status === 'pass'
+                      ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                      : item.status === 'warn'
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                        : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                  }`}
+                >
+                  {actualText}
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--po-text-faint)]">
+                  {lang === 'en' ? `req: ${expectedText}` : `要求: ${expectedText}`}
+                </span>
+              </div>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--po-text-secondary)]">
+                {detailText}
+              </p>
+
+              {item.culprit_files && item.culprit_files.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {item.culprit_files.map((f) => (
+                    <code
+                      key={f}
+                      className="rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-rose-400"
+                    >
+                      {f}
+                    </code>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {item.pages && item.pages.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              {item.pages.slice(0, 5).map((pno) => (
+                <button
+                  key={pno}
+                  type="button"
+                  onClick={() =>
+                    onJumpToPdf(pno, {
+                      openPane: true,
+                      label: `${lang === 'en' ? item.label : item.label_zh} · P.${pno}`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--po-text-secondary)] transition hover:border-[var(--po-accent)] hover:text-[var(--po-accent-text)]"
+                >
+                  P.{pno}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const tabs: Array<{
+    id: ChecksSubTab
+    label: string
+    count: number
+    allClear: boolean
+  }> = [
+    {
+      id: 'format',
+      label: lang === 'en' ? 'PDF Format (HotCRP)' : 'PDF 格式合规',
+      count: formatIssueCount,
+      allClear: Boolean(formatReport?.available && formatReport.summary?.passed),
+    },
+    {
+      id: 'anon',
+      label: t('checks.tabAnon'),
+      count: openCounts.anon,
+      allClear: openCounts.anon === 0,
+    },
+    {
+      id: 'bib',
+      label: t('checks.tabBib'),
+      count: openCounts.bib,
+      allClear: openCounts.bib === 0,
+    },
+    {
+      id: 'style',
+      label: t('checks.tabStyle'),
+      count: openCounts.style,
+      allClear: openCounts.style === 0,
+    },
+  ]
+
   return (
-    <div data-checks-view="true" className="space-y-5 p-6">
-      {/* Top Hero Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#262c36] bg-gradient-to-r from-[#161b22] via-[#161b22] to-emerald-950/25 px-5 py-4">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-[#e6edf3]">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          {t('checks.title')}
-        </h2>
-
+    <div data-checks-view="true" className="space-y-4 p-5">
+      {/* Row 1: Calm Single-Line Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[#8b949e]">
-            <input
-              type="checkbox"
-              checked={showResolved}
-              onChange={(e) => setShowResolved(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-            />
-            {t('bib.showResolved')}
-          </label>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--po-text-primary)]">
+            <ShieldCheck className="h-4 w-4 text-[var(--po-accent)]" />
+            {t('checks.title')}
+          </h2>
 
+          {presetOptions.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              <CustomSelect
+                size="xs"
+                value={formatPreset || formatReport?.preset?.id || 'generic'}
+                onChange={handlePresetChange}
+                options={presetOptions}
+                dataTestId="checks-format-preset"
+                menuMinWidth={260}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           {onOpenExport && (
             <button
               type="button"
               data-checks-export-btn="true"
               onClick={onOpenExport}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
             >
-              <FileArchive className="h-3.5 w-3.5 text-emerald-400" />
+              <FileArchive className="h-3.5 w-3.5 text-emerald-500" />
               {t('topbar.exportZip')}
             </button>
           )}
 
           <button
             type="button"
-            disabled={runningAudit}
-            onClick={() => void onRunAudit()}
-            className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-sky-500 disabled:opacity-60"
+            disabled={runningAudit || loadingFormat}
+            onClick={() => void handleRunAllChecks()}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:opacity-60"
           >
-            {runningAudit ? (
+            {runningAudit || loadingFormat ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <ScanSearch className="h-3.5 w-3.5" />
             )}
-            {runningAudit ? t('checks.runningAudit') : t('checks.runAudit')}
+            {runningAudit || loadingFormat ? t('checks.runningAudit') : t('checks.runAudit')}
           </button>
         </div>
       </div>
 
-      {/* 4 Crisp CI Status Chips (auto-fit responsive grid prevents squishing when Split PDF is open) */}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(175px,1fr))] gap-3">
-        {/* Chip 1: LaTeX & Style */}
-        <button
-          type="button"
-          data-checks-chip="style"
-          onClick={() => setActiveSubTab('style')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeSubTab === 'style'
-              ? 'border-sky-500/50 bg-[#18202c] ring-1 ring-sky-500/30'
-              : 'border-[#262c36] bg-[#161b22] hover:border-[#3c4452]'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('checks.chipStyle')}</span>
-            <Package className="h-4 w-4 text-amber-400" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span
-              className={`text-2xl font-bold ${
-                openCounts.style > 0 ? 'text-amber-300' : 'text-emerald-400'
-              }`}
-            >
-              {openCounts.style}
-            </span>
-            <span className="text-[11px] text-[#8b949e]">
-              {openCounts.style === 0
-                ? t('checks.passed')
-                : t('checks.openItems', { n: openCounts.style })}
-            </span>
-          </div>
-        </button>
-
-        {/* Chip 2: BibTeX */}
-        <button
-          type="button"
-          data-checks-chip="bib"
-          onClick={() => setActiveSubTab('bib')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeSubTab === 'bib'
-              ? 'border-cyan-500/50 bg-[#142029] ring-1 ring-cyan-500/30'
-              : 'border-[#262c36] bg-[#161b22] hover:border-[#3c4452]'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('checks.chipBib')}</span>
-            <BookMarked className="h-4 w-4 text-cyan-400" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span
-              className={`text-2xl font-bold ${
-                openCounts.bib > 0 ? 'text-cyan-300' : 'text-emerald-400'
-              }`}
-            >
-              {openCounts.bib}
-            </span>
-            <span className="text-[11px] text-[#8b949e]">
-              {openCounts.bib === 0
-                ? t('checks.passed')
-                : t('checks.openItems', { n: openCounts.bib })}
-            </span>
-          </div>
-        </button>
-
-        {/* Chip 3: Double-Blind Anonymity */}
-        <button
-          type="button"
-          data-checks-chip="anon"
-          onClick={() => setActiveSubTab('anon')}
-          className={`rounded-xl border p-3.5 text-left transition ${
-            activeSubTab === 'anon'
-              ? 'border-rose-500/50 bg-[#24161c] ring-1 ring-rose-500/30'
-              : 'border-[#262c36] bg-[#161b22] hover:border-[#3c4452]'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('checks.chipAnon')}</span>
-            <EyeOff className="h-4 w-4 text-rose-400" />
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span
-              className={`text-2xl font-bold ${
-                openCounts.anon > 0 ? 'text-rose-400' : 'text-emerald-400'
-              }`}
-            >
-              {openCounts.anon}
-            </span>
-            <span className="text-[11px] text-[#8b949e]">
-              {openCounts.anon === 0 ? t('bib.anonPass') : t('bib.anonWarn')}
-            </span>
-          </div>
-        </button>
-
-        {/* Chip 4: PDF Layout */}
+      {/* Row 2: Unified Calm Segmented Tabs + Contextual Right Action */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--po-border)] pb-3">
         <div
-          data-checks-chip="pdf"
-          className="rounded-xl border border-[#262c36] bg-[#161b22] p-3.5"
+          role="tablist"
+          className="po-select-segmented inline-flex flex-wrap items-center rounded-lg p-0.5 text-xs"
         >
-          <div className="flex items-center justify-between text-xs text-[#8b949e]">
-            <span>{t('checks.chipPdf')}</span>
-            <FileText className="h-4 w-4 text-purple-400" />
-          </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-baseline gap-2">
-              <span className="shrink-0 whitespace-nowrap text-2xl font-bold text-[#e6edf3]">
-                {compile?.pages != null ? `${compile.pages}p` : '—'}
-              </span>
-              {compile ? (
-                <span
-                  className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                    compile.overfull_count > 0
-                      ? 'bg-amber-500/15 text-amber-300'
-                      : 'bg-emerald-500/15 text-emerald-300'
-                  }`}
-                >
-                  {compile.overfull_count} ovf
-                </span>
-              ) : (
-                <span className="whitespace-nowrap text-[11px] text-[#8b949e]">
-                  {t('checks.pdfNotCompiled')}
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              disabled={compiling}
-              onClick={() => void onCompile()}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[10px] font-medium text-[#c9d1d9] hover:border-purple-500/50 hover:text-purple-200 disabled:opacity-50"
-            >
-              {compiling ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Hammer className="h-3 w-3 text-purple-300" />
-              )}
-              {t('checks.pdfCompileNow')}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 3 Sub-Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#262c36] pb-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'style', label: t('checks.tabStyle'), count: styleChecks.length },
-              { id: 'bib', label: t('checks.tabBib'), count: bibChecks.length },
-              { id: 'anon', label: t('checks.tabAnon'), count: anonChecks.length },
-            ] as const
-          ).map((tab) => {
+          {tabs.map((tab) => {
             const active = activeSubTab === tab.id
             return (
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 data-checks-tab={tab.id}
                 onClick={() => setActiveSubTab(tab.id)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                  active
-                    ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-sky-500/45'
-                    : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 font-medium transition ${
+                  active ? 'po-select-seg-active' : 'po-select-seg-idle'
                 }`}
               >
                 <span>{tab.label}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                    active ? 'bg-sky-500/20 text-sky-200' : 'bg-[#21262d] text-[#8b949e]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
+                {tab.count > 0 ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold ${
+                      active
+                        ? 'bg-amber-500/20 text-amber-400'
+                        : 'bg-[var(--po-bg-elevated)] text-[var(--po-text-muted)]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                ) : tab.allClear ? (
+                  <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                ) : null}
               </button>
             )
           })}
         </div>
 
-        {activeSubTab === 'bib' && (
-          <button
-            type="button"
-            disabled={runningDblp}
-            onClick={() => void onRunDblpAudit()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-cyan-500 disabled:opacity-60"
-          >
-            {runningDblp ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Globe className="h-3.5 w-3.5" />
-            )}
-            {runningDblp ? t('bib.runningDblp') : t('bib.runDblp')}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {activeSubTab === 'format' && (
+            <button
+              type="button"
+              disabled={compiling}
+              onClick={() => void handleCompileAndRecheck()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)] disabled:opacity-50"
+            >
+              {compiling ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Hammer className="h-3 w-3 text-purple-400" />
+              )}
+              {lang === 'en' ? 'Recompile PDF' : '重新编译 PDF'}
+            </button>
+          )}
+
+          {activeSubTab !== 'format' && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--po-text-muted)]">
+              <input
+                type="checkbox"
+                checked={showResolved}
+                onChange={(e) => setShowResolved(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-[var(--po-border-strong)] accent-sky-500"
+              />
+              {t('bib.showResolved')}
+            </label>
+          )}
+
+          {activeSubTab === 'bib' && (
+            <button
+              type="button"
+              disabled={runningDblp}
+              onClick={() => void onRunDblpAudit()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-60"
+            >
+              {runningDblp ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Globe className="h-3 w-3 text-cyan-500" />
+              )}
+              {runningDblp ? t('bib.runningDblp') : t('bib.runDblp')}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Sub-Tab 1: LaTeX & Style Rule Groups */}
+      {/* Tab 1: Local HotCRP/banal PDF Format Compliance */}
+      {activeSubTab === 'format' && (
+        <div data-checks-format-panel="true" className="space-y-3">
+          {loadingFormat && !formatReport ? (
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-4 py-6 text-xs text-[var(--po-text-muted)]">
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--po-accent)]" />
+              {lang === 'en' ? 'Inspecting PDF format (HotCRP checks)...' : '正在检查 PDF 格式规范...'}
+            </div>
+          ) : !formatReport || !formatReport.available ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-6 py-10 text-center">
+              <FileWarning className="h-6 w-6 text-amber-500" />
+              <div className="text-xs font-medium text-[var(--po-text-primary)]">
+                {formatReport?.error ||
+                  (lang === 'en'
+                    ? 'No compiled PDF found yet.'
+                    : '尚未找到已编译的 PDF 文件。')}
+              </div>
+              <button
+                type="button"
+                disabled={compiling}
+                onClick={() => void handleCompileAndRecheck()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {compiling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Hammer className="h-3.5 w-3.5" />
+                )}
+                {lang === 'en' ? 'Compile PDF & Check' : '编译 PDF 并检查'}
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Crisp 1-Line Verdict & Metrics Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-4 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {formatReport.summary?.passed ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                  ) : (formatReport.summary?.fail_count ?? 0) > 0 ? (
+                    <XCircle className="h-4 w-4 shrink-0 text-rose-500" />
+                  ) : (
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--po-text-primary)]">
+                      {formatReport.summary?.passed
+                        ? lang === 'en'
+                          ? `All ${formatReport.summary.pass_count} format checks passed`
+                          : `全部 ${formatReport.summary.pass_count} 项格式检查通过`
+                        : lang === 'en'
+                          ? `${formatReport.summary?.fail_count ?? 0} error(s), ${formatReport.summary?.warn_count ?? 0} warning(s)`
+                          : `${formatReport.summary?.fail_count ?? 0} 项不合规 · ${formatReport.summary?.warn_count ?? 0} 项警告`}
+                    </div>
+                    {formatReport.preset && (
+                      <div className="mt-0.5 text-[11px] text-[var(--po-text-muted)]">
+                        {lang === 'en' ? formatReport.preset.notes : formatReport.preset.notes_zh}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {formatReport.summary && (
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[var(--po-text-secondary)]">
+                    <span className="rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2 py-0.5">
+                      {formatReport.summary.total_pages}p
+                    </span>
+                    {formatReport.summary.body_font_size != null && (
+                      <span className="rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2 py-0.5">
+                        {formatReport.summary.body_font_size.toFixed(1)}pt
+                        {formatReport.summary.median_leading != null
+                          ? ` / ${formatReport.summary.median_leading.toFixed(1)}pt`
+                          : ''}
+                      </span>
+                    )}
+                    <span className="rounded-md border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2 py-0.5">
+                      {formatReport.summary.file_mb.toFixed(2)} MB
+                    </span>
+                    {compile && (
+                      <span
+                        className={`rounded-md border px-2 py-0.5 ${
+                          compile.overfull_count > 0
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                            : 'border-[var(--po-border)] bg-[var(--po-bg-canvas)]'
+                        }`}
+                      >
+                        {compile.overfull_count} ovf
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Clean Checklist */}
+              <div className="divide-y divide-[var(--po-border)] overflow-hidden rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)]">
+                {[...formatReport.checks]
+                  .sort((a, b) => {
+                    const rank = { fail: 0, warn: 1, pass: 2 }
+                    return rank[a.status] - rank[b.status]
+                  })
+                  .map(renderFormatRow)}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Tab 2: Double-Blind Anonymity */}
+      {activeSubTab === 'anon' && (
+        <div className="space-y-3">
+          {anonChecks.length > 0 && (
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => onGeneratePRPrompt(anonChecks.map((i) => i.id))}
+                className="text-[11px] font-medium text-[var(--po-accent-text)] hover:underline"
+              >
+                {t('issues.bulkPrBtn', { n: anonChecks.length })} →
+              </button>
+            </div>
+          )}
+
+          {anonChecks.length === 0 ? (
+            <div className="flex items-center gap-2.5 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-4 py-4 text-xs text-[var(--po-text-secondary)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              <span>{t('bib.anonPass')}</span>
+            </div>
+          ) : (
+            <div className="space-y-2.5">{anonChecks.map(renderIssueCard)}</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: BibTeX & DBLP */}
+      {activeSubTab === 'bib' && (
+        <div className="space-y-3">
+          {(arxivUpgrades.length > 0 || bibChecks.length > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--po-text-muted)]">
+              <div className="flex items-center gap-2">
+                <BookMarked className="h-3.5 w-3.5 text-cyan-500" />
+                <span>
+                  {t('bib.bibIssues')}:{' '}
+                  <strong className="text-[var(--po-text-primary)]">{bibChecks.length}</strong>
+                </span>
+                {arxivUpgrades.length > 0 && (
+                  <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-400">
+                    {t('bib.arxivUpgrades')}: {arxivUpgrades.length}
+                  </span>
+                )}
+              </div>
+              {bibChecks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onGeneratePRPrompt(bibChecks.map((i) => i.id))}
+                  className="text-[11px] font-medium text-[var(--po-accent-text)] hover:underline"
+                >
+                  {t('issues.bulkPrBtn', { n: bibChecks.length })} →
+                </button>
+              )}
+            </div>
+          )}
+
+          {bibChecks.length === 0 ? (
+            <div className="flex items-center gap-2.5 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-4 py-4 text-xs text-[var(--po-text-secondary)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              <span>{t('checks.passed')}</span>
+            </div>
+          ) : (
+            <div className="space-y-2.5">{bibChecks.map(renderIssueCard)}</div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: LaTeX & Style Rule Groups */}
       {activeSubTab === 'style' && (
         <div className="space-y-2.5">
           {ruleGroups.length === 0 ? (
-            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-4 text-xs text-emerald-300">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>{t('checks.styleEmpty')}</p>
+            <div className="flex items-center gap-2.5 rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-4 py-4 text-xs text-[var(--po-text-secondary)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              <span>{t('checks.styleEmpty')}</span>
             </div>
           ) : (
             ruleGroups.map((group) => {
@@ -519,28 +787,28 @@ export function BibAnonView({
                 <div
                   key={group.ruleId}
                   data-rule-group={group.ruleId}
-                  className="overflow-hidden rounded-xl border border-[#262c36] bg-[#131820]"
+                  className="overflow-hidden rounded-xl border border-[var(--po-border)] bg-[var(--po-bg-surface)]"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 hover:bg-[#1a202c]/70">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 hover:bg-[var(--po-bg-hover)]">
                     <button
                       type="button"
                       onClick={() => toggleGroup(group.ruleId)}
                       className="flex min-w-[220px] flex-1 items-start gap-2.5 text-left"
                     >
                       {isGroupOpen ? (
-                        <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                        <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-[var(--po-accent)]" />
                       ) : (
-                        <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-[#8b949e]" />
+                        <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--po-text-muted)]" />
                       )}
-                      <Package className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <Package className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--po-text-muted)]" />
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <code className="break-all rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-xs font-semibold text-amber-200">
+                          <code className="break-all rounded border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-1.5 py-0.5 font-mono text-xs font-semibold text-[var(--po-text-primary)]">
                             {group.ruleId}
                           </code>
                           <span
                             data-rule-count-pill="true"
-                            className="shrink-0 whitespace-nowrap rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#e6edf3]"
+                            className="shrink-0 whitespace-nowrap rounded-full border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--po-text-primary)]"
                           >
                             {t('issues.itemsCount', { n: group.items.length })}
                           </span>
@@ -548,7 +816,7 @@ export function BibAnonView({
                           <SeverityBadge severity={group.severity} />
                         </div>
                         {group.sampleTitle && (
-                          <p className="truncate text-[11px] text-[#8b949e]">
+                          <p className="truncate text-[11px] text-[var(--po-text-muted)]">
                             {group.sampleTitle}
                           </p>
                         )}
@@ -559,7 +827,7 @@ export function BibAnonView({
                       <button
                         type="button"
                         onClick={() => toggleGroup(group.ruleId)}
-                        className="shrink-0 whitespace-nowrap rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] hover:bg-[#2a313c]"
+                        className="shrink-0 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)]"
                       >
                         {isGroupOpen ? t('issues.collapseGroup') : t('issues.expandGroup')}
                       </button>
@@ -568,7 +836,7 @@ export function BibAnonView({
                         data-mute-rule={group.ruleId}
                         disabled={isMuting}
                         onClick={() => void handleMuteRuleClick(group.ruleId)}
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20 disabled:opacity-50"
                       >
                         {isMuting ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -581,13 +849,13 @@ export function BibAnonView({
                   </div>
 
                   {isGroupOpen && (
-                    <div className="divide-y divide-[#21262d] border-t border-[#262c36] bg-[#161b22]">
+                    <div className="divide-y divide-[var(--po-border)] border-t border-[var(--po-border)] bg-[var(--po-bg-canvas)]">
                       {group.items.map((item) => {
                         const expanded = expandedCheckIds.has(item.id)
                         const isBusy = busyId === item.id
                         const isLocating = locatingId === item.id
                         return (
-                          <div key={item.id} className="px-4 py-2.5 hover:bg-[#1c222d]/40">
+                          <div key={item.id} className="px-4 py-2.5 hover:bg-[var(--po-bg-hover)]">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <button
                                 type="button"
@@ -595,14 +863,14 @@ export function BibAnonView({
                                 className="flex min-w-0 flex-1 items-center gap-2 text-left"
                               >
                                 {expanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--po-text-muted)]" />
                                 ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#8b949e]" />
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--po-text-muted)]" />
                                 )}
-                                <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-[#c9d1d9]">
+                                <span className="rounded border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--po-text-secondary)]">
                                   {item.file}:{item.line_start}
                                 </span>
-                                <span className="truncate text-xs text-[#e6edf3]">
+                                <span className="truncate text-xs text-[var(--po-text-primary)]">
                                   {item.title}
                                 </span>
                                 <IssueStatusBadge status={item.status} />
@@ -627,7 +895,7 @@ export function BibAnonView({
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleStatus(item.id, 'dismissed')}
-                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-1 text-[11px] text-[var(--po-text-muted)] hover:border-red-500/40 hover:text-red-400 disabled:opacity-50"
                                   >
                                     <XCircle className="h-3 w-3" />
                                     {t('checks.ignore')}
@@ -637,7 +905,7 @@ export function BibAnonView({
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => void handleStatus(item.id, 'open')}
-                                    className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:text-[#e6edf3] disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 rounded border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-1 text-[11px] text-[var(--po-text-muted)] hover:text-[var(--po-text-primary)] disabled:opacity-50"
                                   >
                                     <RotateCcw className="h-3 w-3" />
                                     {t('checks.restore')}
@@ -647,15 +915,15 @@ export function BibAnonView({
                             </div>
 
                             {expanded && (
-                              <div className="mt-2.5 space-y-2 border-t border-[#21262d] pt-2.5 pl-6">
+                              <div className="mt-2.5 space-y-2 border-t border-[var(--po-border)] pt-2.5 pl-6">
                                 <MarkdownBody
                                   content={item.rationale}
                                   repoId={repoId}
                                   compact
-                                  className="text-[#c9d1d9]"
+                                  className="text-[var(--po-text-secondary)]"
                                 />
                                 {item.snippet && (
-                                  <pre className="overflow-x-auto rounded-md border border-[#262c36] bg-[#0d1117] p-2.5 font-mono text-[11px] leading-relaxed text-[#c9d1d9]">
+                                  <pre className="overflow-x-auto rounded-md border border-[var(--po-border)] bg-[var(--po-bg-surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--po-text-secondary)]">
                                     {item.snippet}
                                   </pre>
                                 )}
@@ -669,72 +937,6 @@ export function BibAnonView({
                 </div>
               )
             })
-          )}
-        </div>
-      )}
-
-      {/* Sub-Tab 2: BibTeX & DBLP */}
-      {activeSubTab === 'bib' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs text-[#8b949e]">
-              <BookMarked className="h-3.5 w-3.5 text-cyan-400" />
-              <span>
-                {t('bib.bibIssues')}: <strong className="text-[#e6edf3]">{bibChecks.length}</strong>
-              </span>
-              {arxivUpgrades.length > 0 && (
-                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
-                  {t('bib.arxivUpgrades')}: {arxivUpgrades.length}
-                </span>
-              )}
-            </div>
-            {bibChecks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onGeneratePRPrompt(bibChecks.map((i) => i.id))}
-                className="text-[11px] font-medium text-sky-400 hover:text-sky-300"
-              >
-                {t('issues.bulkPrBtn', { n: bibChecks.length })} →
-              </button>
-            )}
-          </div>
-
-          {bibChecks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[#30363d] bg-[#161b22]/40 px-4 py-8 text-center text-xs text-[#8b949e]">
-              {t('checks.passed')} — {t('bib.runDblp')}
-            </div>
-          ) : (
-            <div className="space-y-2.5">{bibChecks.map(renderIssueCard)}</div>
-          )}
-        </div>
-      )}
-
-      {/* Sub-Tab 3: Double-Blind Anonymity */}
-      {activeSubTab === 'anon' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-rose-300">
-              <EyeOff className="h-3.5 w-3.5" />
-              {t('bib.anonRisk')} ({anonChecks.length})
-            </h3>
-            {anonChecks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onGeneratePRPrompt(anonChecks.map((i) => i.id))}
-                className="text-[11px] font-medium text-sky-400 hover:text-sky-300"
-              >
-                {t('issues.bulkPrBtn', { n: anonChecks.length })} →
-              </button>
-            )}
-          </div>
-
-          {anonChecks.length === 0 ? (
-            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3.5 text-xs text-emerald-300">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-              <p className="leading-relaxed">{t('bib.anonPass')}</p>
-            </div>
-          ) : (
-            <div className="space-y-2.5">{anonChecks.map(renderIssueCard)}</div>
           )}
         </div>
       )}

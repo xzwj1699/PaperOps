@@ -761,3 +761,61 @@ export interface ExportZipPayload {
   exclude_paths: string[]
   extra_include_paths: string[]
 }
+
+export interface VenueFormatPreset {
+  id: string
+  name: string
+  name_zh: string
+  paper_size: string
+  body_page_limit: number | null
+  columns: number | null
+  min_font_size: number
+  nominal_font_size: number
+  min_leading: number
+  min_margin_left: number
+  min_margin_right: number
+  min_margin_top: number
+  min_margin_bottom: number
+  max_mb: number
+  notes: string
+  notes_zh: string
+}
+
+export interface PdfFormatCheckItem {
+  id: string
+  status: 'pass' | 'warn' | 'fail'
+  label: string
+  label_zh: string
+  actual: string
+  actual_zh?: string
+  expected: string
+  expected_zh?: string
+  detail: string
+  detail_zh: string
+  pages: number[]
+  culprit_files?: string[]
+}
+
+export interface PdfFormatCheckSummary {
+  total_pages: number
+  body_pages: number
+  references_page: number | null
+  file_mb: number
+  body_font_size: number | null
+  median_leading: number | null
+  detected_columns: number | null
+  pass_count: number
+  warn_count: number
+  fail_count: number
+  passed: boolean
+}
+
+export interface PdfFormatCheckResponse {
+  available: boolean
+  error?: string
+  pdf_file?: string
+  preset?: VenueFormatPreset
+  presets?: VenueFormatPreset[]
+  summary?: PdfFormatCheckSummary
+  checks: PdfFormatCheckItem[]
+}

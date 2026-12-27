@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from ..auditors.format_audit import check_pdf_format, list_venue_format_presets
 from ..models import (
     CompileReport,
     CompileRequest,
@@ -42,6 +43,37 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/tex/status")
     def get_tex_status() -> dict[str, Any]:
         return discover_tex_environment()
+
+    @router.get("/api/format-presets")
+    def get_format_presets() -> list[dict[str, Any]]:
+        return list_venue_format_presets()
+
+    @router.get("/api/repos/{repo_id}/format-check")
+    def run_pdf_format_check(
+        repo_id: str,
+        preset: str | None = Query(default=None),
+        body_page_limit: int | None = Query(default=None, ge=1, le=200),
+    ) -> dict[str, Any]:
+        store, repo = ctx.require_repo(repo_id)
+        last_compile = store.get_latest_compile_report(repo_id)
+        try:
+            resolved_pdf = ctx.resolve_safe_repo_pdf(
+                repo, last_compile.pdf_path if last_compile else None
+            )
+        except HTTPException:
+            return {
+                "available": False,
+                "error": "未找到已编译的 PDF，请先点击「编译 PDF」。",
+                "presets": list_venue_format_presets(),
+                "checks": [],
+            }
+        return check_pdf_format(
+            repo.path,
+            resolved_pdf,
+            venue_hint=repo.venue,
+            preset_id=preset,
+            body_page_limit_override=body_page_limit,
+        )
 
     @router.post("/api/repos/{repo_id}/audit")
     def run_audit(

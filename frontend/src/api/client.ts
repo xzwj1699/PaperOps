@@ -27,6 +27,7 @@ import type {
   ExportPersonaResponse,
   ExportPreviewResponse,
   ExportZipPayload,
+  PdfFormatCheckResponse,
   FileContextResponse,
   GitCommitDetailResponse,
   GitDiffResponse,
@@ -852,6 +853,22 @@ export const api = {
     const filename = match?.[1] ?? 'paper-submission.zip'
     const blob = await res.blob()
     return { blob, filename }
+  },
+
+  // Local HotCRP/banal-grade PDF format checker
+  getPdfFormatCheck(
+    repoId: string,
+    opts?: { preset?: string; bodyPageLimit?: number | null },
+  ): Promise<PdfFormatCheckResponse> {
+    const params = new URLSearchParams()
+    if (opts?.preset) params.set('preset', opts.preset)
+    if (opts?.bodyPageLimit != null && opts.bodyPageLimit > 0) {
+      params.set('body_page_limit', String(opts.bodyPageLimit))
+    }
+    const qs = params.toString()
+    return request<PdfFormatCheckResponse>(
+      `/api/repos/${encodeURIComponent(repoId)}/format-check${qs ? `?${qs}` : ''}`,
+    )
   },
 }
 
