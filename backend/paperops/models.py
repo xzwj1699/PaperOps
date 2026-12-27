@@ -26,7 +26,7 @@ IssueStatus = Literal["open", "pr_ready", "resolved", "rejected", "dismissed"]
 PROptionLabel = Literal["A", "B"]
 PRStatus = Literal["open", "applied", "rejected", "reverted"]
 SectionStatus = Literal["unreviewed", "in_progress", "verified"]
-RuleScope = Literal["builtin", "personal", "advisor"]
+RuleScope = Literal["builtin", "personal", "advisor", "team"]
 RuleCategory = Literal[
     "banned_term", "punctuation", "structure", "claim", "figure", "custom"
 ]
@@ -50,6 +50,10 @@ _CHECK_RULE_PREFIXES: tuple[str, ...] = (
     "personal_",
     "advisor-",
     "advisor_",
+    "team-",
+    "team_",
+    "pack-",
+    "pack_",
     "latex_",
     "bib_",
     "anon_",
@@ -358,6 +362,12 @@ class RulePatchRequest(BaseModel):
     severity: IssueSeverity | None = None
     enabled: bool | None = None
     source_note: str | None = None
+
+
+class RulePackImportRequest(BaseModel):
+    preset_id: str | None = None
+    yaml_text: str | None = None
+    scope: Literal["personal", "advisor", "team"] = "personal"
 
 
 class DistillRejectionRequest(BaseModel):

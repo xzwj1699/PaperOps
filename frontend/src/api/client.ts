@@ -35,6 +35,8 @@ import type {
   GitMilestoneResponse,
   GitRestoreResponse,
   ImportPersonaPayload,
+  ImportRulePackPayload,
+  ImportRulePackResponse,
   InverseSyncTexBoxResponse,
   InverseSyncTexResponse,
   Issue,
@@ -56,6 +58,7 @@ import type {
   ReviewerPersona,
   ReviewRequest,
   ReviewRequestStatus,
+  RulePresetPack,
   SaveFileResponse,
   SectionState,
   SectionStatus,
@@ -417,6 +420,23 @@ export const api = {
     return request<void>(`/api/rules/${encodeURIComponent(ruleId)}`, {
       method: 'DELETE',
     })
+  },
+
+  async listRulePresets(): Promise<RulePresetPack[]> {
+    const raw = await request<RulePresetPack[] | { presets?: RulePresetPack[] }>('/api/rules/presets')
+    if (Array.isArray(raw)) return raw
+    return Array.isArray(raw?.presets) ? raw.presets : []
+  },
+
+  importRulePack(payload: ImportRulePackPayload): Promise<ImportRulePackResponse> {
+    return request<ImportRulePackResponse>('/api/rules/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  getRuleExportUrl(scope: 'all' | 'builtin' | 'personal' | 'advisor' | 'team' = 'all'): string {
+    return `/api/rules/export?scope=${encodeURIComponent(scope)}`
   },
 
   // Reviewer Personas (Pluggable SKILL.md / Markdown)

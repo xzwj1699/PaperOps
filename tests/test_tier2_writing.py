@@ -535,3 +535,96 @@ def test_git_init_repo_gitignore_exclusion_and_conflict(tmp_path: Path) -> None:
     assert r_init2.json()["gitignore_created"] is False
     assert (repo2_dir / ".gitignore").read_text(encoding="utf-8") == custom_gi
 
+
+def test_builtin_hygiene_rules_and_yaml_rule_packs(tmp_path: Path) -> None:
+    import yaml
+
+    client, _repo_id, _repo_dir = _make_client_and_repo(tmp_path, name="RulesPaper")
+
+    # 1. Built-in rules are trimmed strictly to the 3 indisputable LaTeX hygiene checks
+    rules_resp = client.get("/api/rules")
+    assert rules_resp.status_code == 200
+    builtins = [r for r in rules_resp.json() if r["scope"] == "builtin"]
+    assert [r["id"] for r in builtins] == [
+        "builtin_todo_marker",
+        "builtin_empty_cite",
+        "builtin_empty_ref",
+    ]
+
+    # 2. Presets endpoint returns all 3 discipline-neutral YAML packs
+    presets_resp = client.get("/api/rules/presets")
+    assert presets_resp.status_code == 200, presets_resp.text
+    presets = presets_resp.json()
+    assert [p["id"] for p in presets] == [
+        "de-ai-writing",
+        "quantitative-claims",
+        "concise-academic",
+    ]
+    assert all(p["rule_count"] >= 4 and len(p["rules"]) == p["rule_count"] for p in presets)
+
+    # 3. Import preset into personal scope + deduplication on second import
+    r_imp1 = client.post(
+        "/api/rules/import",
+        json={"preset_id": "de-ai-writing", "scope": "personal"},
+    )
+    assert r_imp1.status_code == 200, r_imp1.text
+    d1 = r_imp1.json()
+    assert d1["imported"] == 7 and d1["skipped"] == 0 and d1["scope"] == "personal"
+
+    r_imp2 = client.post(
+        "/api/rules/import",
+        json={"preset_id": "de-ai-writing", "scope": "personal"},
+    )
+    assert r_imp2.status_code == 200
+    d2 = r_imp2.json()
+    assert d2["imported"] == 0 and d2["skipped"] == 7
+
+    # 4. Import custom YAML into team scope (aliases to advisor.yaml cleanly) + dedupe
+    custom_yaml = """id: lab-custom
+rules:
+  - id: lab_no_obviously
+    category: banned_term
+    pattern: '\\bobviously\\b'
+    description: "Avoid 'obviously'; state the reasoning."
+    severity: minor
+    enabled: true
+"""
+    r_yaml = client.post(
+        "/api/rules/import",
+        json={"yaml_text": custom_yaml, "scope": "team"},
+    )
+    assert r_yaml.status_code == 200, r_yaml.text
+    assert r_yaml.json()["imported"] == 1
+    team_rules = client.get("/api/rules?scope=team").json()
+    assert any(r["id"] == "lab_no_obviously" for r in team_rules)
+
+    # Invalid regex rejected with 400
+    bad_yaml = "rules:\n  - id: bad_re\n    pattern: '[unclosed('\n"
+    r_bad = client.post(
+        "/api/rules/import",
+        json={"yaml_text": bad_yaml, "scope": "personal"},
+    )
+    assert r_bad.status_code == 400
+
+    # Unknown preset returns 404
+    r_404 = client.post(
+        "/api/rules/import",
+        json={"preset_id": "nonexistent-pack", "scope": "personal"},
+    )
+    assert r_404.status_code == 404
+
+    # 5. Export YAML (all, personal, team)
+    r_exp = client.get("/api/rules/export?scope=personal")
+    assert r_exp.status_code == 200, r_exp.text
+    assert "text/yaml" in r_exp.headers["content-type"]
+    assert "paperops-rules-personal.yaml" in r_exp.headers["content-disposition"]
+    parsed = yaml.safe_load(r_exp.text)
+    assert isinstance(parsed, dict) and len(parsed["rules"]) == 7
+
+    r_exp_team = client.get("/api/rules/export?scope=team")
+    assert r_exp_team.status_code == 200
+    assert "paperops-rules-team.yaml" in r_exp_team.headers["content-disposition"]
+    parsed_team = yaml.safe_load(r_exp_team.text)
+    assert any(r["id"] == "lab_no_obviously" for r in parsed_team["rules"])
+
+

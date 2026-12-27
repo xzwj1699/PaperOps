@@ -922,7 +922,7 @@ export function PRWorkbenchView({
                   <h4 className="text-xs font-semibold text-sky-200">
                     {lang === 'en'
                       ? 'Style rule drafted from your rejection — confirm to save permanently'
-                      : '已从你的拒绝理由提炼出品味规则 — 确认后永久生效'}
+                      : '已从你的拒绝理由提炼出风格规则 — 确认后永久生效'}
                   </h4>
                   <p className="text-[11px] text-[#8b949e]">
                     {lang === 'en'
@@ -1042,7 +1042,7 @@ export function PRWorkbenchView({
                 {savedRuleSuccess ? (
                   <>
                     <Check className="h-3.5 w-3.5" />
-                    {lang === 'en' ? 'Saved to Rules' : '已沉淀到品味规则库'}
+                    {lang === 'en' ? 'Saved to Rules' : '已保存到规则库'}
                   </>
                 ) : savingRule ? (
                   <>

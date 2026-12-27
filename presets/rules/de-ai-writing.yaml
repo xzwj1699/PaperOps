@@ -1,0 +1,48 @@
+id: de-ai-writing
+name: Anti-AI-Slop Writing
+name_zh: 去 AI 味常用词
+description: Flags common LLM filler words, formulaic transitions, and punctuation tells.
+description_zh: 标出常见的大模型套话、固定过渡词与破折号习惯。
+rules:
+  - id: pack_delve
+    category: banned_term
+    pattern: '\bdelve(s|d|ing)?\b'
+    description: "Common AI filler 'delve'; consider 'analyze', 'examine', or 'evaluate'."
+    severity: style
+    enabled: true
+  - id: pack_seamless
+    category: banned_term
+    pattern: '\bseamless(ly)?\b'
+    description: "Vague marketing wording 'seamless(ly)'; explain the concrete integration mechanism."
+    severity: minor
+    enabled: true
+  - id: pack_novel_framework
+    category: banned_term
+    pattern: '\bnovel framework\b'
+    description: "Avoid self-praising boilerplate 'novel framework'; let concrete contributions speak."
+    severity: style
+    enabled: true
+  - id: pack_crucially
+    category: banned_term
+    pattern: '\bCrucially\b'
+    description: "Avoid LLM filler adverb 'Crucially'; state the core fact directly."
+    severity: minor
+    enabled: true
+  - id: pack_by_contrast
+    category: banned_term
+    pattern: '\bBy contrast,'
+    description: "Overused AI transition 'By contrast,'; use a direct subject-led comparison."
+    severity: style
+    enabled: true
+  - id: pack_first_second_third
+    category: structure
+    pattern: '\bFirst,\b.{0,220}\bSecond,\b.{0,220}\bThird,\b'
+    description: "Formulaic 'First, ... Second, ... Third, ...' rhythm; vary paragraph structure."
+    severity: style
+    enabled: true
+  - id: pack_em_dash
+    category: punctuation
+    pattern: '(---|—)'
+    description: "Em-dash usage; excessive em-dashes are a common LLM punctuation tell in academic prose."
+    severity: style
+    enabled: true

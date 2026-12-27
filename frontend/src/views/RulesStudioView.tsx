@@ -9,6 +9,7 @@ import {
   Flame,
   GraduationCap,
   Loader2,
+  PackagePlus,
   Pencil,
   Plus,
   Scale,
@@ -22,11 +23,14 @@ import {
 } from 'lucide-react'
 import { RuleCategoryBadge, RuleScopeBadge, SeverityBadge, SourceBadge } from '../components/Badge'
 import { CustomSelect } from '../components/CustomSelect'
+import { RulePackImportModal } from '../components/RulePackImportModal'
+import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import type {
   CreatePersonaPayload,
   CreateRulePayload,
   ImportPersonaPayload,
+  ImportRulePackResponse,
   IssueSeverity,
   PersonaScope,
   PersonaSourceTag,
@@ -47,6 +51,8 @@ interface RulesStudioViewProps {
   onToggleRule: (ruleId: string, enabled: boolean) => Promise<void>
   onCreateRule: (payload: CreateRulePayload) => Promise<void>
   onDeleteRule: (ruleId: string) => Promise<void>
+  onRefreshRules?: () => Promise<void>
+  onToast?: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onCreatePersona: (payload: CreatePersonaPayload) => Promise<void>
   onImportPersona: (payload: ImportPersonaPayload) => Promise<void>
   onUpdatePersona: (personaId: string, patch: UpdatePersonaPayload) => Promise<void>
@@ -103,6 +109,8 @@ export function RulesStudioView({
   onToggleRule,
   onCreateRule,
   onDeleteRule,
+  onRefreshRules,
+  onToast,
   onCreatePersona,
   onImportPersona,
   onUpdatePersona,
@@ -148,8 +156,10 @@ export function RulesStudioView({
   const [query, setQuery] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  // Add Rule Modal state
+  // Add Rule Modal & Rule Pack Import/Export state
   const [addRuleOpen, setAddRuleOpen] = useState(false)
+  const [ruleImportOpen, setRuleImportOpen] = useState(false)
+  const [exportingRules, setExportingRules] = useState(false)
   const [scope, setScope] = useState<RuleScope>('personal')
   const [category, setCategory] = useState<RuleCategory>('banned_term')
   const [severity, setSeverity] = useState<IssueSeverity>('style')
@@ -179,7 +189,9 @@ export function RulesStudioView({
   const filteredRules = useMemo(() => {
     const q = query.trim().toLowerCase()
     return rules.filter((r) => {
-      if (scopeFilter !== 'all' && r.scope !== scopeFilter) return false
+      const normalizedScope: RuleScope =
+        (r.scope as string) === 'team' ? 'advisor' : r.scope
+      if (scopeFilter !== 'all' && normalizedScope !== scopeFilter) return false
       if (categoryFilter !== 'all' && r.category !== categoryFilter) return false
       if (q) {
         const hay = `${r.id} ${r.pattern} ${r.description} ${r.source_note ?? ''}`.toLowerCase()
@@ -437,6 +449,52 @@ export function RulesStudioView({
     }
   }
 
+  const handleRulePackImported = async (res: ImportRulePackResponse) => {
+    await onRefreshRules?.()
+    onToast?.(
+      'success',
+      lang === 'en'
+        ? `Imported ${res.imported} rule(s), skipped ${res.skipped} duplicate(s)`
+        : `已导入 ${res.imported} 条规则，跳过 ${res.skipped} 条重复`,
+    )
+  }
+
+  const handleExportRulesYaml = async () => {
+    setExportingRules(true)
+    const exportScope = scopeFilter
+    try {
+      const resp = await fetch(api.getRuleExportUrl(exportScope))
+      if (!resp.ok) {
+        const text = await resp.text()
+        throw new Error(text || `HTTP ${resp.status}`)
+      }
+      const blob = await resp.blob()
+      const cd = resp.headers.get('content-disposition') ?? ''
+      const match = cd.match(/filename="?([^"]+)"?/i)
+      const filename = match?.[1] || `paperops-rules-${exportScope}.yaml`
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      onToast?.(
+        'success',
+        lang === 'en' ? `Exported ${filename}` : `已导出 ${filename}`,
+      )
+    } catch (err) {
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to export YAML' : '导出 YAML 失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setExportingRules(false)
+    }
+  }
+
   const enabledRuleCount = rules.filter((r) => r.enabled).length
   const enabledPersonaCount = personas.filter((p) => p.enabled).length
 
@@ -530,71 +588,87 @@ export function RulesStudioView({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setAddRuleOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t('rules.addRule')}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-rules-import-btn="true"
+                onClick={() => setRuleImportOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/45 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+              >
+                <PackagePlus className="h-3.5 w-3.5" />
+                {t('rules.importPack')}
+              </button>
+
+              <button
+                type="button"
+                data-rules-export-btn="true"
+                disabled={exportingRules}
+                onClick={() => void handleExportRulesYaml()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#c9d1d9] hover:bg-[#2a313c] disabled:opacity-50"
+              >
+                {exportingRules ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {t('rules.exportYaml')}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAddRuleOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t('rules.addRule')}
+              </button>
+            </div>
           )}
         </div>
 
         {subTab === 'rules' && (
-          <>
-            <p className="text-[11px] text-[#8b949e]">
-              {t('rules.descPrefix')}{' '}
-              <code className="text-[#c9d1d9]">~/.paperops/profiles/</code>
-              {lang === 'en' ? '). ' : '）。'}
-              {t('rules.descEnabled')}{' '}
-              <strong className="text-[#e6edf3]">{enabledRuleCount}</strong> / {rules.length}{' '}
-              {t('rules.descUnit')}
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {SCOPE_OPTIONS.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setScopeFilter(s.id)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    scopeFilter === s.id
+                      ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
+                      : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  {t(s.labelKey)}
+                </button>
+              ))}
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {SCOPE_OPTIONS.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setScopeFilter(s.id)}
-                    className={`rounded-md px-2.5 py-1 font-medium transition ${
-                      scopeFilter === s.id
-                        ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
-                        : 'text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]'
-                    }`}
-                  >
-                    {t(s.labelKey)}
-                  </button>
-                ))}
-
-                <CustomSelect<'all' | RuleCategory>
-                  value={categoryFilter}
-                  onChange={setCategoryFilter}
-                  options={CATEGORY_OPTIONS.map((c) => ({
-                    value: c.id,
-                    label: t(c.labelKey),
-                  }))}
-                  size="xs"
-                  className="ml-2 min-w-[116px]"
-                  menuMinWidth={140}
-                  dataTestId="rules-category-filter"
-                />
-              </div>
-
-              <div className="relative w-64">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t('rules.searchPlaceholder')}
-                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1 pr-3 pl-8 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                />
-              </div>
+              <CustomSelect<'all' | RuleCategory>
+                value={categoryFilter}
+                onChange={setCategoryFilter}
+                options={CATEGORY_OPTIONS.map((c) => ({
+                  value: c.id,
+                  label: t(c.labelKey),
+                }))}
+                size="xs"
+                className="ml-2 min-w-[116px]"
+                menuMinWidth={140}
+                dataTestId="rules-category-filter"
+              />
             </div>
-          </>
+
+            <div className="relative w-64">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8b949e]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('rules.searchPlaceholder')}
+                className="w-full rounded-md border border-[#30363d] bg-[#0d1117] py-1 pr-3 pl-8 text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+          </div>
         )}
       </div>
 
@@ -1288,6 +1362,13 @@ export function RulesStudioView({
           </div>
         </div>
       )}
+
+      {/* Modal 4: Opt-in Rule Pack & YAML Import */}
+      <RulePackImportModal
+        open={ruleImportOpen}
+        onClose={() => setRuleImportOpen(false)}
+        onImported={handleRulePackImported}
+      />
     </div>
   )
 }

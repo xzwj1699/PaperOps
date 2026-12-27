@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from typing import Any, Literal
@@ -15,87 +16,15 @@ import yaml
 from .models import PaperOpsSettings, StyleRule, new_id
 
 
+class RulePackError(ValueError):
+    """Raised when a YAML rule pack or regex pattern is invalid."""
+
+
+class RulePackNotFoundError(LookupError):
+    """Raised when a requested preset rule pack ID does not exist."""
+
+
 BUILTIN_RULES: list[StyleRule] = [
-    StyleRule(
-        id="builtin_crucially",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bCrucially\b",
-        description="Avoid LLM filler adverb 'Crucially'; state the technical fact directly.",
-        severity="minor",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_by_contrast",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bBy contrast,",
-        description="Overused AI transition 'By contrast,'; use a concrete subject-led comparison.",
-        severity="style",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_gracefully_degrades",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bgracefully degrades\b",
-        description="Vague claim 'gracefully degrades'; quantify throughput or tail-latency impact.",
-        severity="minor",
-        enabled=True,
-        source_note="builtin:claim",
-    ),
-    StyleRule(
-        id="builtin_delve",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bdelve(s|d|ing)?\b",
-        description="Classic AI wording 'delve'; prefer 'analyze', 'examine', or 'evaluate'.",
-        severity="style",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_seamless",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bseamless(ly)?\b",
-        description="Marketing language 'seamless(ly)'; explain the concrete integration mechanism.",
-        severity="minor",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_novel_framework",
-        scope="builtin",
-        category="banned_term",
-        pattern=r"\bnovel framework\b",
-        description="Avoid self-praising boilerplate 'novel framework'; let concrete contributions speak.",
-        severity="style",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_first_second_third",
-        scope="builtin",
-        category="structure",
-        pattern=r"\bFirst,\b.{0,220}\bSecond,\b.{0,220}\bThird,\b",
-        description="Formulaic 'First, ... Second, ... Third, ...' prose rhythm; vary paragraph structure.",
-        severity="style",
-        enabled=True,
-        source_note="builtin:de_ai",
-    ),
-    StyleRule(
-        id="builtin_em_dash",
-        scope="builtin",
-        category="punctuation",
-        pattern=r"(---|—)",
-        description="Em-dash usage; excessive em-dashes are a common LLM writing tell in systems papers.",
-        severity="style",
-        enabled=True,
-        source_note="builtin:punctuation",
-    ),
     StyleRule(
         id="builtin_todo_marker",
         scope="builtin",
@@ -117,16 +46,23 @@ BUILTIN_RULES: list[StyleRule] = [
         source_note="builtin:hygiene",
     ),
     StyleRule(
-        id="builtin_unquantified_significant",
+        id="builtin_empty_ref",
         scope="builtin",
-        category="claim",
-        pattern=r"\bsignificant(ly)?\s+(faster|better|higher|lower|improvement|speedup)\b",
-        description="Unquantified performance adjective; report the exact measured speedup or delta.",
-        severity="minor",
+        category="structure",
+        pattern=r"\\(?:ref|eqref|autoref|cref)\{\s*\}",
+        description="Empty cross-reference command (\\ref / \\eqref / \\cref / \\autoref).",
+        severity="critical",
         enabled=True,
-        source_note="builtin:claim",
+        source_note="builtin:hygiene",
     ),
 ]
+
+
+def normalize_profile_scope(scope: str) -> Literal["personal", "advisor"]:
+    """Map 'team' and 'advisor' to the shared team/lab profile ('advisor.yaml'); others to 'personal'."""
+    if scope in ("advisor", "team"):
+        return "advisor"
+    return "personal"
 
 
 def get_data_dir(data_dir: Path | str | None = None) -> Path:
@@ -312,9 +248,8 @@ def upsert_rule(rule: StyleRule, data_dir: Path | str | None = None) -> StyleRul
             return rule
         rule = rule.model_copy(update={"scope": "personal"})
 
-    scope: Literal["personal", "advisor"] = (
-        "advisor" if rule.scope == "advisor" else "personal"
-    )
+    scope: Literal["personal", "advisor"] = normalize_profile_scope(rule.scope)
+    rule = rule.model_copy(update={"scope": scope})
     existing = load_profile_rules(scope, data_dir)
     updated = False
     for idx, item in enumerate(existing):
@@ -352,17 +287,20 @@ def patch_rule(
         rules = load_profile_rules(scope_lit, data_dir)
         for idx, item in enumerate(rules):
             if item.id == rule_id:
-                new_scope = clean_patch.get("scope", scope_lit)
-                updated_rule = item.model_copy(update=clean_patch)
-                if new_scope != scope_lit and new_scope in ("personal", "advisor"):
+                raw_new_scope = clean_patch.get("scope", scope_lit)
+                new_scope = (
+                    normalize_profile_scope(str(raw_new_scope))
+                    if raw_new_scope in ("personal", "advisor", "team")
+                    else scope_lit
+                )
+                updated_rule = item.model_copy(
+                    update={**clean_patch, "scope": new_scope}
+                )
+                if new_scope != scope_lit:
                     rules.pop(idx)
                     save_profile_rules(scope_lit, rules, data_dir)
-                    target_scope: Literal["personal", "advisor"] = new_scope
-                    return upsert_rule(
-                        updated_rule.model_copy(update={"scope": target_scope}),
-                        data_dir,
-                    )
-                rules[idx] = updated_rule.model_copy(update={"scope": scope_lit})
+                    return upsert_rule(updated_rule, data_dir)
+                rules[idx] = updated_rule
                 save_profile_rules(scope_lit, rules, data_dir)
                 return rules[idx]
     return None
@@ -385,6 +323,250 @@ def delete_rule(rule_id: str, data_dir: Path | str | None = None) -> bool:
             save_profile_rules(scope_lit, kept, data_dir)
             return True
     return False
+
+
+# --- Opt-In YAML Rule Packs (Presets, Import, Export) ---
+
+
+_VALID_RULE_CATEGORIES: frozenset[str] = frozenset(
+    {"banned_term", "punctuation", "structure", "claim", "figure", "custom"}
+)
+_VALID_RULE_SEVERITIES: frozenset[str] = frozenset(
+    {"critical", "major", "minor", "style"}
+)
+_PRESET_ORDER: dict[str, int] = {
+    "de-ai-writing": 0,
+    "quantitative-claims": 1,
+    "concise-academic": 2,
+}
+
+
+def _preset_rules_dirs() -> list[Path]:
+    pkg_root = Path(__file__).resolve().parent
+    repo_root = pkg_root.parents[1]
+    return [
+        repo_root / "presets" / "rules",
+        pkg_root / "_presets_rules",
+    ]
+
+
+def _validate_and_build_rule(
+    raw: dict[str, Any],
+    *,
+    scope: Literal["personal", "advisor"],
+    default_source_note: str,
+) -> StyleRule:
+    pattern = str(raw.get("pattern") or "").strip()
+    if not pattern:
+        raise RulePackError("Every rule in a YAML pack must have a non-empty 'pattern'.")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise RulePackError(f"Invalid regex pattern {pattern!r}: {exc}") from exc
+
+    category = str(raw.get("category") or "custom").strip()
+    if category not in _VALID_RULE_CATEGORIES:
+        category = "custom"
+    severity = str(raw.get("severity") or "style").strip()
+    if severity not in _VALID_RULE_SEVERITIES:
+        severity = "style"
+    rule_id = str(raw.get("id") or "").strip() or new_id("pack")
+    description = str(raw.get("description") or "").strip()
+    enabled = bool(raw.get("enabled", True))
+    source_note = str(raw.get("source_note") or default_source_note).strip()
+
+    return StyleRule(
+        id=rule_id,
+        scope=scope,
+        category=category,  # type: ignore[arg-type]
+        pattern=pattern,
+        description=description,
+        severity=severity,  # type: ignore[arg-type]
+        enabled=enabled,
+        source_note=source_note,
+    )
+
+
+def list_rule_presets() -> list[dict[str, Any]]:
+    """Discover all opt-in YAML rule packs under presets/rules/."""
+    presets: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for directory in _preset_rules_dirs():
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.suffix.lower() not in (".yaml", ".yml"):
+                continue
+            try:
+                loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(loaded, dict):
+                continue
+            pack_id = str(loaded.get("id") or path.stem).strip()
+            if not pack_id or pack_id in seen_ids:
+                continue
+            raw_rules = loaded.get("rules") or []
+            if not isinstance(raw_rules, list):
+                continue
+
+            parsed_rules: list[dict[str, Any]] = []
+            for item in raw_rules:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    built = _validate_and_build_rule(
+                        item,
+                        scope="personal",
+                        default_source_note=f"preset:{pack_id}",
+                    )
+                    parsed_rules.append(built.model_dump(mode="json"))
+                except RulePackError:
+                    continue
+
+            seen_ids.add(pack_id)
+            presets.append(
+                {
+                    "id": pack_id,
+                    "name": str(loaded.get("name") or pack_id).strip(),
+                    "name_zh": str(loaded.get("name_zh") or loaded.get("name") or pack_id).strip(),
+                    "description": str(loaded.get("description") or "").strip(),
+                    "description_zh": str(
+                        loaded.get("description_zh") or loaded.get("description") or ""
+                    ).strip(),
+                    "rule_count": len(parsed_rules),
+                    "rules": parsed_rules,
+                }
+            )
+
+    presets.sort(key=lambda p: (_PRESET_ORDER.get(p["id"], 99), p["id"]))
+    return presets
+
+
+def import_rule_pack(
+    *,
+    preset_id: str | None = None,
+    yaml_text: str | None = None,
+    scope: str = "personal",
+    data_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Import rules from a bundled preset pack or custom YAML text into ~/.paperops/profiles/."""
+    target_scope = normalize_profile_scope(scope)
+    raw_items: list[dict[str, Any]] = []
+    source_label = "import:yaml"
+
+    if preset_id and preset_id.strip():
+        wanted = preset_id.strip()
+        preset = next((p for p in list_rule_presets() if p["id"] == wanted), None)
+        if preset is None:
+            raise RulePackNotFoundError(f"Rule preset not found: {wanted}")
+        raw_items = list(preset["rules"])
+        source_label = f"preset:{wanted}"
+    elif yaml_text is not None and yaml_text.strip():
+        try:
+            loaded = yaml.safe_load(yaml_text)
+        except yaml.YAMLError as exc:
+            raise RulePackError(f"Invalid YAML syntax: {exc}") from exc
+        if isinstance(loaded, dict):
+            pack_name = str(loaded.get("id") or loaded.get("name") or "").strip()
+            if pack_name:
+                source_label = f"import:{pack_name}"
+            items = loaded.get("rules")
+            if not isinstance(items, list):
+                raise RulePackError("YAML rule pack must contain a 'rules' list.")
+            raw_items = [x for x in items if isinstance(x, dict)]
+        elif isinstance(loaded, list):
+            raw_items = [x for x in loaded if isinstance(x, dict)]
+        else:
+            raise RulePackError("YAML rule pack must be a mapping with 'rules' or a list of rules.")
+    else:
+        raise RulePackError("Provide either 'preset_id' or non-empty 'yaml_text'.")
+
+    if not raw_items:
+        raise RulePackError("Rule pack contains no valid rules.")
+
+    validated: list[StyleRule] = [
+        _validate_and_build_rule(
+            item, scope=target_scope, default_source_note=source_label
+        )
+        for item in raw_items
+    ]
+
+    existing = load_profile_rules(target_scope, data_dir)
+    existing_ids = {r.id for r in existing}
+    existing_patterns = {r.pattern.strip().lower() for r in existing}
+
+    merged = list(existing)
+    imported_rules: list[StyleRule] = []
+    skipped = 0
+
+    for rule in validated:
+        pat_key = rule.pattern.strip().lower()
+        if rule.id in existing_ids or pat_key in existing_patterns:
+            skipped += 1
+            continue
+        existing_ids.add(rule.id)
+        existing_patterns.add(pat_key)
+        merged.append(rule)
+        imported_rules.append(rule)
+
+    if imported_rules:
+        save_profile_rules(target_scope, merged, data_dir)
+
+    return {
+        "imported": len(imported_rules),
+        "skipped": skipped,
+        "scope": target_scope,
+        "rules": [r.model_dump(mode="json") for r in imported_rules],
+    }
+
+
+def export_rules_yaml(
+    scope: str = "all",
+    data_dir: Path | str | None = None,
+) -> tuple[str, str]:
+    """Export rules for the given scope as clean YAML text plus a safe filename."""
+    clean_scope = (scope or "all").strip().lower()
+    if clean_scope == "all":
+        selected = load_all_rules(data_dir)
+        file_scope = "all"
+    elif clean_scope == "builtin":
+        selected = [r for r in load_all_rules(data_dir) if r.scope == "builtin"]
+        file_scope = "builtin"
+    elif clean_scope == "personal":
+        selected = load_profile_rules("personal", data_dir)
+        file_scope = "personal"
+    elif clean_scope in ("advisor", "team"):
+        selected = load_profile_rules("advisor", data_dir)
+        file_scope = "team" if clean_scope == "team" else "advisor"
+    else:
+        raise RulePackError(
+            f"Unsupported export scope '{scope}'. Expected all, personal, advisor, team, or builtin."
+        )
+
+    payload = {
+        "id": f"paperops-rules-{file_scope}",
+        "name": f"PaperOps Rules ({file_scope})",
+        "rules": [
+            {
+                "id": r.id,
+                "scope": r.scope,
+                "category": r.category,
+                "pattern": r.pattern,
+                "description": r.description,
+                "severity": r.severity,
+                "enabled": r.enabled,
+                "source_note": r.source_note,
+            }
+            for r in selected
+        ],
+    }
+    yaml_text = (
+        f"# PaperOps exported deterministic rules (scope: {file_scope})\n"
+        + yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
+    )
+    return yaml_text, f"paperops-rules-{file_scope}.yaml"
 
 
 # --- User Settings (ui_language, review_language) ---

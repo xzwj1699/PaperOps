@@ -186,9 +186,10 @@ export function SectionStatusBadge({ status }: { status: SectionStatus }) {
   )
 }
 
-export function RuleScopeBadge({ scope }: { scope: RuleScope }) {
+export function RuleScopeBadge({ scope }: { scope: RuleScope | 'team' }) {
   const { t } = useI18n()
-  const s = RULE_SCOPE_STYLES[scope] ?? RULE_SCOPE_STYLES.builtin
+  const normalized: RuleScope = scope === 'team' ? 'advisor' : scope
+  const s = RULE_SCOPE_STYLES[normalized] ?? RULE_SCOPE_STYLES.builtin
   return (
     <span
       className={`inline-flex shrink-0 items-center whitespace-nowrap rounded border px-2 py-0.5 text-[11px] font-medium ${s.cls}`}

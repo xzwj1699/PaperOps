@@ -1029,27 +1029,34 @@ def test_dismiss_by_rule_and_bilingual_settings(
     repo = _register_repo(client, paper_git_repo)
     repo_id = repo["id"]
 
+    # Opt-in import the anti-AI-slop rule pack so subjective taste rules are explicitly enabled
+    imp = client.post(
+        "/api/rules/import",
+        json={"preset_id": "de-ai-writing", "scope": "personal"},
+    )
+    assert imp.status_code == 200, imp.text
+
     audit = client.post(f"/api/repos/{repo_id}/audit?check_dblp=false")
     assert audit.status_code == 200
     issues = client.get(f"/api/repos/{repo_id}/issues?status=open").json()
-    target_issue = next((i for i in issues if i["rule_id"] == "builtin_crucially"), None)
-    assert target_issue is not None, f"Expected builtin_crucially in {[i['rule_id'] for i in issues]}"
+    target_issue = next((i for i in issues if i["rule_id"] == "pack_crucially"), None)
+    assert target_issue is not None, f"Expected pack_crucially in {[i['rule_id'] for i in issues]}"
 
     mute_resp = client.post(
         f"/api/repos/{repo_id}/issues/dismiss-by-rule",
-        json={"rule_id": "builtin_crucially", "disable_rule": True},
+        json={"rule_id": "pack_crucially", "disable_rule": True},
     )
     assert mute_resp.status_code == 200, mute_resp.text
     mdata = mute_resp.json()
     assert mdata["dismissed_count"] >= 1
     assert mdata["rule_disabled"] is True
-    assert mdata["rule_id"] == "builtin_crucially"
+    assert mdata["rule_id"] == "pack_crucially"
 
-    # Open issues must no longer contain builtin_crucially, and the rule is disabled
+    # Open issues must no longer contain pack_crucially, and the rule is disabled
     remaining_open = client.get(f"/api/repos/{repo_id}/issues?status=open").json()
-    assert not any(i["rule_id"] == "builtin_crucially" for i in remaining_open)
+    assert not any(i["rule_id"] == "pack_crucially" for i in remaining_open)
     rules = client.get("/api/rules").json()
-    crucially_rule = next(r for r in rules if r["id"] == "builtin_crucially")
+    crucially_rule = next(r for r in rules if r["id"] == "pack_crucially")
     assert crucially_rule["enabled"] is False
 
     # Settings default & persistence + propagation into /api/agent/status

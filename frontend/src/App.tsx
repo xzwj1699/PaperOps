@@ -896,7 +896,11 @@ export default function App() {
   const handleCreateRule = async (payload: CreateRulePayload) => {
     const created = await api.createRule(payload)
     setRules((prev) => [created, ...prev])
-    pushToast('success', '新品味规则已保存', created.description)
+    pushToast(
+      'success',
+      lang === 'en' ? 'Style rule saved' : '新规则已保存',
+      created.description,
+    )
   }
 
   const handleDeleteRule = async (ruleId: string) => {
@@ -1817,6 +1821,8 @@ export default function App() {
                 onToggleRule={handleToggleRule}
                 onCreateRule={handleCreateRule}
                 onDeleteRule={handleDeleteRule}
+                onRefreshRules={loadRules}
+                onToast={pushToast}
                 onCreatePersona={handleCreatePersona}
                 onImportPersona={handleImportPersona}
                 onUpdatePersona={handleUpdatePersona}

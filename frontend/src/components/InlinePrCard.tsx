@@ -264,7 +264,7 @@ export function InlinePrCard({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/45 bg-sky-500/10 px-3 py-2 text-xs">
             <div className="min-w-0 flex-1">
               <div className="font-semibold text-sky-200">
-                {lang === 'en' ? 'Distilled style rule draft:' : '已提炼品味规则草稿：'}
+                {lang === 'en' ? 'Distilled style rule draft:' : '已提炼风格规则草稿：'}
               </div>
               <div className="truncate text-[11px] text-[#c9d1d9]">{proposedRule.description}</div>
             </div>
@@ -302,7 +302,7 @@ export function InlinePrCard({
               placeholder={
                 lang === 'en'
                   ? 'Why reject this proposal? (used to distill a taste rule)'
-                  : '填写拒绝理由（将自动提炼为个人品味规则，避免后续重复建议）...'
+                  : '填写拒绝理由（将自动提炼为个人规则，避免后续重复建议）...'
               }
               className="w-full rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#6e7681] focus:border-sky-500 focus:outline-none"
               required
@@ -315,7 +315,7 @@ export function InlinePrCard({
                   onChange={(e) => setDistillRule(e.target.checked)}
                   className="h-3.5 w-3.5 accent-sky-500"
                 />
-                {lang === 'en' ? 'Distill into taste rule' : '自动提炼为品味规则'}
+                {lang === 'en' ? 'Distill into style rule' : '自动提炼为风格规则'}
               </label>
               <div className="flex items-center gap-1.5">
                 <button

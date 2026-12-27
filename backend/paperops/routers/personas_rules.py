@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 
 from ..models import (
     DistillRejectionRequest,
@@ -13,6 +14,7 @@ from ..models import (
     PersonaPatchRequest,
     ReviewerPersona,
     RuleCreateRequest,
+    RulePackImportRequest,
     RulePatchRequest,
     StyleRule,
     new_id,
@@ -27,7 +29,18 @@ from ..personas import (
     list_personas,
     update_persona,
 )
-from ..rules import delete_rule, load_all_rules, patch_rule, upsert_rule
+from ..rules import (
+    RulePackError,
+    RulePackNotFoundError,
+    delete_rule,
+    export_rules_yaml,
+    import_rule_pack,
+    list_rule_presets,
+    load_all_rules,
+    normalize_profile_scope,
+    patch_rule,
+    upsert_rule,
+)
 from .deps import AppContext, distill_rejection_safe
 
 
@@ -40,14 +53,55 @@ def build_router(ctx: AppContext) -> APIRouter:
     def list_rules(scope: str | None = Query(default=None)) -> list[StyleRule]:
         rules = load_all_rules(ctx.current_data_dir())
         if scope:
+            if scope in ("advisor", "team"):
+                return [r for r in rules if r.scope in ("advisor", "team")]
             return [r for r in rules if r.scope == scope]
         return rules
 
+    @router.get("/api/rules/presets")
+    def get_rule_presets() -> list[dict[str, Any]]:
+        return list_rule_presets()
+
+    @router.post("/api/rules/import")
+    def import_rules_endpoint(body: RulePackImportRequest) -> dict[str, Any]:
+        try:
+            return import_rule_pack(
+                preset_id=body.preset_id,
+                yaml_text=body.yaml_text,
+                scope=body.scope,
+                data_dir=ctx.current_data_dir(),
+            )
+        except RulePackNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RulePackError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/rules/export")
+    def export_rules_endpoint(scope: str = Query(default="all")) -> Response:
+        try:
+            yaml_text, filename = export_rules_yaml(
+                scope=scope, data_dir=ctx.current_data_dir()
+            )
+        except RulePackError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(
+            content=yaml_text,
+            media_type="text/yaml; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+
     @router.post("/api/rules", response_model=StyleRule)
     def create_rule(body: RuleCreateRequest) -> StyleRule:
+        resolved_scope = (
+            "builtin"
+            if body.scope == "builtin"
+            else normalize_profile_scope(body.scope)
+        )
         rule = StyleRule(
             id=body.id or new_id("rule"),
-            scope=body.scope,
+            scope=resolved_scope,
             category=body.category,
             pattern=body.pattern,
             description=body.description,

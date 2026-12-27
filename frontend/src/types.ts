@@ -184,6 +184,38 @@ export interface CreateRulePayload {
   source_note?: string
 }
 
+export interface RulePackRulePreview {
+  id: string
+  category: RuleCategory
+  pattern: string
+  description: string
+  severity: IssueSeverity
+  enabled?: boolean
+}
+
+export interface RulePresetPack {
+  id: string
+  name: string
+  name_zh?: string
+  description: string
+  description_zh?: string
+  rule_count: number
+  rules: RulePackRulePreview[]
+}
+
+export interface ImportRulePackPayload {
+  preset_id?: string
+  yaml_text?: string
+  scope?: 'personal' | 'advisor' | 'team'
+}
+
+export interface ImportRulePackResponse {
+  imported: number
+  skipped: number
+  scope: string
+  rules: StyleRule[]
+}
+
 export interface TexStatus {
   available: boolean
   preferred_engine: string
