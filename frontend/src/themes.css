@@ -281,6 +281,10 @@
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#142029\],
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#0f1716\] { background-color: var(--po-bg-subtle); }
 
+[data-theme][data-color-scheme="light"] .bg-\[\#0f1716\] {
+  background-color: color-mix(in srgb, #10b981 6%, var(--po-bg-canvas));
+}
+
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#21262d\],
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#1c222d\],
 [data-theme]:not([data-theme="midnight"]) .bg-\[\#1c2330\],

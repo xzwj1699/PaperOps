@@ -313,7 +313,15 @@ export function CommentThread({
             {t('comment.empty')}
           </div>
         ) : (
-          <div className="relative space-y-3 pl-4 before:absolute before:top-2 before:bottom-2 before:left-[15px] before:w-px before:bg-[#262c36]">
+          <div
+            data-comment-timeline="true"
+            data-has-connector={comments.length > 1 ? 'true' : 'false'}
+            className={`relative space-y-3 ${
+              comments.length > 1
+                ? 'before:absolute before:top-4 before:bottom-4 before:left-[13.5px] before:w-px before:bg-[var(--po-border-strong)]'
+                : ''
+            }`}
+          >
             {comments.map((c) => {
               const meta = AUTHOR_META[c.author] ?? AUTHOR_META.user
               const AuthorIcon = meta.icon
@@ -322,11 +330,16 @@ export function CommentThread({
 
               return (
                 <div key={c.id} className="relative flex gap-2.5">
-                  {/* Avatar dot */}
+                  {/* Avatar dot (opaque theme backing prevents connector bleed-through) */}
                   <div
-                    className={`relative z-10 mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${meta.avatarCls}`}
+                    data-comment-avatar="true"
+                    className="relative z-10 mt-0.5 h-7 w-7 shrink-0 rounded-full bg-[var(--po-bg-subtle)] ring-2 ring-[var(--po-bg-subtle)]"
                   >
-                    <AuthorIcon className="h-3.5 w-3.5" />
+                    <div
+                      className={`flex h-full w-full items-center justify-center rounded-full border ${meta.avatarCls}`}
+                    >
+                      <AuthorIcon className="h-3.5 w-3.5" />
+                    </div>
                   </div>
 
                   {/* Bubble */}
