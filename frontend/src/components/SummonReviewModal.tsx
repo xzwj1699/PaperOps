@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { CustomSelect } from './CustomSelect'
 import { useI18n } from '../i18n'
 import type { CreateReviewRequestResponse, ReviewerPersona } from '../types'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from '../utils/clipboard'
@@ -225,7 +226,7 @@ export function SummonReviewModal({
   return (
     <div
       data-summon-review-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -303,34 +304,75 @@ export function SummonReviewModal({
             </div>
           ) : (
             <>
-              {/* Scope Selector */}
-              <div className="space-y-1.5">
-                <label className="flex items-center justify-between text-xs font-medium text-[#c9d1d9]">
-                  <span className="flex items-center gap-1.5">
+              {/* Scope Selector: compact inline segmented toggle + file dropdown */}
+              <div
+                data-summon-scope="true"
+                data-scope-value={scope}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[#c9d1d9]">
                     <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
                     {t('summon.scopeLabel')}
                   </span>
-                  {loadingFiles && (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-[#8b949e]">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      {t('summon.loadingFiles')}
-                    </span>
-                  )}
-                </label>
 
-                <select
-                  data-summon-scope="true"
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value)}
-                  className="w-full rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-2 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="full">{t('summon.scopeFull')}</option>
-                  {selectableFiles.map((file) => (
-                    <option key={file} value={file}>
-                      {file}
-                    </option>
-                  ))}
-                </select>
+                  <div
+                    role="group"
+                    aria-label={t('summon.scopeLabel')}
+                    className="po-select-segmented inline-flex shrink-0 items-center rounded-lg p-0.5 text-xs"
+                  >
+                    <button
+                      type="button"
+                      data-summon-scope-mode="full"
+                      onClick={() => setScope('full')}
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        scope === 'full' ? 'po-select-seg-active' : 'po-select-seg-idle'
+                      }`}
+                    >
+                      {t('summon.scopeFull')}
+                    </button>
+                    <button
+                      type="button"
+                      data-summon-scope-mode="section"
+                      disabled={selectableFiles.length === 0}
+                      onClick={() => {
+                        if (scope === 'full' && selectableFiles.length > 0) {
+                          setScope(selectableFiles[0])
+                        }
+                      }}
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        scope !== 'full' ? 'po-select-seg-active' : 'po-select-seg-idle'
+                      }`}
+                    >
+                      {t('summon.scopeSection')}
+                    </button>
+                  </div>
+
+                  {scope !== 'full' && (
+                    <CustomSelect
+                      value={scope}
+                      onChange={setScope}
+                      options={selectableFiles.map((file) => ({
+                        value: file,
+                        label: file,
+                        icon: <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" />,
+                      }))}
+                      size="sm"
+                      className="min-w-[200px] max-w-[340px] flex-1"
+                      buttonClassName="font-mono"
+                      menuMinWidth={240}
+                      dataTestId="summon-scope-select"
+                      ariaLabel={t('summon.scopeSection')}
+                    />
+                  )}
+                </div>
+
+                {loadingFiles && (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[#8b949e]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    {t('summon.loadingFiles')}
+                  </span>
+                )}
               </div>
 
               {/* Dynamic Multi-Select Persona Toggle Cards */}

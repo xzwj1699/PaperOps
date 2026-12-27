@@ -709,3 +709,87 @@
   background-color: rgba(249, 115, 22, 0.36);
   outline: 1px solid rgba(234, 88, 12, 0.85);
 }
+
+/* ==========================================================================
+   Unified Theme-Aware CustomSelect & Segmented Scope Control (All 6 Themes)
+   ========================================================================== */
+.po-select-trigger {
+  background-color: var(--po-bg-canvas);
+  border: 1px solid var(--po-border-strong);
+  color: var(--po-text-primary);
+}
+
+.po-select-trigger:hover:not(:disabled) {
+  border-color: var(--po-accent-border);
+  background-color: var(--po-bg-subtle);
+}
+
+.po-select-trigger:focus-visible,
+.po-select-trigger[data-open="true"] {
+  border-color: var(--po-accent);
+  box-shadow: 0 0 0 2px var(--po-accent-soft);
+}
+
+.po-select-chevron {
+  color: var(--po-text-muted);
+}
+
+.po-select-menu {
+  background-color: var(--po-bg-surface);
+  border: 1px solid var(--po-border-strong);
+  color: var(--po-text-primary);
+  box-shadow: 0 12px 32px -6px rgba(0, 0, 0, 0.48), 0 4px 12px -2px rgba(0, 0, 0, 0.28);
+}
+
+[data-color-scheme="light"] .po-select-menu {
+  background-color: var(--po-bg-canvas);
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.08);
+}
+
+.po-select-option {
+  color: var(--po-text-secondary);
+}
+
+.po-select-option[data-active="true"] {
+  background-color: var(--po-bg-hover);
+  color: var(--po-text-primary);
+}
+
+.po-select-option[data-selected="true"] {
+  background-color: var(--po-accent-soft);
+  color: var(--po-accent-text);
+}
+
+.po-select-option[data-selected="true"][data-active="true"] {
+  background-color: color-mix(in srgb, var(--po-accent-soft) 80%, var(--po-bg-hover));
+  color: var(--po-accent-text);
+}
+
+.po-select-sublabel {
+  color: var(--po-text-muted);
+}
+
+.po-select-check {
+  color: var(--po-accent-text);
+}
+
+/* Segmented Scope Toggle (SummonReviewModal) */
+.po-select-segmented {
+  background-color: var(--po-bg-canvas);
+  border: 1px solid var(--po-border-strong);
+}
+
+.po-select-seg-active {
+  background-color: var(--po-accent-soft);
+  color: var(--po-accent-text);
+  box-shadow: inset 0 0 0 1px var(--po-accent-border);
+}
+
+.po-select-seg-idle {
+  color: var(--po-text-muted);
+}
+
+.po-select-seg-idle:hover:not(:disabled) {
+  color: var(--po-text-primary);
+  background-color: var(--po-bg-hover);
+}

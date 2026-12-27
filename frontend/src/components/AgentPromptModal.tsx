@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Loader2, Sparkles, Terminal, X } from 'lucide-react'
 import { api } from '../api/client'
+import { CustomSelect } from './CustomSelect'
 import { useI18n } from '../i18n'
 import type { SectionState } from '../types'
 
@@ -176,7 +177,7 @@ export function AgentPromptModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -244,18 +245,26 @@ export function AgentPromptModal({
                 <span className="text-[11px] text-[#8b949e]">
                   {lang === 'en' ? 'Section:' : '限定章节:'}
                 </span>
-                <select
+                <CustomSelect
                   value={sectionFile}
-                  onChange={(e) => setSectionFile(e.target.value)}
-                  className="rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
-                >
-                  <option value="">{lang === 'en' ? 'All Sections (.tex)' : '全部章节 (All .tex)'}</option>
-                  {sections.map((s) => (
-                    <option key={s.file} value={s.file}>
-                      {s.file} — {s.title}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSectionFile}
+                  options={[
+                    {
+                      value: '',
+                      label: lang === 'en' ? 'All Sections (.tex)' : '全部章节 (All .tex)',
+                    },
+                    ...sections.map((s) => ({
+                      value: s.file,
+                      label: s.file,
+                      sublabel: s.title || undefined,
+                    })),
+                  ]}
+                  size="sm"
+                  className="min-w-[190px] max-w-[280px]"
+                  buttonClassName="font-mono"
+                  menuMinWidth={240}
+                  dataTestId="agent-prompt-section-select"
+                />
               </div>
             )}
 

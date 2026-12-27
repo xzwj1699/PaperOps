@@ -31,6 +31,7 @@ import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
 import { AppearancePopover } from './components/AppearancePopover'
+import { CustomSelect } from './components/CustomSelect'
 import { ExportModal } from './components/ExportModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
@@ -1274,21 +1275,23 @@ export default function App() {
                 )}
               </div>
 
-              <select
+              <CustomSelect
                 value={activeRepoId ?? ''}
-                onChange={(e) => setActiveRepoId(e.target.value || null)}
-                className="w-full rounded-md border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] focus:border-sky-500 focus:outline-none"
-              >
-                {repos.length === 0 ? (
-                  <option value="">{t('sidebar.noRepos')}</option>
-                ) : (
-                  repos.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.venue})
-                    </option>
-                  ))
-                )}
-              </select>
+                onChange={(val) => setActiveRepoId(val || null)}
+                options={repos.map((r) => ({
+                  value: r.id,
+                  label: r.name,
+                  sublabel: r.venue || undefined,
+                  icon: <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-75" />,
+                }))}
+                placeholder={t('sidebar.noRepos')}
+                disabled={repos.length === 0}
+                size="sm"
+                className="w-full"
+                menuMinWidth={210}
+                dataTestId="repo-switcher"
+                ariaLabel={t('sidebar.repos')}
+              />
 
               <button
                 type="button"

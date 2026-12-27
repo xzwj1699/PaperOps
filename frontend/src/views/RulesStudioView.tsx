@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react'
 import { RuleCategoryBadge, RuleScopeBadge, SeverityBadge, SourceBadge } from '../components/Badge'
+import { CustomSelect } from '../components/CustomSelect'
 import { useI18n } from '../i18n'
 import type {
   CreatePersonaPayload,
@@ -568,17 +569,18 @@ export function RulesStudioView({
                   </button>
                 ))}
 
-                <select
+                <CustomSelect<'all' | RuleCategory>
                   value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value as 'all' | RuleCategory)}
-                  className="ml-2 rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
-                >
-                  {CATEGORY_OPTIONS.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {t(c.labelKey)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setCategoryFilter}
+                  options={CATEGORY_OPTIONS.map((c) => ({
+                    value: c.id,
+                    label: t(c.labelKey),
+                  }))}
+                  size="xs"
+                  className="ml-2 min-w-[116px]"
+                  menuMinWidth={140}
+                  dataTestId="rules-category-filter"
+                />
               </div>
 
               <div className="relative w-64">
@@ -820,7 +822,7 @@ export function RulesStudioView({
       {personaModalOpen && (
         <div
           onClick={() => setPersonaModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -899,16 +901,19 @@ export function RulesStudioView({
                   <label className="mb-1 block text-xs text-[#c9d1d9]">
                     {t('personas.fieldSourceTag')}
                   </label>
-                  <select
+                  <CustomSelect<PersonaSourceTag>
                     value={pSourceTag}
-                    onChange={(e) => setPSourceTag(e.target.value as PersonaSourceTag)}
-                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
-                  >
-                    <option value="pc">{t('source.pc')}</option>
-                    <option value="advisor">{t('source.advisor')}</option>
-                    <option value="de_ai">{t('source.de_ai')}</option>
-                    <option value="external">{t('source.external')}</option>
-                  </select>
+                    onChange={setPSourceTag}
+                    options={[
+                      { value: 'pc', label: t('source.pc') },
+                      { value: 'advisor', label: t('source.advisor') },
+                      { value: 'de_ai', label: t('source.de_ai') },
+                      { value: 'external', label: t('source.external') },
+                    ]}
+                    size="sm"
+                    className="w-full"
+                    dataTestId="persona-source-tag-select"
+                  />
                 </div>
 
                 {!editingPersona && (
@@ -916,14 +921,19 @@ export function RulesStudioView({
                     <label className="mb-1 block text-xs text-[#c9d1d9]">
                       {t('personas.fieldScope')}
                     </label>
-                    <select
+                    <CustomSelect<PersonaScope>
                       value={pScope}
-                      onChange={(e) => setPScope(e.target.value as PersonaScope)}
-                      className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
-                    >
-                      <option value="personal">{t('personas.scopePersonal')}</option>
-                      {repoId && <option value="repo">{t('personas.scopeRepo')}</option>}
-                    </select>
+                      onChange={setPScope}
+                      options={[
+                        { value: 'personal', label: t('personas.scopePersonal') },
+                        ...(repoId
+                          ? [{ value: 'repo' as PersonaScope, label: t('personas.scopeRepo') }]
+                          : []),
+                      ]}
+                      size="sm"
+                      className="w-full"
+                      dataTestId="persona-scope-select"
+                    />
                   </div>
                 )}
 
@@ -987,7 +997,7 @@ export function RulesStudioView({
       {importModalOpen && (
         <div
           onClick={() => setImportModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1037,14 +1047,20 @@ export function RulesStudioView({
                       {importFilename}
                     </span>
                   )}
-                  <select
+                  <CustomSelect<PersonaScope>
                     value={importScope}
-                    onChange={(e) => setImportScope(e.target.value as PersonaScope)}
-                    className="rounded border border-[#30363d] bg-[#161b22] px-2 py-1 text-[11px] text-[#e6edf3]"
-                  >
-                    <option value="personal">{t('personas.scopePersonal')}</option>
-                    {repoId && <option value="repo">{t('personas.scopeRepo')}</option>}
-                  </select>
+                    onChange={setImportScope}
+                    options={[
+                      { value: 'personal', label: t('personas.scopePersonal') },
+                      ...(repoId
+                        ? [{ value: 'repo' as PersonaScope, label: t('personas.scopeRepo') }]
+                        : []),
+                    ]}
+                    size="xs"
+                    className="min-w-[100px]"
+                    menuMinWidth={128}
+                    dataTestId="persona-import-scope-select"
+                  />
                 </div>
               </div>
 
@@ -1088,7 +1104,7 @@ export function RulesStudioView({
       {addRuleOpen && (
         <div
           onClick={() => setAddRuleOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[500] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1120,47 +1136,56 @@ export function RulesStudioView({
                   <label className="mb-1 block text-xs text-[#c9d1d9]">
                     {t('rules.fieldScope')}
                   </label>
-                  <select
+                  <CustomSelect<RuleScope>
                     value={scope}
-                    onChange={(e) => setScope(e.target.value as RuleScope)}
-                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
-                  >
-                    <option value="personal">{t('rules.scopePersonal')}</option>
-                    <option value="advisor">{t('rules.scopeAdvisor')}</option>
-                    <option value="builtin">{t('rules.scopeBuiltin')}</option>
-                  </select>
+                    onChange={setScope}
+                    options={[
+                      { value: 'personal', label: t('rules.scopePersonal') },
+                      { value: 'advisor', label: t('rules.scopeAdvisor') },
+                      { value: 'builtin', label: t('rules.scopeBuiltin') },
+                    ]}
+                    size="sm"
+                    className="w-full"
+                    dataTestId="new-rule-scope-select"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-[#c9d1d9]">
                     {t('rules.fieldCategory')}
                   </label>
-                  <select
+                  <CustomSelect<RuleCategory>
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as RuleCategory)}
-                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
-                  >
-                    <option value="banned_term">{t('rules.catBannedTerm')}</option>
-                    <option value="punctuation">{t('rules.catPunctuation')}</option>
-                    <option value="structure">{t('rules.catStructure')}</option>
-                    <option value="claim">{t('rules.catClaim')}</option>
-                    <option value="figure">{t('rules.catFigure')}</option>
-                    <option value="custom">{t('rules.catCustom')}</option>
-                  </select>
+                    onChange={setCategory}
+                    options={[
+                      { value: 'banned_term', label: t('rules.catBannedTerm') },
+                      { value: 'punctuation', label: t('rules.catPunctuation') },
+                      { value: 'structure', label: t('rules.catStructure') },
+                      { value: 'claim', label: t('rules.catClaim') },
+                      { value: 'figure', label: t('rules.catFigure') },
+                      { value: 'custom', label: t('rules.catCustom') },
+                    ]}
+                    size="sm"
+                    className="w-full"
+                    dataTestId="new-rule-category-select"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-[#c9d1d9]">
                     {t('rules.fieldSeverity')}
                   </label>
-                  <select
+                  <CustomSelect<IssueSeverity>
                     value={severity}
-                    onChange={(e) => setSeverity(e.target.value as IssueSeverity)}
-                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3]"
-                  >
-                    <option value="style">Style</option>
-                    <option value="minor">Minor</option>
-                    <option value="major">Major</option>
-                    <option value="critical">Critical</option>
-                  </select>
+                    onChange={setSeverity}
+                    options={[
+                      { value: 'style', label: 'Style' },
+                      { value: 'minor', label: 'Minor' },
+                      { value: 'major', label: 'Major' },
+                      { value: 'critical', label: 'Critical' },
+                    ]}
+                    size="sm"
+                    className="w-full"
+                    dataTestId="new-rule-severity-select"
+                  />
                 </div>
               </div>
 

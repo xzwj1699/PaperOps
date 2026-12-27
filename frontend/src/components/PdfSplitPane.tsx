@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { CustomSelect } from './CustomSelect'
 import { useI18n } from '../i18n'
 import { useAppearance, type PdfEyeCareMode } from '../utils/themeManager'
 import type {
@@ -1245,25 +1246,31 @@ export function PdfSplitPane({
                   ? String(matchedPreset)
                   : String(zoom)
             const isCustomZoom = zoom !== 'fit' && matchedPreset === undefined
+            const zoomOptions = [
+              { value: 'fit', label: t('pdf.fitWidth') },
+              ...(isCustomZoom
+                ? [{ value: String(zoom), label: `${Math.round(zoom * 100)}%` }]
+                : []),
+              ...ZOOM_PRESETS.map((preset) => ({
+                value: String(preset),
+                label: `${Math.round(preset * 100)}%`,
+              })),
+            ]
             return (
-              <select
-                data-pdf-zoom-select="true"
-                data-pdf-zoom={zoom === 'fit' ? 'fit' : String(Math.round(zoom * 100))}
+              <CustomSelect
                 value={selectValue}
-                onChange={(e) => handleSelectZoom(e.target.value)}
-                aria-label="PDF Zoom"
-                className="rounded-md border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-[11px] text-[#c9d1d9] focus:border-sky-500 focus:outline-none"
-              >
-                <option value="fit">{t('pdf.fitWidth')}</option>
-                {isCustomZoom && (
-                  <option value={String(zoom)}>{Math.round(zoom * 100)}%</option>
-                )}
-                {ZOOM_PRESETS.map((preset) => (
-                  <option key={preset} value={String(preset)}>
-                    {Math.round(preset * 100)}%
-                  </option>
-                ))}
-              </select>
+                onChange={handleSelectZoom}
+                options={zoomOptions}
+                size="xs"
+                className="w-[88px] shrink-0"
+                menuMinWidth={106}
+                dataTestId="pdf-zoom-select"
+                ariaLabel="PDF Zoom"
+                triggerDataAttrs={{
+                  'data-pdf-zoom-select': 'true',
+                  'data-pdf-zoom': zoom === 'fit' ? 'fit' : String(Math.round(zoom * 100)),
+                }}
+              />
             )
           })()}
 

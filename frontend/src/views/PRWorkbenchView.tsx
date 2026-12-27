@@ -27,6 +27,7 @@ import { PRStatusBadge, SourceBadge } from '../components/Badge'
 import { ChangeReceiptCard } from '../components/ChangeReceiptCard'
 import { CommentThread } from '../components/CommentThread'
 import { ContextSnippetBox } from '../components/ContextSnippetBox'
+import { CustomSelect } from '../components/CustomSelect'
 import { DiffViewer } from '../components/DiffViewer'
 import { MarkdownBody } from '../components/MarkdownBody'
 import { useI18n } from '../i18n'
@@ -944,59 +945,56 @@ export function PRWorkbenchView({
                 <label className="mb-1 block text-[10px] text-[#8b949e]">
                   {t('rules.fieldScope')}
                 </label>
-                <select
+                <CustomSelect<RuleScope>
                   value={proposedRule.scope}
-                  onChange={(e) =>
-                    setProposedRule({ ...proposedRule, scope: e.target.value as RuleScope })
-                  }
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs text-[#e6edf3]"
-                >
-                  <option value="personal">{t('rules.scopePersonal')}</option>
-                  <option value="advisor">{t('rules.scopeAdvisor')}</option>
-                  <option value="builtin">{t('rules.scopeBuiltin')}</option>
-                </select>
+                  onChange={(val) => setProposedRule({ ...proposedRule, scope: val })}
+                  options={[
+                    { value: 'personal', label: t('rules.scopePersonal') },
+                    { value: 'advisor', label: t('rules.scopeAdvisor') },
+                    { value: 'builtin', label: t('rules.scopeBuiltin') },
+                  ]}
+                  size="sm"
+                  className="w-full"
+                  dataTestId="pr-rule-scope-select"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-[#8b949e]">
                   {t('rules.fieldCategory')}
                 </label>
-                <select
+                <CustomSelect<RuleCategory>
                   value={proposedRule.category}
-                  onChange={(e) =>
-                    setProposedRule({
-                      ...proposedRule,
-                      category: e.target.value as RuleCategory,
-                    })
-                  }
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs text-[#e6edf3]"
-                >
-                  <option value="banned_term">{t('rules.catBannedTerm')}</option>
-                  <option value="punctuation">{t('rules.catPunctuation')}</option>
-                  <option value="structure">{t('rules.catStructure')}</option>
-                  <option value="claim">{t('rules.catClaim')}</option>
-                  <option value="figure">{t('rules.catFigure')}</option>
-                  <option value="custom">{t('rules.catCustom')}</option>
-                </select>
+                  onChange={(val) => setProposedRule({ ...proposedRule, category: val })}
+                  options={[
+                    { value: 'banned_term', label: t('rules.catBannedTerm') },
+                    { value: 'punctuation', label: t('rules.catPunctuation') },
+                    { value: 'structure', label: t('rules.catStructure') },
+                    { value: 'claim', label: t('rules.catClaim') },
+                    { value: 'figure', label: t('rules.catFigure') },
+                    { value: 'custom', label: t('rules.catCustom') },
+                  ]}
+                  size="sm"
+                  className="w-full"
+                  dataTestId="pr-rule-category-select"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-[10px] text-[#8b949e]">
                   {t('rules.fieldSeverity')}
                 </label>
-                <select
+                <CustomSelect<IssueSeverity>
                   value={proposedRule.severity}
-                  onChange={(e) =>
-                    setProposedRule({
-                      ...proposedRule,
-                      severity: e.target.value as IssueSeverity,
-                    })
-                  }
-                  className="w-full rounded border border-[#30363d] bg-[#0d1117] px-2.5 py-1 text-xs text-[#e6edf3]"
-                >
-                  <option value="style">Style</option>
-                  <option value="minor">Minor</option>
-                  <option value="major">Major</option>
-                  <option value="critical">Critical</option>
-                </select>
+                  onChange={(val) => setProposedRule({ ...proposedRule, severity: val })}
+                  options={[
+                    { value: 'style', label: 'Style' },
+                    { value: 'minor', label: 'Minor' },
+                    { value: 'major', label: 'Major' },
+                    { value: 'critical', label: 'Critical' },
+                  ]}
+                  size="sm"
+                  className="w-full"
+                  dataTestId="pr-rule-severity-select"
+                />
               </div>
             </div>
 
