@@ -276,8 +276,8 @@ export function getCmThemeExtension(themeId: ThemeId): Extension {
 }
 
 const FONT_STACKS: Record<EditorFontFamily, string> = {
-  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-  sf: '"SF Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace',
+  mono: '"JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+  sf: '"SF Mono", ui-monospace, Menlo, Monaco, monospace',
   serif: 'Georgia, Charter, "Source Serif 4", "Songti SC", "Noto Serif SC", serif',
   sans: '"Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif',
 }
@@ -304,6 +304,7 @@ export function getCmTypographyExtension(
       overflow: 'auto',
       fontFamily: family,
       lineHeight: lh,
+      fontFeatureSettings: '"liga" 0',
     },
   })
 }
