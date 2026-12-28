@@ -1053,7 +1053,7 @@ export function WriteView({
       onStatusChange: (st) => {
         if (!cancelled) setYjsStatus(st)
       },
-      onSynced: (initialText) => {
+      onSynced: (initialText, binding) => {
         if (cancelled) return
         const curView = editorViewRef.current
         if (!curView) return
@@ -1071,7 +1071,7 @@ export function WriteView({
         })
         curView.dispatch({
           effects: collabCompartmentRef.current.reconfigure(
-            yCollab(session.text, session.awareness, { undoManager: session.undoManager }),
+            yCollab(binding.text, binding.awareness, { undoManager: binding.undoManager }),
           ),
         })
         yjsBoundFileRef.current = activeFile

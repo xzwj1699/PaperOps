@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import hashlib
 from pathlib import Path
 import time
 from typing import Any
@@ -112,6 +113,7 @@ class YjsDocRoom:
     repo_id: str
     rel_path: str
     file_path: Path
+    state_path: Path | None = None
     doc: pycrdt.Doc = field(default_factory=pycrdt.Doc)
     clients: dict[WebSocket, dict[str, Any]] = field(default_factory=dict)
     awareness_by_client: dict[WebSocket, bytes] = field(default_factory=dict)
@@ -123,6 +125,17 @@ class YjsDocRoom:
     def ytext(self) -> pycrdt.Text:
         return self.doc.get("codemirror", type=pycrdt.Text)
 
+    def _save_yjs_state_sync(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".yjs.tmp")
+            tmp.write_bytes(self.doc.get_update())
+            tmp.replace(self.state_path)
+        except OSError:
+            pass
+
     def load_from_disk(self) -> None:
         text = ""
         if self.file_path.is_file():
@@ -130,12 +143,39 @@ class YjsDocRoom:
                 text = self.file_path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
+
+        # Restore persisted Yjs CRDT lineage if available so reconnecting tabs merge
+        # against the exact same clientIDs/item IDs instead of duplicating the file!
+        loaded_state = False
+        if self.state_path is not None and self.state_path.is_file():
+            try:
+                raw = self.state_path.read_bytes()
+                if raw:
+                    self.doc.apply_update(raw)
+                    loaded_state = True
+            except Exception:
+                self.doc = pycrdt.Doc()
+                loaded_state = False
+
         ytext = self.ytext()
-        with self.doc.transaction():
-            if len(ytext):
-                del ytext[0 : len(ytext)]
-            if text:
-                ytext += text
+        if loaded_state:
+            current = str(ytext)
+            if current != text:
+                start, del_count, insert_text = _minimal_splice_bounds(current, text)
+                with self.doc.transaction():
+                    if del_count > 0:
+                        del ytext[start : start + del_count]
+                    if insert_text:
+                        ytext.insert(start, insert_text)
+                self._save_yjs_state_sync()
+        else:
+            with self.doc.transaction():
+                if len(ytext):
+                    del ytext[0 : len(ytext)]
+                if text:
+                    ytext += text
+            self._save_yjs_state_sync()
+
         self.last_disk_text = text
         self.dirty = False
 
@@ -143,6 +183,7 @@ class YjsDocRoom:
         if not self.dirty:
             return False
         current = str(self.ytext())
+        self._save_yjs_state_sync()
         if current == self.last_disk_text:
             self.dirty = False
             return False
@@ -159,8 +200,9 @@ class CollabHub:
 
     FLUSH_DEBOUNCE_SECONDS = 1.2
 
-    def __init__(self) -> None:
+    def __init__(self, state_dir: Path | None = None) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._state_dir = state_dir
         self._rooms: dict[tuple[str, str], YjsDocRoom] = {}
         self._workspace_clients: dict[str, dict[WebSocket, dict[str, Any]]] = {}
 
@@ -251,6 +293,12 @@ class CollabHub:
 
     # --- Yjs CRDT File Room Management ---
 
+    def _state_path_for(self, repo_id: str, rel_posix: str) -> Path | None:
+        if self._state_dir is None:
+            return None
+        digest = hashlib.sha256(rel_posix.encode("utf-8")).hexdigest()[:24]
+        return self._state_dir / repo_id / f"{digest}.yjs"
+
     def get_or_open_room(self, repo: Any, rel_path: str) -> YjsDocRoom:
         from .routers.deps import resolve_safe_source_path
 
@@ -258,7 +306,12 @@ class CollabHub:
         key = (repo.id, rel_posix)
         room = self._rooms.get(key)
         if room is None:
-            room = YjsDocRoom(repo_id=repo.id, rel_path=rel_posix, file_path=abs_path)
+            room = YjsDocRoom(
+                repo_id=repo.id,
+                rel_path=rel_posix,
+                file_path=abs_path,
+                state_path=self._state_path_for(repo.id, rel_posix),
+            )
             room.load_from_disk()
             self._rooms[key] = room
         return room
@@ -326,7 +379,12 @@ class CollabHub:
                     if sync_type == SYNC_STEP1:
                         diff = room.doc.get_update(payload)
                         await ws.send_bytes(encode_sync_step2(diff))
-                    elif sync_type in (SYNC_STEP2, SYNC_UPDATE):
+                    elif sync_type == SYNC_STEP2:
+                        # Server is the single source of truth on initial handshake.
+                        # Ignoring non-empty client SYNC_STEP2 prevents stale pre-restart
+                        # browser tabs from merging an old duplicate copy of the file!
+                        continue
+                    elif sync_type == SYNC_UPDATE:
                         if not can_edit:
                             # Read-only commenters cannot mutate CRDT content
                             continue
@@ -396,6 +454,7 @@ class CollabHub:
             if insert_text:
                 ytext.insert(start, insert_text)
         update = room.doc.get_update(sv_before)
+        room._save_yjs_state_sync()
         room.last_disk_text = new_text
         room.dirty = False
         room.last_updated = time.time()

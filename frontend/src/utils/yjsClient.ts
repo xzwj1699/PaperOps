@@ -18,6 +18,13 @@ export interface YjsPeerUser {
   colorLight?: string
 }
 
+export interface YjsSyncedBinding {
+  doc: Y.Doc
+  text: Y.Text
+  awareness: awarenessProtocol.Awareness
+  undoManager: Y.UndoManager
+}
+
 export interface YjsFileSession {
   doc: Y.Doc
   text: Y.Text
@@ -30,24 +37,28 @@ export function createYjsFileSession(opts: {
   repoId: string
   filePath: string
   user: YjsPeerUser
-  onSynced?: (initialText: string) => void
+  onSynced?: (initialText: string, binding: YjsSyncedBinding) => void
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void
 }): YjsFileSession {
-  const doc = new Y.Doc()
-  const text = doc.getText('codemirror')
-  const awareness = new awarenessProtocol.Awareness(doc)
-  const undoManager = new Y.UndoManager(text)
+  const makeFreshBinding = (): YjsSyncedBinding => {
+    const d = new Y.Doc()
+    const t = d.getText('codemirror')
+    const aw = new awarenessProtocol.Awareness(d)
+    const um = new Y.UndoManager(t)
+    aw.setLocalStateField('user', {
+      name: opts.user.name,
+      color: opts.user.color,
+      colorLight: opts.user.colorLight ?? `${opts.user.color}33`,
+    })
+    return { doc: d, text: t, awareness: aw, undoManager: um }
+  }
 
-  awareness.setLocalStateField('user', {
-    name: opts.user.name,
-    color: opts.user.color,
-    colorLight: opts.user.colorLight ?? `${opts.user.color}33`,
-  })
-
+  let current: YjsSyncedBinding = makeFreshBinding()
   let ws: WebSocket | null = null
   let destroyed = false
-  let syncedOnce = false
+  let syncedThisConn = false
   let reconnectTimer: number | null = null
+  let isReconnect = false
 
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const wsUrl = `${wsProto}//${window.location.host}/ws/yjs/${encodeURIComponent(
@@ -79,16 +90,79 @@ export function createYjsFileSession(opts: {
     encoding.writeVarUint(encoder, MSG_AWARENESS)
     encoding.writeVarUint8Array(
       encoder,
-      awarenessProtocol.encodeAwarenessUpdate(awareness, changed),
+      awarenessProtocol.encodeAwarenessUpdate(current.awareness, changed),
     )
     sendBytes(encoding.toUint8Array(encoder))
   }
 
-  doc.on('update', handleDocUpdate)
-  awareness.on('update', handleAwarenessUpdate)
+  const attachListeners = (b: YjsSyncedBinding) => {
+    b.doc.on('update', handleDocUpdate)
+    b.awareness.on('update', handleAwarenessUpdate)
+  }
+
+  const detachListeners = (b: YjsSyncedBinding) => {
+    b.doc.off('update', handleDocUpdate)
+    b.awareness.off('update', handleAwarenessUpdate)
+  }
+
+  attachListeners(current)
+
+  const sessionObj: YjsFileSession = {
+    get doc() {
+      return current.doc
+    },
+    get text() {
+      return current.text
+    },
+    get awareness() {
+      return current.awareness
+    },
+    get undoManager() {
+      return current.undoManager
+    },
+    destroy: () => {
+      destroyed = true
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+      }
+      detachListeners(current)
+      try {
+        awarenessProtocol.removeAwarenessStates(current.awareness, [current.doc.clientID], 'local')
+      } catch {
+        // ignore
+      }
+      if (ws) {
+        try {
+          ws.close()
+        } catch {
+          // ignore
+        }
+        ws = null
+      }
+      current.undoManager.destroy()
+      current.awareness.destroy()
+      current.doc.destroy()
+    },
+  }
 
   const connect = () => {
     if (destroyed) return
+    // On reconnect, allocate a fresh Y.Doc so we re-sync cleanly from the authoritative
+    // server state without ever merging a stale pre-restart CRDT copy!
+    if (isReconnect) {
+      const prev = current
+      detachListeners(prev)
+      current = makeFreshBinding()
+      attachListeners(current)
+      try {
+        prev.undoManager.destroy()
+        prev.awareness.destroy()
+        prev.doc.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    syncedThisConn = false
     opts.onStatusChange?.('connecting')
     const socket = new WebSocket(wsUrl)
     socket.binaryType = 'arraybuffer'
@@ -103,14 +177,14 @@ export function createYjsFileSession(opts: {
       // Initiate SyncStep1 + broadcast our local awareness state
       const syncEnc = encoding.createEncoder()
       encoding.writeVarUint(syncEnc, MSG_SYNC)
-      syncProtocol.writeSyncStep1(syncEnc, doc)
+      syncProtocol.writeSyncStep1(syncEnc, current.doc)
       sendBytes(encoding.toUint8Array(syncEnc))
 
       const awEnc = encoding.createEncoder()
       encoding.writeVarUint(awEnc, MSG_AWARENESS)
       encoding.writeVarUint8Array(
         awEnc,
-        awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]),
+        awarenessProtocol.encodeAwarenessUpdate(current.awareness, [current.doc.clientID]),
       )
       sendBytes(encoding.toUint8Array(awEnc))
     }
@@ -123,22 +197,23 @@ export function createYjsFileSession(opts: {
       if (msgType === MSG_SYNC) {
         const encoder = encoding.createEncoder()
         encoding.writeVarUint(encoder, MSG_SYNC)
-        const syncMsgType = syncProtocol.readSyncMessage(decoder, encoder, doc, 'remote')
+        const syncMsgType = syncProtocol.readSyncMessage(decoder, encoder, current.doc, 'remote')
         if (encoding.length(encoder) > 1) {
           sendBytes(encoding.toUint8Array(encoder))
         }
-        if (syncMsgType === syncProtocol.messageYjsSyncStep2 && !syncedOnce) {
-          syncedOnce = true
-          opts.onSynced?.(text.toString())
+        if (syncMsgType === syncProtocol.messageYjsSyncStep2 && !syncedThisConn) {
+          syncedThisConn = true
+          opts.onSynced?.(current.text.toString(), current)
         }
       } else if (msgType === MSG_AWARENESS) {
         const update = decoding.readVarUint8Array(decoder)
-        awarenessProtocol.applyAwarenessUpdate(awareness, update, 'remote')
+        awarenessProtocol.applyAwarenessUpdate(current.awareness, update, 'remote')
       }
     }
 
     socket.onclose = () => {
       if (destroyed) return
+      isReconnect = true
       opts.onStatusChange?.('disconnected')
       reconnectTimer = window.setTimeout(connect, 2000)
     }
@@ -154,34 +229,5 @@ export function createYjsFileSession(opts: {
 
   connect()
 
-  return {
-    doc,
-    text,
-    awareness,
-    undoManager,
-    destroy: () => {
-      destroyed = true
-      if (reconnectTimer !== null) {
-        window.clearTimeout(reconnectTimer)
-      }
-      doc.off('update', handleDocUpdate)
-      awareness.off('update', handleAwarenessUpdate)
-      try {
-        awarenessProtocol.removeAwarenessStates(awareness, [doc.clientID], 'local')
-      } catch {
-        // ignore
-      }
-      if (ws) {
-        try {
-          ws.close()
-        } catch {
-          // ignore
-        }
-        ws = null
-      }
-      undoManager.destroy()
-      awareness.destroy()
-      doc.destroy()
-    },
-  }
+  return sessionObj
 }

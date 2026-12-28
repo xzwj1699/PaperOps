@@ -232,7 +232,7 @@ def create_app(
         server_mode=resolved_server_mode,
         workspace_root=resolved_ws_root,
     )
-    collab_hub = CollabHub()
+    collab_hub = CollabHub(state_dir=ctx.current_data_dir() / "yjs_state")
     ctx.collab_hub = collab_hub
     app.state.ctx = ctx
     app.state.collab_hub = collab_hub

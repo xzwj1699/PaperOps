@@ -284,3 +284,19 @@ def test_yjs_crdt_coediting_and_workspace_presence(tmp_path: Path) -> None:
     )
     assert r_up.status_code == 200, r_up.text
     assert (Path(repo["path"]) / "figures" / "fig1.pdf").read_bytes().startswith(b"%PDF-1.4")
+
+    # Regression test: stale pre-restart client reconnecting with an old Y.Doc must NEVER duplicate file content!
+    before_text = (Path(repo["path"]) / "main.tex").read_text(encoding="utf-8")
+    stale_doc = pycrdt.Doc()
+    stale_text = stale_doc.get("codemirror", type=pycrdt.Text)
+    with stale_doc.transaction():
+        stale_text += before_text
+    with admin.websocket_connect(f"/ws/yjs/{repo_id}?path=main.tex") as stale_ws:
+        _ = stale_ws.receive_bytes()  # server SyncStep1
+        stale_ws.send_bytes(encode_sync_step1(stale_doc.get_state()))
+        _ = stale_ws.receive_bytes()  # server SyncStep2
+        # Simulate stale browser tab sending full old doc as SyncStep2
+        from paperops.collab import encode_sync_step2
+        stale_ws.send_bytes(encode_sync_step2(stale_doc.get_update()))
+    after_text = (Path(repo["path"]) / "main.tex").read_text(encoding="utf-8")
+    assert after_text == before_text
