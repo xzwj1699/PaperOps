@@ -116,22 +116,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         store, repo = ctx.require_repo(repo_id)
         rel_posix, target = resolve_safe_source_path(repo, body.path)
         ctx.assert_writable_path(request, repo_id, rel_posix)
-        try:
-            res = restore_git_file(
-                repo_path=repo.path,
-                commit_hash=body.commit,
-                rel_path=rel_posix,
-            )
-        except GitNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except GitHistoryError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with ctx.repo_write_lock(repo_id):
+            ctx.flush_collab_repo(repo_id)
+            try:
+                res = restore_git_file(
+                    repo_path=repo.path,
+                    commit_hash=body.commit,
+                    rel_path=rel_posix,
+                )
+            except GitNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except GitHistoryError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        try:
-            restored_text = target.read_text(encoding="utf-8")
-            ctx.sync_file_to_collab(repo.id, rel_posix, restored_text)
-        except (OSError, UnicodeDecodeError):
-            ctx.evict_collab_path(repo.id, rel_posix)
+            try:
+                restored_text = target.read_text(encoding="utf-8")
+                ctx.sync_file_to_collab(repo.id, rel_posix, restored_text)
+            except (OSError, UnicodeDecodeError):
+                ctx.evict_collab_path(repo.id, rel_posix)
 
         if res["restored"].lower().endswith(".tex"):
             store.sync_sections(repo)
@@ -148,6 +150,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     ) -> dict[str, Any]:
         ctx.assert_repo_role(request, repo_id, "editor")
         _, repo = ctx.require_repo(repo_id)
+        ctx.flush_collab_repo(repo_id)
         try:
             return create_git_milestone(
                 repo_path=repo.path,
@@ -251,49 +254,52 @@ def build_router(ctx: AppContext) -> APIRouter:
         remote_cfg = store.get_repo_remote(repo_id)
         author_name = str(user.get("display_name") or user.get("handle")) if user else None
         author_email = f"{user['handle']}@paperops.local" if user and user.get("handle") else None
-        try:
-            res = pull_from_remote(
-                repo_root=repo_root,
-                remote_cfg=remote_cfg,
-                server_mode=ctx.server_mode,
-                data_dir=ctx.current_data_dir(),
-                author_name=author_name,
-                author_email=author_email,
-                flush_cb=lambda: ctx.flush_collab_repo(repo_id),
-            )
-        except GitSyncError as exc:
+        with ctx.repo_write_lock(repo_id):
+            try:
+                res = pull_from_remote(
+                    repo_root=repo_root,
+                    remote_cfg=remote_cfg,
+                    server_mode=ctx.server_mode,
+                    data_dir=ctx.current_data_dir(),
+                    author_name=author_name,
+                    author_email=author_email,
+                    flush_cb=lambda: ctx.flush_collab_repo(repo_id),
+                )
+            except GitSyncError as exc:
+                if remote_cfg:
+                    store.update_repo_remote_sync_result(
+                        repo_id, status="error", message=str(exc)
+                    )
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
             if remote_cfg:
                 store.update_repo_remote_sync_result(
-                    repo_id, status="error", message=str(exc)
+                    repo_id,
+                    status=res["status"],
+                    message=res["message"],
+                    branch=res.get("branch"),
                 )
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if remote_cfg:
-            store.update_repo_remote_sync_result(
-                repo_id,
-                status=res["status"],
-                message=res["message"],
-                branch=res.get("branch"),
-            )
-
-        changed_files = res.get("changed_files") or []
-        if res.get("ok") and changed_files:
-            tex_changed = False
-            for rel in changed_files:
-                rel_posix = Path(rel).as_posix()
-                target = (repo_root / rel_posix).resolve()
-                if rel_posix.lower().endswith(".tex"):
-                    tex_changed = True
-                if target.is_file():
-                    try:
-                        text = target.read_text(encoding="utf-8")
-                        ctx.sync_file_to_collab(repo_id, rel_posix, text)
-                    except (OSError, UnicodeDecodeError):
+            changed_files = res.get("changed_files") or []
+            if res.get("ok") and changed_files:
+                tex_changed = False
+                for rel in changed_files:
+                    rel_posix = Path(rel).as_posix()
+                    target = (repo_root / rel_posix).resolve()
+                    if rel_posix.lower().endswith(".tex"):
+                        tex_changed = True
+                    if target.is_file():
+                        try:
+                            text = target.read_text(encoding="utf-8")
+                            ctx.sync_file_to_collab(repo_id, rel_posix, text)
+                        except (OSError, UnicodeDecodeError):
+                            ctx.evict_collab_path(repo_id, rel_posix)
+                    else:
                         ctx.evict_collab_path(repo_id, rel_posix)
-                else:
-                    ctx.evict_collab_path(repo_id, rel_posix)
-            if tex_changed:
-                store.sync_sections(repo)
+                if tex_changed:
+                    store.sync_sections(repo)
+
+        if res.get("ok") and changed_files:
             ctx.broadcast_workspace_event(
                 repo_id,
                 "workspace_mutated",

@@ -473,15 +473,17 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="Citation target must be a .bib file."
             )
-        ctx.flush_collab_repo(repo_id)
-        try:
-            res = append_bibtex_entry(target_path, body.bibtex, cite_key=body.key)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with ctx.repo_write_lock(repo_id):
+            ctx.flush_collab_repo(repo_id)
+            try:
+                res = append_bibtex_entry(target_path, body.bibtex, cite_key=body.key)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+            if res["added"]:
+                atomic_write_utf8(target_path, res["content"])
+                ctx.sync_file_to_collab(repo_id, rel_posix, res["content"])
         if res["added"]:
-            atomic_write_utf8(target_path, res["content"])
-            ctx.sync_file_to_collab(repo_id, rel_posix, res["content"])
             ctx.broadcast_workspace_event(
                 repo_id,
                 "workspace_mutated",

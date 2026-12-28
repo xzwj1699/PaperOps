@@ -256,6 +256,8 @@ class AppContext:
         else:
             self._workspace_root_arg = None
         self._watcher_lock = threading.Lock()
+        self._repo_locks_guard = threading.Lock()
+        self._repo_locks: dict[str, threading.RLock] = {}
         self._watch_waiters: dict[
             str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event, str]]
         ] = {}
@@ -424,6 +426,15 @@ class AppContext:
         hub = self.collab_hub
         if hub is not None:
             hub.evict_repo_threadsafe(repo_id)
+
+    def repo_write_lock(self, repo_id: str) -> threading.RLock:
+        """Return a per-repository reentrant lock serializing disk mutations & Yjs sync."""
+        with self._repo_locks_guard:
+            lock = self._repo_locks.get(repo_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._repo_locks[repo_id] = lock
+            return lock
 
     def flush_collab_repo(self, repo_id: str) -> int:
         hub = self.collab_hub

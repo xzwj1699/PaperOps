@@ -206,33 +206,35 @@ def build_router(ctx: AppContext) -> APIRouter:
         role = ctx.get_effective_repo_role(request, repo_id)
         can_makefile = (not ctx.server_mode) or (ctx.allow_makefile and role == "owner")
 
-        try:
-            result = rename_repo_file(
-                repo_path=repo.path,
-                old_path=body.old_path,
-                new_path=body.new_path,
-                main_tex=repo.main_tex,
-                update_references=body.update_references,
-                allow_makefile=can_makefile,
-            )
-        except AssetNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except AssetConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except AssetError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with ctx.repo_write_lock(repo_id):
+            ctx.flush_collab_repo(repo_id)
+            try:
+                result = rename_repo_file(
+                    repo_path=repo.path,
+                    old_path=body.old_path,
+                    new_path=body.new_path,
+                    main_tex=repo.main_tex,
+                    update_references=body.update_references,
+                    allow_makefile=can_makefile,
+                )
+            except AssetNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except AssetConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except AssetError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        ctx.evict_collab_path(repo.id, result["old_path"])
-        ctx.evict_collab_path(repo.id, result["new_path"])
-        for upd in result.get("updated_files") or []:
-            fpath = upd.get("file")
-            if fpath:
-                try:
-                    ctx.sync_file_to_collab(
-                        repo.id, fpath, (Path(repo.path) / fpath).read_text(encoding="utf-8")
-                    )
-                except OSError:
-                    pass
+            ctx.evict_collab_path(repo.id, result["old_path"])
+            ctx.evict_collab_path(repo.id, result["new_path"])
+            for upd in result.get("updated_files") or []:
+                fpath = upd.get("file")
+                if fpath:
+                    try:
+                        ctx.sync_file_to_collab(
+                            repo.id, fpath, (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                        )
+                    except OSError:
+                        pass
 
         if result["old_path"].lower().endswith(".tex") or result[
             "new_path"
@@ -255,19 +257,20 @@ def build_router(ctx: AppContext) -> APIRouter:
         ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
-        try:
-            deleted = delete_repo_file(
-                repo_path=repo.path,
-                rel_path=path,
-                main_tex=repo.main_tex,
-                recursive=recursive,
-            )
-        except AssetNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except AssetError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with ctx.repo_write_lock(repo_id):
+            try:
+                deleted = delete_repo_file(
+                    repo_path=repo.path,
+                    rel_path=path,
+                    main_tex=repo.main_tex,
+                    recursive=recursive,
+                )
+            except AssetNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except AssetError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        ctx.evict_collab_path(repo.id, deleted, recursive=recursive)
+            ctx.evict_collab_path(repo.id, deleted, recursive=recursive)
         if deleted.lower().endswith(".tex") or recursive:
             store.sync_sections(repo)
         ctx.broadcast_workspace_event(
@@ -393,6 +396,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         _, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, path)
+        ctx.flush_collab_repo(repo_id)
         if not target.is_file():
             raise HTTPException(status_code=404, detail=f"File not found: {rel_posix}")
 
@@ -433,8 +437,9 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         rel_posix, target = resolve_safe_source_path(repo, body.path)
         ctx.assert_writable_path(request, repo_id, rel_posix)
-        line_count, sha256 = atomic_write_utf8(target, body.content)
-        ctx.sync_file_to_collab(repo_id, rel_posix, body.content)
+        with ctx.repo_write_lock(repo_id):
+            line_count, sha256 = atomic_write_utf8(target, body.content)
+            ctx.sync_file_to_collab(repo_id, rel_posix, body.content)
 
         if rel_posix.endswith(".tex"):
             store.sync_sections(repo)

@@ -312,6 +312,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         rel_file, _ = resolve_safe_source_path(repo, primary_raw_file)
         ctx.assert_writable_path(request, repo_id, rel_file)
 
+        # Flush any dirty Yjs buffers before reading source lines for PR diffing
+        ctx.flush_collab_repo(repo_id)
         file_lines_cache: dict[str, list[str]] = {}
 
         def _extract_orig(fpath: str, l_start: int, l_end: int) -> str:
@@ -433,119 +435,122 @@ def build_router(ctx: AppContext) -> APIRouter:
             "B" if body.option in ("plan_b", "B") else "A"
         )
 
-        selected_prs: list[PRProposal] = []
-        pr_hunks_map: dict[str, list[PREditHunk]] = {}
-        spans_by_file: dict[str, list[tuple[int, int, str]]] = {}
+        with ctx.repo_write_lock(repo_id):
+            ctx.flush_collab_repo(repo_id)
 
-        for pid in pr_ids:
-            pr = store.get_pr(pid)
-            if pr is None or pr.repo_id != repo_id:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"PR not found in repo {repo_id}: {pid}",
+            selected_prs: list[PRProposal] = []
+            pr_hunks_map: dict[str, list[PREditHunk]] = {}
+            spans_by_file: dict[str, list[tuple[int, int, str]]] = {}
+
+            for pid in pr_ids:
+                pr = store.get_pr(pid)
+                if pr is None or pr.repo_id != repo_id:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"PR not found in repo {repo_id}: {pid}",
+                    )
+                if pr.status != "open":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"PR {pid} is not open (status={pr.status}).",
+                    )
+                chosen_opt = next(
+                    (o for o in pr.options if o.label == option_label),
+                    pr.options[0] if pr.options else None,
                 )
-            if pr.status != "open":
+                hunks = get_option_hunks(pr, chosen_opt) if chosen_opt else []
+                for h in hunks:
+                    h_rel, _ = resolve_safe_source_path(repo, h.file)
+                    ctx.assert_writable_path(request, repo_id, h_rel)
+                    spans_by_file.setdefault(h_rel, []).append(
+                        (h.line_start, max(h.line_start, h.line_end), pr.id)
+                    )
+                pr_hunks_map[pr.id] = hunks
+                selected_prs.append(pr)
+
+            conflicts: list[str] = []
+            for fname, spans in spans_by_file.items():
+                asc = sorted(spans, key=lambda x: (x[0], x[1], x[2]))
+                for i in range(len(asc)):
+                    a_start, a_end, a_id = asc[i]
+                    for j in range(i + 1, len(asc)):
+                        b_start, b_end, b_id = asc[j]
+                        if a_id == b_id:
+                            continue
+                        if a_start <= b_end and b_start <= a_end:
+                            conflicts.append(
+                                f"{fname}: {a_id} (L{a_start}-L{a_end}) <-> {b_id} (L{b_start}-L{b_end})"
+                            )
+            if conflicts:
                 raise HTTPException(
-                    status_code=400,
-                    detail=f"PR {pid} is not open (status={pr.status}).",
+                    status_code=409,
+                    detail="Selected PRs have overlapping line ranges: "
+                    + "; ".join(conflicts),
                 )
-            chosen_opt = next(
-                (o for o in pr.options if o.label == option_label),
-                pr.options[0] if pr.options else None,
+
+            applied: list[str] = []
+            skipped: list[dict[str, str]] = []
+            errors: list[dict[str, str]] = []
+
+            # Apply bottom-up by maximum line number across each PR's hunks to keep earlier offsets stable
+            ordered_prs = sorted(
+                selected_prs,
+                key=lambda p: (
+                    max((h.line_start for h in pr_hunks_map.get(p.id, [])), default=p.line_start),
+                    p.id,
+                ),
+                reverse=True,
             )
-            hunks = get_option_hunks(pr, chosen_opt) if chosen_opt else []
-            for h in hunks:
-                h_rel, _ = resolve_safe_source_path(repo, h.file)
-                ctx.assert_writable_path(request, repo_id, h_rel)
-                spans_by_file.setdefault(h_rel, []).append(
-                    (h.line_start, max(h.line_start, h.line_end), pr.id)
-                )
-            pr_hunks_map[pr.id] = hunks
-            selected_prs.append(pr)
+            for pr in ordered_prs:
+                try:
+                    updated = apply_pr(
+                        store=store,
+                        repo=repo,
+                        pr_id=pr.id,
+                        option_label=option_label,
+                        force=body.force,
+                    )
+                except GuardBlockedError as exc:
+                    skipped.append({"pr_id": pr.id, "reason": str(exc)})
+                    continue
+                except (PatchConflictError, PatchNotFoundError) as exc:
+                    errors.append({"pr_id": pr.id, "detail": str(exc)})
+                    continue
 
-        conflicts: list[str] = []
-        for fname, spans in spans_by_file.items():
-            asc = sorted(spans, key=lambda x: (x[0], x[1], x[2]))
-            for i in range(len(asc)):
-                a_start, a_end, a_id = asc[i]
-                for j in range(i + 1, len(asc)):
-                    b_start, b_end, b_id = asc[j]
-                    if a_id == b_id:
-                        continue
-                    if a_start <= b_end and b_start <= a_end:
-                        conflicts.append(
-                            f"{fname}: {a_id} (L{a_start}-L{a_end}) <-> {b_id} (L{b_start}-L{b_end})"
+                chosen_opt = next(
+                    (o for o in updated.options if o.label == updated.selected_option),
+                    updated.options[0] if updated.options else None,
+                )
+                pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+                touched_files = list(
+                    dict.fromkeys(
+                        h.file
+                        for h in (
+                            get_option_hunks(updated, chosen_opt)
+                            if chosen_opt
+                            else []
                         )
-        if conflicts:
-            raise HTTPException(
-                status_code=409,
-                detail="Selected PRs have overlapping line ranges: "
-                + "; ".join(conflicts),
-            )
-
-        applied: list[str] = []
-        skipped: list[dict[str, str]] = []
-        errors: list[dict[str, str]] = []
-
-        # Apply bottom-up by maximum line number across each PR's hunks to keep earlier offsets stable
-        ordered_prs = sorted(
-            selected_prs,
-            key=lambda p: (
-                max((h.line_start for h in pr_hunks_map.get(p.id, [])), default=p.line_start),
-                p.id,
-            ),
-            reverse=True,
-        )
-        for pr in ordered_prs:
-            try:
-                updated = apply_pr(
+                    )
+                ) or [updated.file]
+                record_change_receipt(
                     store=store,
                     repo=repo,
-                    pr_id=pr.id,
-                    option_label=option_label,
-                    force=body.force,
+                    summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+                    files_changed=touched_files,
+                    issue_id=updated.issue_id,
+                    pr_id=updated.id,
+                    author="user",
+                    diff_text=chosen_opt.unified_diff if chosen_opt else None,
+                    resolve_issue=True,
+                    restrict_to_repo=ctx.server_mode,
                 )
-            except GuardBlockedError as exc:
-                skipped.append({"pr_id": pr.id, "reason": str(exc)})
-                continue
-            except (PatchConflictError, PatchNotFoundError) as exc:
-                errors.append({"pr_id": pr.id, "detail": str(exc)})
-                continue
-
-            chosen_opt = next(
-                (o for o in updated.options if o.label == updated.selected_option),
-                updated.options[0] if updated.options else None,
-            )
-            pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
-            touched_files = list(
-                dict.fromkeys(
-                    h.file
-                    for h in (
-                        get_option_hunks(updated, chosen_opt)
-                        if chosen_opt
-                        else []
-                    )
-                )
-            ) or [updated.file]
-            record_change_receipt(
-                store=store,
-                repo=repo,
-                summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
-                files_changed=touched_files,
-                issue_id=updated.issue_id,
-                pr_id=updated.id,
-                author="user",
-                diff_text=chosen_opt.unified_diff if chosen_opt else None,
-                resolve_issue=True,
-                restrict_to_repo=ctx.server_mode,
-            )
-            for fpath in touched_files:
-                try:
-                    updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
-                    ctx.sync_file_to_collab(repo.id, fpath, updated_text)
-                except OSError:
-                    pass
-            applied.append(updated.id)
+                for fpath in touched_files:
+                    try:
+                        updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                        ctx.sync_file_to_collab(repo.id, fpath, updated_text)
+                    except OSError:
+                        pass
+                applied.append(updated.id)
 
         if applied:
             ctx.broadcast_workspace_event(
@@ -596,76 +601,78 @@ def build_router(ctx: AppContext) -> APIRouter:
             h_rel, _ = resolve_safe_source_path(repo, h.file)
             ctx.assert_writable_path(request, repo.id, h_rel)
 
-        try:
-            updated = apply_pr(
+        with ctx.repo_write_lock(repo.id):
+            ctx.flush_collab_repo(repo.id)
+            try:
+                updated = apply_pr(
+                    store=store,
+                    repo=repo,
+                    pr_id=pr_id,
+                    option_label=body.option,
+                    force=body.force,
+                    override_text=body.override_text,
+                    override_edits=body.override_edits,
+                )
+            except (GuardBlockedError, PatchConflictError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except PatchNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+            chosen_opt = next(
+                (o for o in updated.options if o.label == updated.selected_option),
+                updated.options[0] if updated.options else None,
+            )
+            pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+            hunks = get_option_hunks(updated, chosen_opt) if chosen_opt else []
+            touched_files = list(dict.fromkeys(h.file for h in hunks)) or [updated.file]
+
+            if body.override_edits is not None and hunks:
+                was_overridden = any(
+                    body.override_edits[i] != h.proposed_text
+                    for i, h in enumerate(hunks)
+                    if i < len(body.override_edits)
+                )
+                effective_diff: str | None = "\n".join(
+                    compute_unified_diff(h.file, h.original_text, body.override_edits[i])
+                    for i, h in enumerate(hunks)
+                    if i < len(body.override_edits)
+                )
+                summary = (
+                    f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
+                    if was_overridden
+                    else f"已应用 Plan {updated.selected_option}: {pr_title}"
+                )
+            elif (
+                body.override_text is not None
+                and chosen_opt is not None
+                and body.override_text != chosen_opt.proposed_text
+            ):
+                effective_diff = compute_unified_diff(
+                    updated.file, chosen_opt.original_text, body.override_text or ""
+                )
+                summary = f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
+            else:
+                effective_diff = chosen_opt.unified_diff if chosen_opt else None
+                summary = f"已应用 Plan {updated.selected_option}: {pr_title}"
+
+            receipt = record_change_receipt(
                 store=store,
                 repo=repo,
-                pr_id=pr_id,
-                option_label=body.option,
-                force=body.force,
-                override_text=body.override_text,
-                override_edits=body.override_edits,
+                summary=summary,
+                files_changed=touched_files,
+                issue_id=updated.issue_id,
+                pr_id=updated.id,
+                author="user",
+                diff_text=effective_diff,
+                resolve_issue=True,
+                restrict_to_repo=ctx.server_mode,
             )
-        except (GuardBlockedError, PatchConflictError) as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except PatchNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-        chosen_opt = next(
-            (o for o in updated.options if o.label == updated.selected_option),
-            updated.options[0] if updated.options else None,
-        )
-        pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
-        hunks = get_option_hunks(updated, chosen_opt) if chosen_opt else []
-        touched_files = list(dict.fromkeys(h.file for h in hunks)) or [updated.file]
-
-        if body.override_edits is not None and hunks:
-            was_overridden = any(
-                body.override_edits[i] != h.proposed_text
-                for i, h in enumerate(hunks)
-                if i < len(body.override_edits)
-            )
-            effective_diff: str | None = "\n".join(
-                compute_unified_diff(h.file, h.original_text, body.override_edits[i])
-                for i, h in enumerate(hunks)
-                if i < len(body.override_edits)
-            )
-            summary = (
-                f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
-                if was_overridden
-                else f"已应用 Plan {updated.selected_option}: {pr_title}"
-            )
-        elif (
-            body.override_text is not None
-            and chosen_opt is not None
-            and body.override_text != chosen_opt.proposed_text
-        ):
-            effective_diff = compute_unified_diff(
-                updated.file, chosen_opt.original_text, body.override_text or ""
-            )
-            summary = f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
-        else:
-            effective_diff = chosen_opt.unified_diff if chosen_opt else None
-            summary = f"已应用 Plan {updated.selected_option}: {pr_title}"
-
-        receipt = record_change_receipt(
-            store=store,
-            repo=repo,
-            summary=summary,
-            files_changed=touched_files,
-            issue_id=updated.issue_id,
-            pr_id=updated.id,
-            author="user",
-            diff_text=effective_diff,
-            resolve_issue=True,
-            restrict_to_repo=ctx.server_mode,
-        )
-        for fpath in touched_files:
-            try:
-                updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
-                ctx.sync_file_to_collab(repo.id, fpath, updated_text)
-            except OSError:
-                pass
+            for fpath in touched_files:
+                try:
+                    updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                    ctx.sync_file_to_collab(repo.id, fpath, updated_text)
+                except OSError:
+                    pass
         ctx.broadcast_workspace_event(
             repo.id, "workspace_mutated", {"reason": "pr_applied", "pr_id": updated.id}
         )
@@ -731,31 +738,33 @@ def build_router(ctx: AppContext) -> APIRouter:
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
 
-        try:
-            updated = revert_pr(store=store, repo=repo, pr_id=pr_id)
-        except PatchConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except PatchNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-        chosen_opt = next(
-            (o for o in updated.options if o.label == updated.selected_option),
-            updated.options[0] if updated.options else None,
-        )
-        touched_files = list(
-            dict.fromkeys(
-                h.file
-                for h in (
-                    get_option_hunks(updated, chosen_opt) if chosen_opt else []
-                )
-            )
-        ) or [updated.file]
-        for fpath in touched_files:
+        with ctx.repo_write_lock(repo.id):
+            ctx.flush_collab_repo(repo.id)
             try:
-                reverted_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
-                ctx.sync_file_to_collab(repo.id, fpath, reverted_text)
-            except OSError:
-                pass
+                updated = revert_pr(store=store, repo=repo, pr_id=pr_id)
+            except PatchConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except PatchNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+            chosen_opt = next(
+                (o for o in updated.options if o.label == updated.selected_option),
+                updated.options[0] if updated.options else None,
+            )
+            touched_files = list(
+                dict.fromkeys(
+                    h.file
+                    for h in (
+                        get_option_hunks(updated, chosen_opt) if chosen_opt else []
+                    )
+                )
+            ) or [updated.file]
+            for fpath in touched_files:
+                try:
+                    reverted_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                    ctx.sync_file_to_collab(repo.id, fpath, reverted_text)
+                except OSError:
+                    pass
         ctx.broadcast_workspace_event(
             repo.id, "workspace_mutated", {"reason": "pr_reverted", "pr_id": updated.id}
         )
@@ -826,25 +835,27 @@ def build_router(ctx: AppContext) -> APIRouter:
     ) -> dict[str, Any]:
         ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
-        try:
-            reverted = revert_change_receipt(
-                store=store, repo=repo, change_id=change_id
-            )
-        except PatchNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except PatchConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        for fpath in reverted.files_changed or []:
+        with ctx.repo_write_lock(repo_id):
+            ctx.flush_collab_repo(repo_id)
             try:
-                target = Path(repo.path) / fpath
-                if target.is_file():
-                    ctx.sync_file_to_collab(
-                        repo.id, fpath, target.read_text(encoding="utf-8")
-                    )
-                else:
+                reverted = revert_change_receipt(
+                    store=store, repo=repo, change_id=change_id
+                )
+            except PatchNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except PatchConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            for fpath in reverted.files_changed or []:
+                try:
+                    target = Path(repo.path) / fpath
+                    if target.is_file():
+                        ctx.sync_file_to_collab(
+                            repo.id, fpath, target.read_text(encoding="utf-8")
+                        )
+                    else:
+                        ctx.evict_collab_path(repo.id, fpath)
+                except (OSError, UnicodeDecodeError):
                     ctx.evict_collab_path(repo.id, fpath)
-            except (OSError, UnicodeDecodeError):
-                ctx.evict_collab_path(repo.id, fpath)
         ctx.broadcast_workspace_event(
             repo_id, "workspace_mutated", {"reason": "change_reverted", "change_id": change_id}
         )

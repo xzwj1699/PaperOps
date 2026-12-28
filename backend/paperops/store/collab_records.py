@@ -625,7 +625,7 @@ class CollabRecordsStoreMixin:
         key = (watch_key or "*").strip() or "*"
         handle = (agent_handle or "agent").strip().lstrip("@").lower() or "agent"
         now = time.time() if last_seen is None else float(last_seen)
-        with self._conn() as conn:
+        with self._conn(immediate=True) as conn:
             if state == "offline":
                 conn.execute(
                     "DELETE FROM watcher_sessions WHERE watch_key = ? AND agent_handle = ?",
@@ -705,7 +705,8 @@ class CollabRecordsStoreMixin:
                             "last_seen": ts,
                         }
                     )
-            if expired:
+        if expired:
+            with self._conn(immediate=True) as conn:
                 conn.executemany(
                     "DELETE FROM watcher_sessions WHERE watch_key = ? AND agent_handle = ?",
                     expired,

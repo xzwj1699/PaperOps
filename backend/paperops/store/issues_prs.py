@@ -151,7 +151,7 @@ class IssuesPRsStoreMixin:
     ) -> tuple[int, int]:
         """Insert newly discovered audit findings without duplicating existing issues."""
         created = 0
-        with self._conn() as conn:
+        with self._conn(immediate=True) as conn:
             existing_rows = conn.execute(
                 "SELECT file, line_start, rule_id, title FROM issues WHERE repo_id = ?",
                 (repo_id,),
