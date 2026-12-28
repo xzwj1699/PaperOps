@@ -7,7 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
+  Download,
   Eye,
   FileCode2,
   FileText,
@@ -15,7 +15,6 @@ import {
   Hammer,
   Loader2,
   Moon,
-  PanelRightClose,
   Plus,
   RefreshCw,
   Send,
@@ -408,13 +407,13 @@ export function PdfSplitPane({
   onPageChange,
   onTotalPagesDetected,
   onRefresh,
-  onClose,
+  onClose: _onClose,
   onCompile,
   onCreateIssueFromPdf,
   onEditSource,
   onToast,
 }: PdfSplitPaneProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const { settings: appearance, cyclePdfEyeCare } = useAppearance()
   const eyeCareMode = appearance.pdfEyeCare
 
@@ -1466,34 +1465,24 @@ export function PdfSplitPane({
             type="button"
             onClick={onRefresh}
             title={t('pdf.refresh')}
-            className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#c9d1d9] hover:bg-[#2a313c]"
+            aria-label={t('pdf.refresh')}
+            className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#21262d] p-1.5 text-[#c9d1d9] hover:bg-[#2a313c]"
           >
-            <RefreshCw className="h-3 w-3" />
-            {t('pdf.refresh')}
+            <RefreshCw className="h-3.5 w-3.5" />
           </button>
 
           {pdfAvailable && (
             <a
               href={pdfSrc}
-              target="_blank"
-              rel="noreferrer"
-              title={t('pdf.openTab')}
-              className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-sky-300 hover:bg-[#2a313c]"
+              download="paper.pdf"
+              data-pdf-download-btn="true"
+              title={lang === 'en' ? 'Download PDF' : '下载 PDF'}
+              aria-label={lang === 'en' ? 'Download PDF' : '下载 PDF'}
+              className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#21262d] p-1.5 text-[#c9d1d9] hover:border-emerald-500/50 hover:bg-[#2a313c] hover:text-emerald-300"
             >
-              {t('pdf.openTab')}
-              <ExternalLink className="h-3 w-3" />
+              <Download className="h-3.5 w-3.5" />
             </a>
           )}
-
-          <button
-            type="button"
-            onClick={onClose}
-            title={t('pdf.collapse')}
-            className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] text-[#8b949e] hover:bg-[#2a313c] hover:text-[#e6edf3]"
-          >
-            <PanelRightClose className="h-3.5 w-3.5" />
-            {t('pdf.collapse')}
-          </button>
         </div>
       </div>
 
