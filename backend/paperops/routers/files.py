@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from ..asset_manager import (
@@ -273,18 +273,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         }
 
     @router.put("/api/repos/{repo_id}/file")
-    def save_repo_file(repo_id: str, body: FileSaveRequest) -> dict[str, Any]:
+    def save_repo_file(
+        repo_id: str, body: FileSaveRequest, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, body.path)
         assert_writable_source_ext(rel_posix)
         line_count, sha256 = atomic_write_utf8(target, body.content)
+        ctx.sync_file_to_collab(repo_id, rel_posix, body.content)
 
         if rel_posix.endswith(".tex"):
             store.sync_sections(repo)
 
         compile_rep: CompileReport | None = None
         if body.compile_after:
+            if ctx.collab_hub is not None:
+                ctx.collab_hub.flush_repo_rooms_sync(repo_id)
             compile_rep = compile_repo(
                 repo,
                 check_only=False,
@@ -294,6 +300,11 @@ def build_router(ctx: AppContext) -> APIRouter:
             store.save_compile_report(compile_rep)
             compile_rep = compile_rep.model_copy(
                 update={"tex_status": discover_tex_environment()}
+            )
+            ctx.broadcast_workspace_event(
+                repo_id,
+                "compile_finished",
+                {"ok": compile_rep.ok, "pages": compile_rep.pages},
             )
 
         return {
@@ -307,7 +318,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         }
 
     @router.post("/api/repos/{repo_id}/file/create")
-    def create_repo_file(repo_id: str, body: FileCreateRequest) -> dict[str, Any]:
+    def create_repo_file(
+        repo_id: str, body: FileCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, body.path)

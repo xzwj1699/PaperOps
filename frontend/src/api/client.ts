@@ -589,10 +589,173 @@ export const api = {
     return request<AgentStatus>(`/api/agent/status${qs}`)
   },
 
-  listParticipants(repoId: string): Promise<import('../types').ParticipantInfo[]> {
+  async listParticipants(repoId: string): Promise<import('../types').ParticipantInfo[]> {
     return request<import('../types').ParticipantInfo[]>(
       `/api/repos/${encodeURIComponent(repoId)}/participants`,
     )
+  },
+
+  // Multiplayer Server Mode Auth, Invites, Members, Tokens & Safe Repo Import
+  getAuthStatus(): Promise<import('../types').AuthStatusResponse> {
+    return request<import('../types').AuthStatusResponse>('/api/auth/status')
+  },
+
+  setupAdmin(payload: {
+    handle: string
+    display_name: string
+    password: string
+  }): Promise<{ user: import('../types').AuthUser; token: string }> {
+    return request('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  login(payload: {
+    handle: string
+    password: string
+  }): Promise<{ user: import('../types').AuthUser; token: string }> {
+    return request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return request('/api/auth/logout', { method: 'POST' })
+  },
+
+  inspectInvite(code: string): Promise<import('../types').InviteInfo> {
+    return request(`/api/auth/invites/${encodeURIComponent(code)}`)
+  },
+
+  registerWithInvite(payload: {
+    invite_code: string
+    handle: string
+    display_name: string
+    password: string
+  }): Promise<{
+    user: import('../types').AuthUser
+    token: string
+    joined_repo_id?: string | null
+  }> {
+    return request('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  acceptInvite(code: string): Promise<{ ok: boolean; repo_id?: string | null; role: string }> {
+    return request(`/api/auth/invites/${encodeURIComponent(code)}/accept`, {
+      method: 'POST',
+    })
+  },
+
+  listTokens(): Promise<import('../types').PersonalToken[]> {
+    return request('/api/auth/tokens')
+  },
+
+  createToken(label: string): Promise<import('../types').PersonalToken> {
+    return request('/api/auth/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    })
+  },
+
+  deleteToken(tokenId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/auth/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  listRepoMembers(repoId: string): Promise<import('../types').RepoMember[]> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/members`)
+  },
+
+  updateRepoMember(
+    repoId: string,
+    userId: string,
+    role: import('../types').RepoMemberRole,
+  ): Promise<{ ok: boolean }> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      },
+    )
+  },
+
+  removeRepoMember(repoId: string, userId: string): Promise<{ deleted: boolean }> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+      },
+    )
+  },
+
+  listRepoInvites(repoId: string): Promise<import('../types').InviteInfo[]> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/invites`)
+  },
+
+  createRepoInvite(
+    repoId: string,
+    payload: {
+      project_role: import('../types').RepoMemberRole
+      max_uses?: number
+      expires_hours?: number
+    },
+  ): Promise<import('../types').InviteInfo> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/invites`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  revokeInvite(code: string): Promise<{ revoked: boolean }> {
+    return request(`/api/auth/invites/${encodeURIComponent(code)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  async importRepoZip(
+    file: File,
+    name: string,
+    venue: string,
+  ): Promise<{ repo: PaperRepo; files_extracted: number }> {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('name', name)
+    form.append('venue', venue)
+    const res = await fetch('/api/repos/import-zip', {
+      method: 'POST',
+      body: form,
+    })
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try {
+        const body = await res.json()
+        if (body?.detail) detail = String(body.detail)
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
+    }
+    return res.json()
+  },
+
+  cloneRepo(payload: {
+    name: string
+    git_url: string
+    venue: string
+    branch?: string
+    git_token?: string
+  }): Promise<{ repo: PaperRepo }> {
+    return request('/api/repos/clone', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
 
   listComments(

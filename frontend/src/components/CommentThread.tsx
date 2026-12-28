@@ -158,6 +158,26 @@ export function CommentThread({
     null,
   )
   const [mentionIdx, setMentionIdx] = useState(0)
+  const [humanMembers, setHumanMembers] = useState<ParticipantInfo[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    api
+      .listParticipants(repoId)
+      .then((list) => {
+        if (!cancelled) {
+          setHumanMembers(
+            list.filter((p) => p.kind === 'human' && p.handle !== 'me'),
+          )
+        }
+      })
+      .catch(() => {
+        // ignore in offline/local mode
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [repoId])
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const userPickedRecipientRef = useRef(false)
@@ -251,13 +271,27 @@ export function CommentThread({
         icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400/70" />,
       })
     }
+    for (const h of humanMembers) {
+      opts.push({
+        value: h.handle,
+        label: `@${h.handle}`,
+        sublabel: `${h.name}${h.role ? ' · ' + h.role : ''}`,
+        icon: (
+          <span
+            className={`inline-block h-1.5 w-1.5 rounded-full ${
+              h.state === 'listening' ? 'bg-sky-400' : 'bg-[#6e7681]'
+            }`}
+          />
+        ),
+      })
+    }
     opts.push({
       value: 'none',
       label: t('comment.notifyNone'),
       icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#6e7681]" />,
     })
     return opts
-  }, [lang, onlineAgents, t])
+  }, [humanMembers, lang, onlineAgents, t])
 
   const mentionCandidates = useMemo(() => {
     const list: Array<{
@@ -291,6 +325,17 @@ export function CommentThread({
       })
     }
 
+    for (const h of humanMembers) {
+      if (!list.some((x) => x.handle === h.handle)) {
+        list.push({
+          handle: h.handle,
+          name: h.name,
+          role: h.role ?? '',
+          state: h.state,
+        })
+      }
+    }
+
     if (!mentionQuery) return []
     const q = mentionQuery.query.toLowerCase()
     if (!q) return list
@@ -298,7 +343,7 @@ export function CommentThread({
       (item) =>
         item.handle.toLowerCase().includes(q) || item.name.toLowerCase().includes(q),
     )
-  }, [lang, mentionQuery, onlineAgents, t])
+  }, [humanMembers, lang, mentionQuery, onlineAgents, t])
 
   const fetchComments = useCallback(
     async (silent = false) => {
@@ -420,7 +465,9 @@ export function CommentThread({
         ...inlineMentions,
       ]),
     )
-    const triggerAgent = mergedMentions.length > 0 || requestProposal
+    const humanSet = new Set(humanMembers.map((h) => h.handle.toLowerCase()))
+    const targetsAnyAgent = mergedMentions.some((m) => !humanSet.has(m.toLowerCase()))
+    const triggerAgent = targetsAnyAgent || requestProposal
 
     setSubmitting(true)
     try {

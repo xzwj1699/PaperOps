@@ -59,7 +59,10 @@ import {
 } from '../components/WriteInlineAiModal'
 import type { ToastAction } from '../components/Toast'
 import { useI18n } from '../i18n'
+import { yCollab } from 'y-codemirror.next'
+import { createYjsFileSession, type YjsFileSession } from '../utils/yjsClient'
 import type {
+  AuthUser,
   CompileDiagnostic,
   CompileReport,
   CreateIssuePayload,
@@ -179,10 +182,13 @@ interface WriteViewProps {
   mainTex?: string
   compile?: CompileReport | null
   pdfPaneOpen?: boolean
+  serverMode?: boolean
+  currentUser?: AuthUser | null
   jumpTarget?: WriteJumpTarget | null
   externalReloadSignal?: { file: string; nonce: number } | null
   locatePdfSignal?: number
   onLocatingPdfChange?: (locating: boolean) => void
+  onActiveFileChange?: (file: string | null) => void
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
   onJumpToPdf: (
@@ -205,10 +211,13 @@ export function WriteView({
   mainTex,
   compile,
   pdfPaneOpen = false,
+  serverMode = false,
+  currentUser = null,
   jumpTarget,
   externalReloadSignal,
   locatePdfSignal = 0,
   onLocatingPdfChange,
+  onActiveFileChange,
   onClearJumpTarget,
   onCompiled,
   onJumpToPdf,
@@ -339,6 +348,9 @@ export function WriteView({
   const typographyCompartmentRef = useRef<Compartment>(new Compartment())
   const vimCompartmentRef = useRef<Compartment>(new Compartment())
   const phrasesCompartmentRef = useRef<Compartment>(new Compartment())
+  const collabCompartmentRef = useRef<Compartment>(new Compartment())
+  const yjsSessionRef = useRef<YjsFileSession | null>(null)
+  const [yjsStatus, setYjsStatus] = useState<'off' | 'connecting' | 'connected' | 'disconnected'>('off')
 
   const savedContentRef = useRef<string>('')
   const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
@@ -738,6 +750,7 @@ export function WriteView({
         ),
         wrapCompartmentRef.current.of(EditorView.lineWrapping),
         phrasesCompartmentRef.current.of(getCmSearchPhrases(lang)),
+        collabCompartmentRef.current.of([]),
         ...createLatexEditingExtensions(),
         keymap.of([
           {
@@ -975,6 +988,72 @@ export function WriteView({
       effects: phrasesCompartmentRef.current.reconfigure(getCmSearchPhrases(lang)),
     })
   }, [lang])
+
+  useEffect(() => {
+    onActiveFileChange?.(activeFile)
+  }, [activeFile, onActiveFileChange])
+
+  // Real-time Yjs CRDT co-editing room binding in multiplayer server mode
+  useEffect(() => {
+    const view = editorViewRef.current
+    if (!serverMode || !activeFile || !currentUser || previewFigure || !view) {
+      if (yjsSessionRef.current) {
+        yjsSessionRef.current.destroy()
+        yjsSessionRef.current = null
+      }
+      if (view) {
+        view.dispatch({ effects: collabCompartmentRef.current.reconfigure([]) })
+      }
+      setYjsStatus('off')
+      return
+    }
+
+    view.dispatch({ effects: collabCompartmentRef.current.reconfigure([]) })
+    if (yjsSessionRef.current) {
+      yjsSessionRef.current.destroy()
+      yjsSessionRef.current = null
+    }
+
+    let cancelled = false
+    const session = createYjsFileSession({
+      repoId,
+      filePath: activeFile,
+      user: {
+        name: currentUser.display_name || currentUser.handle,
+        color: currentUser.color || '#3b82f6',
+      },
+      onStatusChange: (st) => {
+        if (!cancelled) setYjsStatus(st)
+      },
+      onSynced: (initialText) => {
+        if (cancelled) return
+        const curView = editorViewRef.current
+        if (!curView) return
+        savedContentRef.current = initialText
+        setDirty(false)
+        curView.dispatch({
+          changes: { from: 0, to: curView.state.doc.length, insert: initialText },
+          effects: collabCompartmentRef.current.reconfigure(
+            yCollab(session.text, session.awareness, { undoManager: session.undoManager }),
+          ),
+        })
+      },
+    })
+    yjsSessionRef.current = session
+
+    return () => {
+      cancelled = true
+      if (editorViewRef.current) {
+        editorViewRef.current.dispatch({
+          effects: collabCompartmentRef.current.reconfigure([]),
+        })
+      }
+      session.destroy()
+      if (yjsSessionRef.current === session) {
+        yjsSessionRef.current = null
+      }
+    }
+  }, [serverMode, repoId, activeFile, currentUser, previewFigure])
 
   // Load file into CodeMirror
   const loadFile = useCallback(
@@ -2007,6 +2086,29 @@ export function WriteView({
                 <span className="rounded bg-[#21262d] px-1.5 py-0.5 font-mono text-[10px] text-[#8b949e]">
                   L{cursorLine}
                 </span>
+                {serverMode && yjsStatus !== 'off' && (
+                  <span
+                    data-yjs-status={yjsStatus}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      yjsStatus === 'connected'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        yjsStatus === 'connected' ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+                      }`}
+                    />
+                    {yjsStatus === 'connected'
+                      ? lang === 'en'
+                        ? 'Live Sync'
+                        : '实时协同'
+                      : lang === 'en'
+                        ? 'Syncing...'
+                        : '连接中...'}
+                  </span>
+                )}
                 {dirty && (
                   <span
                     data-write-dirty="true"

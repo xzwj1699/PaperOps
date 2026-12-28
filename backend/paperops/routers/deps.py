@@ -12,8 +12,9 @@ import threading
 import time
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
+from ..auth import RepoMemberRole, role_satisfies
 from ..models import PaperRepo, ParticipantInfo, StyleRule, WatcherState, new_id
 from ..personas import resolve_persona_prompts
 from ..rules import (
@@ -190,13 +191,106 @@ class AppContext:
     WATCHER_TTL_SECONDS = 180.0
     WATCHER_WORKING_TTL_SECONDS = 900.0
 
-    def __init__(self, data_dir: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path | str | None = None,
+        *,
+        server_mode: bool = False,
+        workspace_root: Path | str | None = None,
+    ) -> None:
         self._data_dir_arg = data_dir
+        self.server_mode = bool(server_mode)
+        if workspace_root is not None:
+            self._workspace_root_arg: Path | None = Path(workspace_root).expanduser()
+        elif self.server_mode:
+            self._workspace_root_arg = get_data_dir(data_dir) / "workspaces"
+        else:
+            self._workspace_root_arg = None
         self._watcher_lock = threading.Lock()
         self._watch_waiters: dict[
             str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event, str]]
         ] = {}
         self.background_tasks: set[asyncio.Task[Any]] = set()
+        self.collab_hub: Any = None
+
+    @property
+    def workspace_root(self) -> Path | None:
+        if self._workspace_root_arg is None:
+            return None
+        root = self._workspace_root_arg.expanduser().resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def assert_path_in_workspace(self, candidate: Path) -> Path:
+        resolved = candidate.expanduser().resolve()
+        root = self.workspace_root
+        if root is not None and not is_within_root(resolved, root):
+            raise HTTPException(
+                status_code=403,
+                detail="Server mode restricts repositories to the configured workspace root.",
+            )
+        return resolved
+
+    def allocate_workspace_dir(self, name: str, requested_dir: str | None = None) -> Path:
+        root = self.workspace_root
+        if root is None:
+            if not requested_dir or not requested_dir.strip():
+                raise HTTPException(status_code=400, detail="Directory is required.")
+            return Path(requested_dir).expanduser().resolve()
+        raw = (requested_dir or "").strip()
+        if raw:
+            p = Path(raw).expanduser()
+            candidate = p.resolve() if p.is_absolute() else (root / raw).resolve()
+            if not is_within_root(candidate, root) or candidate == root:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Target directory escapes the server workspace root.",
+                )
+            return candidate
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", (name or "paper").strip()).strip("-").lower()
+        slug = slug[:48] or "paper"
+        candidate = (root / slug).resolve()
+        if candidate.exists():
+            candidate = (root / f"{slug}-{new_id('ws').split('_')[-1][:6]}").resolve()
+        return candidate
+
+    def get_request_user(self, request: Request | None) -> dict[str, Any] | None:
+        if request is None:
+            return None
+        return getattr(request.state, "user", None)
+
+    def assert_repo_role(
+        self,
+        request: Request | None,
+        repo_id: str,
+        min_role: RepoMemberRole = "commenter",
+    ) -> dict[str, Any] | None:
+        if not self.server_mode:
+            return None
+        user = self.get_request_user(request)
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if user.get("role") == "admin":
+            return user
+        actual = self.store().get_repo_member_role(repo_id, str(user["id"]))
+        if not role_satisfies(actual, min_role):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Requires '{min_role}' permission on this paper.",
+            )
+        return user
+
+    def broadcast_workspace_event(
+        self, repo_id: str, event_type: str, payload: dict[str, Any] | None = None
+    ) -> None:
+        hub = self.collab_hub
+        if hub is not None:
+            hub.broadcast_workspace_event_threadsafe(repo_id, event_type, payload or {})
+
+    def sync_file_to_collab(self, repo_id: str, rel_path: str, new_text: str) -> None:
+        hub = self.collab_hub
+        if hub is not None:
+            hub.sync_external_text_threadsafe(repo_id, rel_path, new_text)
 
     def current_data_dir(self) -> Path:
         return get_data_dir(self._data_dir_arg)

@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#架构与隐私隔离)
-[![BYOA](https://img.shields.io/badge/BYOA-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](#连接你已有的-ai-agentbyoa)
+[![Open Agent](https://img.shields.io/badge/Open%20Agent-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](#开放-agent-接入open-agent)
 
 [**English**](README.md) | **简体中文** · [**架构文档**](docs/ARCHITECTURE.md) · [**参与贡献**](CONTRIBUTING.md)
 
@@ -50,7 +50,7 @@ paperops demo
 | **主题与 PDF 护眼** | 固定单一浅色界面 | 无法预览排版 PDF | **6 套精选明暗主题、专注写作模式、原纸 / 护眼 / 暗色 PDF、Vim 键位** |
 | **Git 历史与投稿打包** | Git 同步需付费，手工清理注释 | 缺乏可视化里程碑与干净打包 | **可视化 Git 版本历史、里程碑、快速初始化 Git、干净投稿 / arXiv ZIP 导出** |
 | **可控 Diff 审阅** | 仅手工修改 | 单一长聊天框，容易整段重写 | **按位置锚定讨论区、`问 AI (⌘K)`、Plan A/B `v1→v2` 词级 Diff、微调后应用与精确撤回** |
-| **Agent 成本与锁定** | 付费 AI 插件 | 绑定单一模型厂商 | **自带现有 Agent（BYOA）：原生 MCP（`paperops mcp`）、CLI 与实时 `paperops watch`** |
+| **Agent 成本与锁定** | 付费 AI 插件 | 绑定单一模型厂商 | **开放 Agent 接入（Open Agent）：原生 MCP（`paperops mcp`）、CLI 与实时 `paperops watch`** |
 
 ---
 
@@ -132,7 +132,7 @@ bash scripts/install_launchd.sh           # 随时卸载：bash scripts/uninstal
 
 ---
 
-## 连接你已有的 AI Agent（BYOA）
+## 开放 Agent 接入（Open Agent）
 
 直接复用你正在使用的 AI 编程工具，无需额外购买 API。运行 `paperops connect <client>` 即可获取配置片段：
 

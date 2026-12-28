@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from ..auditors.format_audit import check_pdf_format, list_venue_format_presets
@@ -95,10 +95,14 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/repos/{repo_id}/compile", response_model=CompileReport)
     def run_compile(
         repo_id: str,
+        request: Request,
         check_only: bool = Query(default=False),
         body: CompileRequest | None = None,
     ) -> CompileReport:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
+        if ctx.collab_hub is not None:
+            ctx.collab_hub.flush_repo_rooms_sync(repo_id)
 
         effective_check_only = check_only or bool(body.check_only if body else False)
         engine = body.engine if body else "auto"
@@ -110,6 +114,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         store.save_compile_report(report)
         tex_status = discover_tex_environment()
+        ctx.broadcast_workspace_event(
+            repo_id,
+            "compile_finished",
+            {"ok": report.ok, "pages": report.pages},
+        )
         return report.model_copy(update={"tex_status": tex_status})
 
     @router.post("/api/repos/{repo_id}/open-pdf")

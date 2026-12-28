@@ -4,8 +4,10 @@ import {
   FileCode2,
   FolderGit2,
   FolderPlus,
+  GitBranch,
   Loader2,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -13,14 +15,17 @@ import { useI18n } from '../i18n'
 import type {
   CreateFromTemplatePayload,
   CreateRepoPayload,
+  PaperRepo,
   PaperTemplate,
 } from '../types'
 
 interface AddRepoModalProps {
   open: boolean
+  workspaceRootLocked?: boolean
   onClose: () => void
   onSubmit: (payload: CreateRepoPayload) => Promise<void>
   onCreateFromTemplate: (payload: CreateFromTemplatePayload) => Promise<void>
+  onRepoImported?: (repo: PaperRepo) => void
 }
 
 const FALLBACK_TEMPLATES: PaperTemplate[] = [
@@ -64,13 +69,33 @@ const FALLBACK_TEMPLATES: PaperTemplate[] = [
 
 export function AddRepoModal({
   open,
+  workspaceRootLocked = false,
   onClose,
   onSubmit,
   onCreateFromTemplate,
+  onRepoImported,
 }: AddRepoModalProps) {
   const { lang, t } = useI18n()
 
-  const [mode, setMode] = useState<'import' | 'template'>('import')
+  const [mode, setMode] = useState<'import' | 'template' | 'zip' | 'clone'>(() =>
+    workspaceRootLocked ? 'zip' : 'import',
+  )
+
+  useEffect(() => {
+    if (open && workspaceRootLocked && mode === 'import') {
+      setMode('zip')
+    }
+  }, [open, workspaceRootLocked, mode])
+
+  // ZIP upload & Git clone state (server-safe workspace import)
+  const [zipName, setZipName] = useState('')
+  const [zipVenue, setZipVenue] = useState('OSDI / SOSP')
+  const [zipFile, setZipFile] = useState<File | null>(null)
+  const [cloneName, setCloneName] = useState('')
+  const [cloneUrl, setCloneUrl] = useState('')
+  const [cloneBranch, setCloneBranch] = useState('')
+  const [cloneVenue, setCloneVenue] = useState('OSDI / SOSP')
+  const [cloneToken, setCloneToken] = useState('')
 
   // Import existing state
   const [name, setName] = useState('')
@@ -175,11 +200,11 @@ export function AddRepoModal({
 
   const handleTemplateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!tplName.trim() || !tplDir.trim()) {
+    if (!tplName.trim() || (!workspaceRootLocked && !tplDir.trim())) {
       setError(
         lang === 'en'
-          ? 'Please enter paper name and target directory'
-          : '请填写论文简称与目标保存目录',
+          ? 'Please enter paper name' + (workspaceRootLocked ? '' : ' and target directory')
+          : '请填写论文简称' + (workspaceRootLocked ? '' : '与目标保存目录'),
       )
       return
     }
@@ -188,7 +213,7 @@ export function AddRepoModal({
     try {
       await onCreateFromTemplate({
         name: tplName.trim(),
-        directory: tplDir.trim(),
+        directory: workspaceRootLocked ? '' : tplDir.trim(),
         template: selectedTemplate,
         venue: tplVenue.trim() || undefined,
         title: tplTitle.trim() || undefined,
@@ -202,6 +227,56 @@ export function AddRepoModal({
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create paper from template')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleZipSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!zipFile || !zipName.trim()) {
+      setError(lang === 'en' ? 'Select a .zip file and enter a paper name' : '请选择 .zip 文件并填写论文简称')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await api.importRepoZip(zipFile, zipName.trim(), zipVenue.trim() || 'generic')
+      onRepoImported?.(res.repo)
+      setZipFile(null)
+      setZipName('')
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'ZIP import failed')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleCloneSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!cloneName.trim() || !cloneUrl.trim()) {
+      setError(lang === 'en' ? 'Enter paper name and Git HTTPS URL' : '请填写论文简称与 Git 仓库地址')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await api.cloneRepo({
+        name: cloneName.trim(),
+        git_url: cloneUrl.trim(),
+        venue: cloneVenue.trim() || 'generic',
+        branch: cloneBranch.trim() || undefined,
+        git_token: cloneToken.trim() || undefined,
+      })
+      onRepoImported?.(res.repo)
+      setCloneName('')
+      setCloneUrl('')
+      setCloneBranch('')
+      setCloneToken('')
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Git clone failed')
     } finally {
       setSubmitting(false)
     }
@@ -232,23 +307,59 @@ export function AddRepoModal({
           </button>
         </div>
 
-        {/* 2-Tab Switcher */}
-        <div className="flex items-center gap-2 border-b border-[#262c36] bg-[#0d1117]/60 px-5 py-2.5">
+        {/* Tab Switcher */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#262c36] bg-[#0d1117]/60 px-5 py-2.5">
+          {!workspaceRootLocked && (
+            <button
+              type="button"
+              data-add-repo-tab="import"
+              onClick={() => {
+                setMode('import')
+                setError(null)
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                mode === 'import'
+                  ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-sky-500/45'
+                  : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+              }`}
+            >
+              <FolderGit2 className="h-3.5 w-3.5 text-sky-400" />
+              {t('repoModal.tabImport')}
+            </button>
+          )}
+
           <button
             type="button"
-            data-add-repo-tab="import"
+            data-add-repo-tab="zip"
             onClick={() => {
-              setMode('import')
+              setMode('zip')
               setError(null)
             }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              mode === 'import'
+              mode === 'zip'
                 ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-sky-500/45'
                 : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
             }`}
           >
-            <FolderGit2 className="h-3.5 w-3.5 text-sky-400" />
-            {t('repoModal.tabImport')}
+            <Upload className="h-3.5 w-3.5 text-sky-400" />
+            {lang === 'en' ? 'Upload ZIP' : '上传 LaTeX ZIP'}
+          </button>
+
+          <button
+            type="button"
+            data-add-repo-tab="clone"
+            onClick={() => {
+              setMode('clone')
+              setError(null)
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mode === 'clone'
+                ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-purple-500/45'
+                : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+            }`}
+          >
+            <GitBranch className="h-3.5 w-3.5 text-purple-400" />
+            {lang === 'en' ? 'Git Clone' : 'Git 克隆'}
           </button>
 
           <button
@@ -277,7 +388,160 @@ export function AddRepoModal({
             </div>
           )}
 
-          {mode === 'import' ? (
+          {mode === 'zip' ? (
+            <form onSubmit={(e) => void handleZipSubmit(e)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.nameLabel')} <span className="text-red-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={zipName}
+                    onChange={(e) => setZipName(e.target.value)}
+                    placeholder="MyPaper"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.venueLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={zipVenue}
+                    onChange={(e) => setZipVenue(e.target.value)}
+                    placeholder="OSDI / ICML"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                  {lang === 'en' ? 'LaTeX Project Archive (.zip)' : 'Overleaf / LaTeX 压缩包 (.zip)'}{' '}
+                  <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="file"
+                  accept=".zip,application/zip"
+                  required
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null
+                    setZipFile(f)
+                    if (f && !zipName.trim()) {
+                      setZipName(f.name.replace(/\.zip$/i, ''))
+                    }
+                  }}
+                  className="w-full rounded-md border border-dashed border-[#30363d] bg-[#0d1117] px-3 py-4 text-xs text-[#c9d1d9]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 border-t border-[#262c36] pt-4">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs font-medium text-[#c9d1d9]"
+                >
+                  {t('repoModal.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !zipFile}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#47A141] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
+                >
+                  {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  {lang === 'en' ? 'Upload & Import' : '上传并导入'}
+                </button>
+              </div>
+            </form>
+          ) : mode === 'clone' ? (
+            <form onSubmit={(e) => void handleCloneSubmit(e)} className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.nameLabel')} <span className="text-red-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={cloneName}
+                    onChange={(e) => setCloneName(e.target.value)}
+                    placeholder="MyPaper"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.venueLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={cloneVenue}
+                    onChange={(e) => setCloneVenue(e.target.value)}
+                    placeholder="OSDI / ICML"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                  {lang === 'en' ? 'Git HTTPS URL' : 'Git HTTPS 仓库地址'}{' '}
+                  <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={cloneUrl}
+                  onChange={(e) => setCloneUrl(e.target.value)}
+                  placeholder="https://github.com/org/my-paper.git"
+                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {lang === 'en' ? 'Branch (optional)' : '分支（可选）'}
+                  </label>
+                  <input
+                    type="text"
+                    value={cloneBranch}
+                    onChange={(e) => setCloneBranch(e.target.value)}
+                    placeholder="main"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {lang === 'en' ? 'Access Token (for private repos)' : '访问令牌（私有仓库可选）'}
+                  </label>
+                  <input
+                    type="password"
+                    value={cloneToken}
+                    onChange={(e) => setCloneToken(e.target.value)}
+                    placeholder="ghp_..."
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-[#262c36] pt-4">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs font-medium text-[#c9d1d9]"
+                >
+                  {t('repoModal.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#47A141] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
+                >
+                  {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitBranch className="h-3.5 w-3.5" />}
+                  {lang === 'en' ? 'Clone & Import' : '克隆并导入'}
+                </button>
+              </div>
+            </form>
+          ) : mode === 'import' ? (
             <form onSubmit={handleImportSubmit} className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -478,19 +742,21 @@ export function AddRepoModal({
                   />
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
-                    {t('repoModal.tplDirLabel')} <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={tplDir}
-                    onChange={(e) => setTplDir(e.target.value)}
-                    placeholder="~/papers/my-paper"
-                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
-                    required
-                  />
-                </div>
+                {!workspaceRootLocked && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                      {t('repoModal.tplDirLabel')} <span className="text-red-400">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={tplDir}
+                      onChange={(e) => setTplDir(e.target.value)}
+                      placeholder="~/papers/my-paper"
+                      className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] placeholder-[#484f58] focus:border-sky-500 focus:outline-none"
+                      required
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

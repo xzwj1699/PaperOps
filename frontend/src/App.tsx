@@ -10,6 +10,7 @@ import {
   History,
   LayoutDashboard,
   Loader2,
+  LogOut,
   MessageSquare,
   Palette,
   PanelLeftClose,
@@ -23,6 +24,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react'
 import { api } from './api/client'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
@@ -30,12 +32,14 @@ import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
 import { AppearancePopover } from './components/AppearancePopover'
+import { AuthGate } from './components/AuthGate'
 import { CustomSelect } from './components/CustomSelect'
 import { ExportModal } from './components/ExportModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PaperOpsLogo } from './components/PaperOpsLogo'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { SummonReviewModal } from './components/SummonReviewModal'
+import { TeamShareModal } from './components/TeamShareModal'
 import { TexSetupModal } from './components/TexSetupModal'
 import { ToastContainer, type ToastAction, type ToastItem } from './components/Toast'
 import { useI18n } from './i18n'
@@ -43,6 +47,7 @@ import { useAppearance } from './utils/themeManager'
 import type {
   AgentEditPolicy,
   AgentStatus,
+  AuthStatusResponse,
   ChangeReceipt,
   CommentCountSummary,
   CompileReport,
@@ -57,6 +62,7 @@ import type {
   Issue,
   IssueStatus,
   NavTab,
+  OnlineUser,
   PaperRepo,
   PRProposal,
   RepoOverview,
@@ -194,7 +200,17 @@ export default function App() {
   const [isDraggingSplit, setIsDraggingSplit] = useState(false)
   const workspaceSplitRef = useRef<HTMLDivElement | null>(null)
 
-  // Modals
+  // Modals & Multiplayer Auth/Presence State
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([])
+  const [teamModalOpen, setTeamModalOpen] = useState(false)
+  const workspaceWsRef = useRef<WebSocket | null>(null)
+  const activeWriteFileRef = useRef<string | null>(null)
+  const initialInviteCode = useMemo(() => {
+    const m = window.location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/)
+    return m ? m[1] : null
+  }, [])
   const [addRepoOpen, setAddRepoOpen] = useState(false)
   const [texStatus, setTexStatus] = useState<TexStatus | null>(null)
   const [texSetupOpen, setTexSetupOpen] = useState(false)
@@ -367,8 +383,49 @@ export default function App() {
     }
   }, [])
 
-  // Initial load
+  const isServerMode = Boolean(authStatus?.server_mode)
+  const isAuthenticated = !isServerMode || Boolean(authStatus?.authenticated)
+
+  // Check server-mode auth status on boot
   useEffect(() => {
+    let cancelled = false
+    api
+      .getAuthStatus()
+      .then(async (st) => {
+        if (cancelled) return
+        setAuthStatus(st)
+        if (st.server_mode && st.authenticated && initialInviteCode) {
+          try {
+            const acc = await api.acceptInvite(initialInviteCode)
+            window.history.replaceState({}, '', '/')
+            if (acc.repo_id) setActiveRepoId(acc.repo_id)
+          } catch {
+            window.history.replaceState({}, '', '/')
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthStatus({
+            server_mode: false,
+            needs_setup: false,
+            authenticated: true,
+            user: null,
+            workspace_root_locked: false,
+          })
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecked(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [initialInviteCode])
+
+  // Initial load (runs once authenticated or in single-player local mode)
+  useEffect(() => {
+    if (!authChecked || !isAuthenticated) return
     void loadRepos()
     void loadRules()
     void loadPersonas(activeRepoId)
@@ -387,16 +444,79 @@ export default function App() {
         // ignore
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadRepos, loadRules, loadPersonas, loadTexStatus])
+  }, [authChecked, isAuthenticated, loadRepos, loadRules, loadPersonas, loadTexStatus])
+
+  // Real-time workspace WebSocket (live presence + instant comment/PR/compile sync in server mode)
+  useEffect(() => {
+    if (!isServerMode || !isAuthenticated || !activeRepoId) {
+      setOnlineUsers([])
+      return
+    }
+    let closed = false
+    let reconnectTimer: number | null = null
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const wsUrl = `${proto}//${window.location.host}/ws/workspace/${encodeURIComponent(activeRepoId)}`
+
+    const connect = () => {
+      if (closed) return
+      const ws = new WebSocket(wsUrl)
+      workspaceWsRef.current = ws
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'presence_update',
+            active_tab: activeTab,
+            active_file: activeWriteFileRef.current,
+          }),
+        )
+      }
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data))
+          if (msg.type === 'presence' && Array.isArray(msg.users)) {
+            setOnlineUsers(msg.users)
+          } else if (msg.type === 'workspace_mutated') {
+            void loadRepoWorkspace(activeRepoId, { silent: true })
+          } else if (msg.type === 'compile_finished') {
+            void loadRepoWorkspace(activeRepoId, { silent: true })
+            setPdfNonce((n) => n + 1)
+          }
+        } catch {
+          // ignore
+        }
+      }
+      ws.onclose = () => {
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 2500)
+        }
+      }
+    }
+    connect()
+
+    return () => {
+      closed = true
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+      if (workspaceWsRef.current) {
+        try {
+          workspaceWsRef.current.close()
+        } catch {
+          // ignore
+        }
+        workspaceWsRef.current = null
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isServerMode, isAuthenticated, activeRepoId, loadRepoWorkspace])
 
   // Poll live watcher / agent status lightly every 5s (plus on mount & repo switch)
   useEffect(() => {
+    if (!authChecked || !isAuthenticated) return
     void loadAgentStatus(activeRepoId)
     const timer = window.setInterval(() => {
       void loadAgentStatus(activeRepoId)
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [activeRepoId, loadAgentStatus])
+  }, [authChecked, isAuthenticated, activeRepoId, loadAgentStatus])
 
   // Close pending menu on outside click
   useEffect(() => {
@@ -423,10 +543,10 @@ export default function App() {
     setPdfFocusLabel(null)
     setHighlightBoxes([])
     setPdfNonce((n) => n + 1)
-    if (activeRepoId) {
+    if (activeRepoId && authChecked && isAuthenticated) {
       void loadRepoWorkspace(activeRepoId)
       void loadPersonas(activeRepoId)
-    } else {
+    } else if (!activeRepoId) {
       setOverview(null)
       setIssues([])
       setPrs([])
@@ -1277,6 +1397,39 @@ export default function App() {
   const showRightPdfPane = Boolean(activeRepoId && pdfPaneOpen && activeTab !== 'rules')
   const isAnyDragActive = isDraggingSidebar || isDraggingSplit
 
+  if (!authChecked) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--po-bg-canvas)] text-xs text-[var(--po-text-muted)]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#47A141]" />
+        PaperOps...
+      </div>
+    )
+  }
+
+  if (isServerMode && !isAuthenticated) {
+    return (
+      <AuthGate
+        needsSetup={Boolean(authStatus?.needs_setup)}
+        initialInviteCode={initialInviteCode}
+        onAuthenticated={(user, joinedRepoId) => {
+          setAuthStatus((prev) => ({
+            server_mode: true,
+            needs_setup: false,
+            authenticated: true,
+            user,
+            workspace_root_locked: Boolean(prev?.workspace_root_locked),
+          }))
+          if (initialInviteCode) {
+            window.history.replaceState({}, '', '/')
+          }
+          if (joinedRepoId) {
+            setActiveRepoId(joinedRepoId)
+          }
+        }}
+      />
+    )
+  }
+
   return (
     <div
       className={`flex h-screen w-screen overflow-hidden bg-[#0d1117] text-[#e6edf3] ${
@@ -1475,6 +1628,46 @@ export default function App() {
                 )
               })}
             </nav>
+
+            {isServerMode && authStatus?.user && (
+              <div className="flex items-center justify-between gap-2 border-t border-[#262c36] px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => setTeamModalOpen(true)}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-[#161b22]"
+                >
+                  <span
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                    style={{ backgroundColor: authStatus.user.color || '#3b82f6' }}
+                  >
+                    {(authStatus.user.display_name || authStatus.user.handle)
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[#e6edf3]">
+                      {authStatus.user.display_name}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-[#8b949e]">
+                      @{authStatus.user.handle}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  title={lang === 'en' ? 'Sign out' : '退出登录'}
+                  onClick={async () => {
+                    await api.logout()
+                    setAuthStatus((prev) =>
+                      prev ? { ...prev, authenticated: false, user: null } : null,
+                    )
+                  }}
+                  className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-red-300"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </>
         )}
       </aside>
@@ -1685,6 +1878,35 @@ export default function App() {
               </button>
             </div>
 
+            {/* Multiplayer Online Collaborators + Share/Team Trigger */}
+            {isServerMode && (
+              <div className="flex items-center gap-1.5">
+                {onlineUsers.length > 0 && (
+                  <div className="flex items-center -space-x-1.5 pr-1">
+                    {onlineUsers.slice(0, 5).map((u) => (
+                      <span
+                        key={u.handle}
+                        title={`${u.name} (@${u.handle})${u.active_file ? ` · ${u.active_file}` : ''}`}
+                        className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-[#161b22]"
+                        style={{ backgroundColor: u.color || '#3b82f6' }}
+                      >
+                        {(u.name || u.handle).slice(0, 1).toUpperCase()}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  data-topbar-team-btn="true"
+                  onClick={() => setTeamModalOpen(true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] transition hover:border-emerald-500/50 hover:bg-[#2a313c]"
+                >
+                  <Users className="h-3.5 w-3.5 text-[#47A141]" />
+                  {lang === 'en' ? 'Share' : '协作'}
+                </button>
+              </div>
+            )}
+
             {/* Static Audit */}
             <button
               type="button"
@@ -1856,10 +2078,25 @@ export default function App() {
                 mainTex={activeRepo?.main_tex}
                 compile={compile}
                 pdfPaneOpen={showRightPdfPane}
+                serverMode={isServerMode}
+                currentUser={authStatus?.user ?? null}
                 jumpTarget={writeJumpTarget}
                 externalReloadSignal={writeReloadSignal}
                 locatePdfSignal={locatePdfSignal}
                 onLocatingPdfChange={setLocatingPdf}
+                onActiveFileChange={(file) => {
+                  activeWriteFileRef.current = file
+                  const ws = workspaceWsRef.current
+                  if (ws && ws.readyState === WebSocket.OPEN) {
+                    ws.send(
+                      JSON.stringify({
+                        type: 'presence_update',
+                        active_tab: 'write',
+                        active_file: file,
+                      }),
+                    )
+                  }
+                }}
                 onClearJumpTarget={() => setWriteJumpTarget(null)}
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
@@ -2036,10 +2273,31 @@ export default function App() {
       {/* Modals & Toasts */}
       <AddRepoModal
         open={addRepoOpen}
+        workspaceRootLocked={Boolean(authStatus?.workspace_root_locked)}
         onClose={() => setAddRepoOpen(false)}
         onSubmit={handleAddRepo}
         onCreateFromTemplate={handleCreateRepoFromTemplate}
+        onRepoImported={(repo) => {
+          setRepos((prev) => [repo, ...prev.filter((r) => r.id !== repo.id)])
+          setActiveRepoId(repo.id)
+          setActiveTab('write')
+          pushToast(
+            'success',
+            lang === 'en' ? `Imported ${repo.name}` : `已导入论文 ${repo.name}`,
+          )
+        }}
       />
+
+      {isServerMode && (
+        <TeamShareModal
+          open={teamModalOpen}
+          repoId={activeRepoId}
+          repoName={activeRepo?.name}
+          currentUser={authStatus?.user ?? null}
+          onClose={() => setTeamModalOpen(false)}
+          onToast={pushToast}
+        />
+      )}
 
       <SummonReviewModal
         open={summonModalState.open}

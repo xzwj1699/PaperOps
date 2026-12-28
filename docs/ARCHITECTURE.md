@@ -1,6 +1,6 @@
 # PaperOps Architecture
 
-PaperOps is a **local-first, Day-0 to Camera-Ready** LaTeX writing and PR-driven AI review workbench. It runs entirely on the author's machine (`127.0.0.1:8789`), keeps private state strictly outside paper repositories, and connects to any external AI coding agent via **Bring Your Own Agent (BYOA)** protocols (MCP stdio, CLI, and `<50ms` single-conversation long-poll).
+PaperOps is a **local-first, Day-0 to Camera-Ready** LaTeX writing and PR-driven AI review workbench. It runs entirely on the author's machine (`127.0.0.1:8789`), keeps private state strictly outside paper repositories, and connects to any external AI coding agent via **Open Agent** protocols (MCP stdio, CLI, and `<50ms` single-conversation long-poll).
 
 ---
 
@@ -17,7 +17,7 @@ flowchart TB
         THEME["6-Theme Engine (themes.css + cmThemes.ts + AppearancePopover)"]
     end
 
-    subgraph AGENTS["Bring Your Own Agent (BYOA)"]
+    subgraph AGENTS["Open Agent"]
         WATCH["Antigravity / Codex (paperops watch long-poll)"]
         MCP["Claude Code / Cursor / OpenCode (paperops mcp stdio, 10 tools)"]
         CLI["paperops CLI (Click + Rich, --json)"]

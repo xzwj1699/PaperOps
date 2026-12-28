@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from typing import Any
+import zipfile
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
 
 from .. import __version__
 from ..llm_runner import is_llm_configured
@@ -21,6 +26,7 @@ from ..models import (
     SettingsPatchRequest,
 )
 from ..rules import load_settings, save_settings
+from ..store import detect_repo_defaults
 from ..templates import (
     ScaffoldConflictError,
     ScaffoldError,
@@ -29,7 +35,18 @@ from ..templates import (
     scaffold_paper_repo,
 )
 from ..tex import find_existing_artifacts, parse_compile_diagnostics
-from .deps import AppContext
+from .deps import AppContext, is_within_root
+
+
+class RepoCloneRequest(BaseModel):
+    name: str = Field(..., min_length=1)
+    git_url: str = Field(..., min_length=1)
+    venue: str = "generic"
+    branch: str | None = None
+    git_token: str | None = None
+
+
+MAX_IMPORT_ZIP_BYTES = 100 * 1024 * 1024
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -41,21 +58,31 @@ def build_router(ctx: AppContext) -> APIRouter:
             "status": "ok",
             "version": __version__,
             "llm_configured": is_llm_configured(),
+            "server_mode": ctx.server_mode,
+            "workspace_root_locked": ctx.workspace_root is not None,
         }
 
     @router.get("/api/repos", response_model=list[PaperRepo])
-    def list_repos() -> list[PaperRepo]:
-        return ctx.store().list_repos()
+    def list_repos(request: Request) -> list[PaperRepo]:
+        store = ctx.store()
+        if ctx.server_mode:
+            user = ctx.get_request_user(request)
+            if not user:
+                raise HTTPException(status_code=401, detail="Authentication required.")
+            return store.list_repos_for_user(
+                str(user["id"]), is_admin=(user.get("role") == "admin")
+            )
+        return store.list_repos()
 
     @router.post("/api/repos", response_model=PaperRepo)
-    def create_repo(body: RepoCreateRequest) -> PaperRepo:
+    def create_repo(body: RepoCreateRequest, request: Request) -> PaperRepo:
         repo_path = Path(body.path).expanduser()
-        if not repo_path.is_dir():
+        repo_root = ctx.assert_path_in_workspace(repo_path)
+        if not repo_root.is_dir():
             raise HTTPException(
                 status_code=400,
                 detail=f"Repository directory does not exist: {body.path}",
             )
-        repo_root = repo_path.resolve()
         main_tex = body.main_tex.strip() or "main.tex"
         bib_file = body.bib_file.strip() or "references.bib"
         for field_name, rel_val in (("main_tex", main_tex), ("bib_file", bib_file)):
@@ -80,20 +107,28 @@ def build_router(ctx: AppContext) -> APIRouter:
             advisor_authors=[a.strip() for a in body.advisor_authors if a.strip()],
             base_ref=body.base_ref.strip() if body.base_ref else None,
         )
-        return ctx.store().create_repo(repo)
+        store = ctx.store()
+        saved = store.create_repo(repo)
+        user = ctx.get_request_user(request)
+        if user:
+            store.set_repo_member(saved.id, str(user["id"]), "owner")
+        return saved
 
     @router.get("/api/templates")
     def get_templates() -> list[dict[str, Any]]:
         return list_templates()
 
     @router.post("/api/repos/create")
-    def scaffold_repo_endpoint(body: RepoScaffoldRequest) -> dict[str, Any]:
+    def scaffold_repo_endpoint(
+        body: RepoScaffoldRequest, request: Request
+    ) -> dict[str, Any]:
         store = ctx.store()
+        target_dir = ctx.allocate_workspace_dir(body.name, body.directory)
         try:
             res = scaffold_paper_repo(
                 store=store,
                 name=body.name,
-                directory=body.directory,
+                directory=str(target_dir),
                 template=body.template,
                 venue=body.venue,
                 title=body.title,
@@ -106,6 +141,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         except (UnknownTemplateError, ScaffoldError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        user = ctx.get_request_user(request)
+        if user:
+            store.set_repo_member(res["repo"].id, str(user["id"]), "owner")
+
         compile_rep = res["compile_report"]
         return {
             "repo": res["repo"].model_dump(mode="json"),
@@ -116,8 +155,142 @@ def build_router(ctx: AppContext) -> APIRouter:
             ),
         }
 
+    @router.post("/api/repos/import-zip")
+    async def import_repo_zip(
+        request: Request,
+        file: UploadFile = File(...),
+        name: str = Form(...),
+        venue: str = Form("generic"),
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Paper name is required.")
+        raw = await file.read()
+        if not raw or len(raw) > MAX_IMPORT_ZIP_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail="ZIP file must be non-empty and under 100 MB.",
+            )
+
+        target_dir = ctx.allocate_workspace_dir(clean_name)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        extracted_count = 0
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+                tmp.write(raw)
+                tmp_zip = Path(tmp.name)
+            try:
+                with zipfile.ZipFile(tmp_zip, "r") as zf:
+                    members = [
+                        m for m in zf.infolist() if not m.filename.startswith("__MACOSX/")
+                    ]
+                    # Strip single top-level wrapper folder if present
+                    top_dirs = {
+                        Path(m.filename).parts[0]
+                        for m in members
+                        if Path(m.filename).parts and not m.is_dir()
+                    }
+                    strip_prefix = (
+                        f"{next(iter(top_dirs))}/"
+                        if len(top_dirs) == 1
+                        and all(
+                            m.filename.startswith(f"{next(iter(top_dirs))}/")
+                            for m in members
+                            if not m.is_dir()
+                        )
+                        else ""
+                    )
+                    for info in members:
+                        if info.is_dir():
+                            continue
+                        rel = info.filename
+                        if strip_prefix and rel.startswith(strip_prefix):
+                            rel = rel[len(strip_prefix) :]
+                        rel = rel.lstrip("/\\")
+                        if not rel or rel.startswith("."):
+                            continue
+                        dest = (target_dir / rel).resolve()
+                        if not is_within_root(dest, target_dir):
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Unsafe path in ZIP archive: {info.filename}",
+                            )
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(info, "r") as src_fh, open(dest, "wb") as dst_fh:
+                            shutil.copyfileobj(src_fh, dst_fh)
+                        extracted_count += 1
+            finally:
+                tmp_zip.unlink(missing_ok=True)
+        except zipfile.BadZipFile as exc:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail="Invalid ZIP archive.") from exc
+        except HTTPException:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
+
+        main_tex, bib_file = detect_repo_defaults(target_dir)
+        store = ctx.store()
+        saved = store.create_repo(
+            PaperRepo(
+                name=clean_name,
+                path=str(target_dir),
+                main_tex=main_tex,
+                bib_file=bib_file,
+                venue=venue.strip() or "generic",
+            )
+        )
+        user = ctx.get_request_user(request)
+        if user:
+            store.set_repo_member(saved.id, str(user["id"]), "owner")
+        return {"repo": saved.model_dump(mode="json"), "files_extracted": extracted_count}
+
+    @router.post("/api/repos/clone")
+    def clone_repo_endpoint(body: RepoCloneRequest, request: Request) -> dict[str, Any]:
+        url = body.git_url.strip()
+        if not (url.startswith("https://") or url.startswith("http://")):
+            raise HTTPException(
+                status_code=400,
+                detail="Only https:// or http:// Git URLs are allowed for server clone.",
+            )
+        clone_url = url
+        if body.git_token and body.git_token.strip():
+            proto, rest = url.split("://", 1)
+            tok = body.git_token.strip()
+            clone_url = f"{proto}://x-access-token:{tok}@{rest}"
+
+        target_dir = ctx.allocate_workspace_dir(body.name)
+        cmd = ["git", "clone", "--depth", "20"]
+        if body.branch and body.branch.strip():
+            cmd.extend(["--branch", body.branch.strip()])
+        cmd.extend([clone_url, str(target_dir)])
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode != 0:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            err = (res.stderr or res.stdout or "git clone failed").strip()
+            if body.git_token:
+                err = err.replace(body.git_token.strip(), "***")
+            raise HTTPException(status_code=400, detail=err[:400])
+
+        main_tex, bib_file = detect_repo_defaults(target_dir)
+        store = ctx.store()
+        saved = store.create_repo(
+            PaperRepo(
+                name=body.name.strip(),
+                path=str(target_dir),
+                main_tex=main_tex,
+                bib_file=bib_file,
+                venue=body.venue.strip() or "generic",
+            )
+        )
+        user = ctx.get_request_user(request)
+        if user:
+            store.set_repo_member(saved.id, str(user["id"]), "owner")
+        return {"repo": saved.model_dump(mode="json")}
+
     @router.delete("/api/repos/{repo_id}")
-    def remove_repo(repo_id: str) -> dict[str, Any]:
+    def remove_repo(repo_id: str, request: Request) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "owner")
         deleted = ctx.store().delete_repo(repo_id)
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")

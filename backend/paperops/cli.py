@@ -1421,7 +1421,7 @@ def persona_import_cmd(
 @main.command("watch")
 @click.argument("repo_arg", required=False, default=None)
 @click.option("--repo", "repo_opt", default=None, help="Repository ID or name (omit to watch all repos).")
-@click.option("--url", default="http://127.0.0.1:8789", show_default=True, help="PaperOps server base URL.")
+@click.option("--url", default="http://127.0.0.1:8789", envvar="PAPEROPS_URL", show_default=True, help="PaperOps server base URL.")
 @click.option("--name", "agent_name", default="agent", show_default=True, help="Handle for this agent watcher (e.g. claude, gemini, reviewer) for @mention routing.")
 @click.option("--display-name", default=None, help="Human-readable display name shown in the UI (defaults to --name).")
 @click.option("--role", default="", help="Optional role subtitle (e.g. 'Math Proofs', 'De-AI Editor').")
@@ -1444,19 +1444,35 @@ def watch_cmd(
     """Long-poll PaperOps for pending user comments and exit immediately when one arrives."""
     base_url = url.rstrip("/")
     repo_ref = repo_opt or repo_arg
+    headers: dict[str, str] = {}
+    if token and token.strip():
+        headers["Authorization"] = f"Bearer {token.strip()}"
+
     watch_key = "*"
     if repo_ref:
-        store = PaperOpsStore()
-        found = store.get_repo_by_name_or_id(repo_ref)
-        watch_key = found.id if found is not None else repo_ref
+        is_remote = bool(headers) or not base_url.startswith("http://127.0.0.1")
+        resolved_remote: str | None = None
+        if is_remote:
+            try:
+                r = httpx.get(f"{base_url}/api/repos", headers=headers, timeout=10.0)
+                if r.status_code == 200:
+                    for item in r.json():
+                        if item.get("id") == repo_ref or str(item.get("name", "")).lower() == repo_ref.lower():
+                            resolved_remote = str(item["id"])
+                            break
+            except httpx.HTTPError:
+                pass
+        if resolved_remote:
+            watch_key = resolved_remote
+        else:
+            store = PaperOpsStore()
+            found = store.get_repo_by_name_or_id(repo_ref)
+            watch_key = found.id if found is not None else repo_ref
 
     normalized_name = (agent_name or "agent").strip().lstrip("@").lower() or "agent"
     client_id = f"cli_{uuid.uuid4().hex[:8]}"
     poll_timeout = max(1, min(60, timeout))
     deadline = time.monotonic() + max(1, max_wait)
-    headers: dict[str, str] = {}
-    if token and token.strip():
-        headers["Authorization"] = f"Bearer {token.strip()}"
 
     endpoint = (
         f"{base_url}/api/watch/wait"
@@ -1772,9 +1788,9 @@ args = ["mcp"]
     help="Install the Antigravity skill copy into ~/.gemini/config/skills/paperops/SKILL.md (antigravity only).",
 )
 def connect_cmd(client: str, install: bool) -> None:
-    """Print ready-to-paste BYOA integration snippets for AI coding agents."""
+    """Print ready-to-paste Open Agent integration snippets for AI coding agents."""
     if client == "list":
-        table = Table(title="PaperOps BYOA Client Integrations")
+        table = Table(title="PaperOps Open Agent Integrations")
         table.add_column("Client", style="cyan")
         table.add_column("Transport")
         table.add_column("Quick Command")
@@ -1852,9 +1868,35 @@ def demo_cmd(
 @click.option("--host", default="127.0.0.1", show_default=True, help="Bind host.")
 @click.option("--port", type=int, default=8789, show_default=True, help="Bind port.")
 @click.option("--reload", is_flag=True, help="Enable auto-reload for development.")
-def serve(host: str, port: int, reload: bool) -> None:
-    """Start the PaperOps local web workbench and REST API server."""
-    console.print(f"[bold green]PaperOps[/bold green] serving at http://{host}:{port}")
+@click.option(
+    "--server-mode",
+    is_flag=True,
+    default=False,
+    help="Enable multi-user lab server mode (mandatory auth, invite links, RBAC, and workspace sandbox).",
+)
+@click.option(
+    "--workspace-root",
+    default=None,
+    help="Restrict server-mode paper repositories to this directory (defaults to <data_dir>/workspaces).",
+)
+def serve(
+    host: str,
+    port: int,
+    reload: bool,
+    server_mode: bool,
+    workspace_root: str | None,
+) -> None:
+    """Start the PaperOps web workbench and REST/WebSocket API server."""
+    import os
+
+    if server_mode:
+        os.environ["PAPEROPS_SERVER_MODE"] = "1"
+    if workspace_root:
+        os.environ["PAPEROPS_WORKSPACE_ROOT"] = str(Path(workspace_root).expanduser().resolve())
+    mode_tag = " [multi-user server mode]" if server_mode else ""
+    console.print(
+        f"[bold green]PaperOps[/bold green]{mode_tag} serving at http://{host}:{port}"
+    )
     uvicorn.run(
         "paperops.api:app",
         host=host,
@@ -1862,6 +1904,168 @@ def serve(host: str, port: int, reload: bool) -> None:
         reload=reload,
         log_level="info",
     )
+
+
+@main.group("remote")
+def remote_grp() -> None:
+    """Interact with a remote PaperOps lab server over HTTP + Personal Access Token."""
+
+
+def _remote_headers(token: str | None) -> dict[str, str]:
+    if token and token.strip():
+        return {"Authorization": f"Bearer {token.strip()}"}
+    return {}
+
+
+def _remote_resolve_repo_id(base_url: str, repo_ref: str, headers: dict[str, str]) -> str:
+    resp = httpx.get(f"{base_url}/api/repos", headers=headers, timeout=15.0)
+    resp.raise_for_status()
+    for item in resp.json():
+        if item.get("id") == repo_ref or str(item.get("name", "")).lower() == repo_ref.lower():
+            return str(item["id"])
+    raise click.ClickException(f"Remote repository not found: {repo_ref}")
+
+
+@remote_grp.command("repos")
+@click.option("--url", envvar="PAPEROPS_URL", required=True, help="PaperOps server URL.")
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None, help="Personal Access Token.")
+def remote_repos(url: str, token: str | None) -> None:
+    """List repositories accessible on the remote PaperOps server."""
+    resp = httpx.get(f"{url.rstrip('/')}/api/repos", headers=_remote_headers(token), timeout=15.0)
+    resp.raise_for_status()
+    _emit_json(resp.json())
+
+
+@remote_grp.command("read")
+@click.option("--url", envvar="PAPEROPS_URL", required=True)
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
+@click.option("--repo", "repo_ref", required=True, help="Remote repo ID or name.")
+@click.option("--file", "rel_path", required=True, help="Repo-relative file path (e.g. sections/01_intro.tex).")
+def remote_read(url: str, token: str | None, repo_ref: str, rel_path: str) -> None:
+    """Read a source file from a remote PaperOps server."""
+    base = url.rstrip("/")
+    hdrs = _remote_headers(token)
+    rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    resp = httpx.get(f"{base}/api/repos/{rid}/file", params={"path": rel_path}, headers=hdrs, timeout=15.0)
+    resp.raise_for_status()
+    _emit_json(resp.json())
+
+
+@remote_grp.command("reply")
+@click.option("--url", envvar="PAPEROPS_URL", required=True)
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
+@click.option("--repo", "repo_ref", required=True)
+@click.option("--target-type", type=click.Choice(["issue", "pr"]), default="issue")
+@click.option("--target-id", required=True)
+@click.option("--body", required=True)
+@click.option("--author-id", default="agent")
+@click.option("--author-name", default=None)
+@click.option("--resolve-comment-id", default=None)
+@click.option("--linked-pr-id", default=None)
+def remote_reply(
+    url: str,
+    token: str | None,
+    repo_ref: str,
+    target_type: str,
+    target_id: str,
+    body: str,
+    author_id: str,
+    author_name: str | None,
+    resolve_comment_id: str | None,
+    linked_pr_id: str | None,
+) -> None:
+    """Post an Agent reply to a remote PaperOps thread."""
+    base = url.rstrip("/")
+    hdrs = _remote_headers(token)
+    rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    payload: dict[str, Any] = {
+        "target_type": target_type,
+        "target_id": target_id,
+        "author": "agent",
+        "author_id": author_id,
+        "author_name": author_name or author_id,
+        "kind": "reply",
+        "body": body,
+        "resolve_comment_id": resolve_comment_id,
+        "linked_pr_id": linked_pr_id,
+    }
+    resp = httpx.post(f"{base}/api/repos/{rid}/comments", json=payload, headers=hdrs, timeout=20.0)
+    resp.raise_for_status()
+    _emit_json(resp.json())
+
+
+@remote_grp.command("pr")
+@click.option("--url", envvar="PAPEROPS_URL", required=True)
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
+@click.option("--repo", "repo_ref", required=True)
+@click.option("--issue-id", default=None)
+@click.option("--file", "rel_file", required=True)
+@click.option("--line-start", type=int, required=True)
+@click.option("--line-end", type=int, required=True)
+@click.option("--persona", default="advisor")
+@click.option("--original-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--plan-a-title", required=True)
+@click.option("--plan-a-summary", default="")
+@click.option("--plan-a-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--plan-b-title", default=None)
+@click.option("--plan-b-summary", default="")
+@click.option("--plan-b-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
+@click.option("--supersedes", multiple=True)
+def remote_pr(
+    url: str,
+    token: str | None,
+    repo_ref: str,
+    issue_id: str | None,
+    rel_file: str,
+    line_start: int,
+    line_end: int,
+    persona: str,
+    original_file: Path,
+    plan_a_title: str,
+    plan_a_summary: str,
+    plan_a_file: Path,
+    plan_b_title: str | None,
+    plan_b_summary: str,
+    plan_b_file: Path | None,
+    supersedes: tuple[str, ...],
+) -> None:
+    """Submit a minimal-diff Plan A / Plan B PR proposal to a remote PaperOps server."""
+    base = url.rstrip("/")
+    hdrs = _remote_headers(token)
+    rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    orig = original_file.read_text(encoding="utf-8")
+    options: list[dict[str, Any]] = [
+        {
+            "label": "A",
+            "title": plan_a_title,
+            "summary": plan_a_summary,
+            "original_text": orig,
+            "proposed_text": plan_a_file.read_text(encoding="utf-8"),
+        }
+    ]
+    if plan_b_file is not None:
+        options.append(
+            {
+                "label": "B",
+                "title": plan_b_title or "Plan B",
+                "summary": plan_b_summary,
+                "original_text": orig,
+                "proposed_text": plan_b_file.read_text(encoding="utf-8"),
+            }
+        )
+    payload: dict[str, Any] = {
+        "issue_id": issue_id,
+        "file": rel_file,
+        "line_start": line_start,
+        "line_end": line_end,
+        "author_persona": persona,
+        "options": options,
+        "selected_option": "A",
+        "supersedes": list(supersedes),
+    }
+    resp = httpx.post(f"{base}/api/repos/{rid}/prs", json=payload, headers=hdrs, timeout=20.0)
+    resp.raise_for_status()
+    _emit_json(resp.json())
 
 
 if __name__ == "__main__":

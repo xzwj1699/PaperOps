@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..llm_runner import (
     auto_archive_when_idle,
@@ -466,16 +467,31 @@ def build_router(ctx: AppContext) -> APIRouter:
             diff_text=effective_diff,
             resolve_issue=True,
         )
+        try:
+            updated_text = (Path(repo.path) / updated.file).read_text(encoding="utf-8")
+            ctx.sync_file_to_collab(repo.id, updated.file, updated_text)
+        except OSError:
+            pass
+        ctx.broadcast_workspace_event(
+            repo.id, "workspace_mutated", {"reason": "pr_applied", "pr_id": updated.id}
+        )
         return {"pr": updated, "change": receipt}
 
     @router.post("/api/prs/{pr_id}/apply")
-    def apply_pr_endpoint(pr_id: str, body: PRApplyRequest) -> dict[str, Any]:
+    def apply_pr_endpoint(
+        pr_id: str, body: PRApplyRequest, request: Request
+    ) -> dict[str, Any]:
+        store = ctx.store()
+        existing = store.get_pr(pr_id)
+        if existing is not None:
+            ctx.assert_repo_role(request, existing.repo_id, "editor")
         return _do_apply_pr(pr_id, body)
 
     @router.post("/api/repos/{repo_id}/prs/{pr_id}/apply")
     def apply_repo_pr_endpoint(
-        repo_id: str, pr_id: str, body: PRApplyRequest
+        repo_id: str, pr_id: str, body: PRApplyRequest, request: Request
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         return _do_apply_pr(pr_id, body, expected_repo_id=repo_id)
 
     @router.post("/api/prs/{pr_id}/reject")
@@ -522,14 +538,28 @@ def build_router(ctx: AppContext) -> APIRouter:
         except PatchNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+        try:
+            reverted_text = (Path(repo.path) / updated.file).read_text(encoding="utf-8")
+            ctx.sync_file_to_collab(repo.id, updated.file, reverted_text)
+        except OSError:
+            pass
+        ctx.broadcast_workspace_event(
+            repo.id, "workspace_mutated", {"reason": "pr_reverted", "pr_id": updated.id}
+        )
         return {"pr": updated}
 
     @router.post("/api/prs/{pr_id}/revert")
-    def revert_pr_endpoint(pr_id: str) -> dict[str, Any]:
+    def revert_pr_endpoint(pr_id: str, request: Request) -> dict[str, Any]:
+        existing = ctx.store().get_pr(pr_id)
+        if existing is not None:
+            ctx.assert_repo_role(request, existing.repo_id, "editor")
         return _do_revert_pr(pr_id)
 
     @router.post("/api/repos/{repo_id}/prs/{pr_id}/revert")
-    def revert_repo_pr_endpoint(repo_id: str, pr_id: str) -> dict[str, Any]:
+    def revert_repo_pr_endpoint(
+        repo_id: str, pr_id: str, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         return _do_revert_pr(pr_id, expected_repo_id=repo_id)
 
     # --- Change Receipts ---
@@ -712,18 +742,45 @@ def build_router(ctx: AppContext) -> APIRouter:
         "/api/repos/{repo_id}/participants",
         response_model=list[ParticipantInfo],
     )
-    def list_participants(repo_id: str) -> list[ParticipantInfo]:
-        ctx.require_repo(repo_id)
-        local_me = ParticipantInfo(
-            id="me",
-            handle="me",
-            name="Me",
-            kind="human",
-            role="Author",
-            state="listening",
-            repo_id=repo_id,
-        )
-        return [local_me, *ctx.list_active_agents(repo_id)]
+    def list_participants(repo_id: str, request: Request) -> list[ParticipantInfo]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        store, _ = ctx.require_repo(repo_id)
+        humans: list[ParticipantInfo] = []
+        if ctx.server_mode:
+            online_handles = {
+                str(u["handle"]).lower()
+                for u in (
+                    ctx.collab_hub.get_online_humans(repo_id)
+                    if ctx.collab_hub is not None
+                    else []
+                )
+            }
+            for m in store.list_repo_members(repo_id):
+                handle = str(m["handle"]).lower()
+                humans.append(
+                    ParticipantInfo(
+                        id=str(m["id"]),
+                        handle=handle,
+                        name=str(m["display_name"]),
+                        kind="human",
+                        role=str(m.get("repo_role") or "editor"),
+                        state="listening" if handle in online_handles else "offline",
+                        repo_id=repo_id,
+                    )
+                )
+        else:
+            humans.append(
+                ParticipantInfo(
+                    id="me",
+                    handle="me",
+                    name="Me",
+                    kind="human",
+                    role="Author",
+                    state="listening",
+                    repo_id=repo_id,
+                )
+            )
+        return [*humans, *ctx.list_active_agents(repo_id)]
 
     @router.get("/api/repos/{repo_id}/watch/wait")
     async def watch_repo_wait(
@@ -835,8 +892,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         response_model=CommentCreateResponse,
     )
     def create_comment_endpoint(
-        repo_id: str, body: CommentCreateRequest
+        repo_id: str, body: CommentCreateRequest, request: Request
     ) -> CommentCreateResponse:
+        user = ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         if not body.body.strip():
             raise HTTPException(
@@ -855,7 +913,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             )
 
         merged_mentions = parse_mentions(body.body, body.mentions)
-        has_agent_mention = any(m != "me" for m in merged_mentions)
+        human_handles = {"me"} | {
+            str(m["handle"]).lower() for m in store.list_repo_members(repo_id)
+        }
+        has_agent_mention = any(m not in human_handles for m in merged_mentions)
         should_trigger = body.author == "user" and (
             body.trigger_agent
             or has_agent_mention
@@ -867,13 +928,21 @@ def build_router(ctx: AppContext) -> APIRouter:
             else ("answered" if body.kind == "reply" else "open")
         )
 
+        resolved_author_id = body.author_id
+        resolved_author_name = body.author_name
+        if user and body.author == "user":
+            if not resolved_author_id:
+                resolved_author_id = str(user["handle"])
+            if not resolved_author_name:
+                resolved_author_name = str(user["display_name"])
+
         comment = ReviewComment(
             repo_id=repo_id,
             target_type=body.target_type,
             target_id=body.target_id,
             author=body.author,
-            author_id=body.author_id,
-            author_name=body.author_name,
+            author_id=resolved_author_id,
+            author_name=resolved_author_name,
             mentions=merged_mentions,
             kind=body.kind,
             body=body.body.strip(),
@@ -882,6 +951,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         saved = store.create_comment(
             comment, resolve_comment_id=body.resolve_comment_id
+        )
+        ctx.broadcast_workspace_event(
+            repo_id,
+            "workspace_mutated",
+            {"reason": "comment_created", "target_id": body.target_id},
         )
 
         watcher_connected, _ = ctx.is_watcher_connected(repo_id)

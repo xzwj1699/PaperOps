@@ -363,6 +363,67 @@ export interface ParticipantInfo {
   repo_id?: string
 }
 
+export type RepoMemberRole = 'owner' | 'editor' | 'commenter'
+
+export interface AuthUser {
+  id: string
+  handle: string
+  display_name: string
+  role: 'admin' | 'member'
+  color: string
+  created_at: string
+}
+
+export interface AuthStatusResponse {
+  server_mode: boolean
+  needs_setup: boolean
+  authenticated: boolean
+  user: AuthUser | null
+  workspace_root_locked: boolean
+}
+
+export interface InviteInfo {
+  valid?: boolean
+  code: string
+  repo_id?: string | null
+  repo_name?: string | null
+  project_role: RepoMemberRole
+  max_uses?: number
+  uses_count?: number
+  expires_at?: string | null
+  created_at?: string
+}
+
+export interface PersonalToken {
+  id: string
+  user_id: string
+  kind: string
+  label: string
+  created_at: string
+  expires_at?: string | null
+  last_used_at?: string | null
+  token?: string
+}
+
+export interface RepoMember {
+  id: string
+  handle: string
+  display_name: string
+  system_role: 'admin' | 'member'
+  color: string
+  repo_role: RepoMemberRole
+  added_at: string
+}
+
+export interface OnlineUser {
+  id: string
+  handle: string
+  name: string
+  color: string
+  active_file?: string | null
+  active_tab?: string | null
+}
+
 export interface ReviewComment {
   id: string
   repo_id: string

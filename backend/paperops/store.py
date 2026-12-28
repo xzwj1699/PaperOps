@@ -397,6 +397,53 @@ class PaperOpsStore:
                     last_seen REAL NOT NULL,
                     PRIMARY KEY (watch_key, agent_handle)
                 );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    handle TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'member',
+                    color TEXT NOT NULL DEFAULT '#3b82f6',
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS auth_tokens (
+                    id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    user_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'session',
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT,
+                    last_used_at TEXT,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
+                    ON auth_tokens(user_id, kind);
+
+                CREATE TABLE IF NOT EXISTS invite_links (
+                    code TEXT PRIMARY KEY,
+                    repo_id TEXT,
+                    project_role TEXT NOT NULL DEFAULT 'editor',
+                    created_by TEXT NOT NULL,
+                    max_uses INTEGER NOT NULL DEFAULT 0,
+                    uses_count INTEGER NOT NULL DEFAULT 0,
+                    expires_at TEXT,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS repo_members (
+                    repo_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'editor',
+                    added_at TEXT NOT NULL,
+                    PRIMARY KEY (repo_id, user_id),
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
                 """
             )
             # Idempotent migration for compile_reports extra columns
@@ -1900,3 +1947,264 @@ class PaperOpsStore:
                     (now, repo_id),
                 )
             return int(cur.rowcount or 0)
+
+    # --- Multiplayer Users, Tokens, Invites & Repo Members ---
+
+    def count_users(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            return int(row["cnt"] or 0)
+
+    def _row_to_user(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "handle": str(row["handle"]),
+            "display_name": str(row["display_name"]),
+            "role": str(row["role"]),
+            "color": str(row["color"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_user(
+        self,
+        *,
+        handle: str,
+        display_name: str,
+        password_hash: str,
+        role: str = "member",
+        color: str = "#3b82f6",
+    ) -> dict[str, Any]:
+        from .models import new_id
+
+        uid = new_id("usr")
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (id, handle, display_name, role, color, password_hash, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (uid, handle, display_name, role, color, password_hash, now),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        return self._row_to_user(row)
+
+    def get_user_by_handle(self, handle: str, *, include_hash: bool = False) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE handle = ?", (handle.strip().lower(),)
+            ).fetchone()
+        if not row:
+            return None
+        out = self._row_to_user(row)
+        if include_hash:
+            out["password_hash"] = str(row["password_hash"])
+        return out
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY created_at ASC").fetchall()
+        return [self._row_to_user(r) for r in rows]
+
+    def create_auth_token(
+        self,
+        *,
+        user_id: str,
+        token_hash: str,
+        kind: str = "session",
+        label: str = "",
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        from .models import new_id
+
+        tid = new_id("tok")
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO auth_tokens (id, token_hash, user_id, kind, label, created_at, expires_at, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (tid, token_hash, user_id, kind, label, now, expires_at, now),
+            )
+        return {
+            "id": tid,
+            "user_id": user_id,
+            "kind": kind,
+            "label": label,
+            "created_at": now,
+            "expires_at": expires_at,
+            "last_used_at": now,
+        }
+
+    def resolve_user_by_token_hash(self, token_hash: str) -> dict[str, Any] | None:
+        now_iso = utc_now_iso()
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT u.*, t.id AS tok_id, t.expires_at AS tok_expires_at
+                FROM auth_tokens t
+                JOIN users u ON u.id = t.user_id
+                WHERE t.token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if not row:
+                return None
+            exp = row["tok_expires_at"]
+            if exp and str(exp) < now_iso:
+                conn.execute("DELETE FROM auth_tokens WHERE id = ?", (row["tok_id"],))
+                return None
+            conn.execute(
+                "UPDATE auth_tokens SET last_used_at = ? WHERE id = ?",
+                (now_iso, row["tok_id"]),
+            )
+        return self._row_to_user(row)
+
+    def delete_auth_token_by_hash(self, token_hash: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (token_hash,))
+
+    def list_user_tokens(self, user_id: str, kind: str = "pat") -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, user_id, kind, label, created_at, expires_at, last_used_at
+                FROM auth_tokens
+                WHERE user_id = ? AND kind = ?
+                ORDER BY created_at DESC
+                """,
+                (user_id, kind),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_user_token(self, user_id: str, token_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM auth_tokens WHERE id = ? AND user_id = ?",
+                (token_id, user_id),
+            )
+            return bool(cur.rowcount)
+
+    def create_invite_link(
+        self,
+        *,
+        code: str,
+        created_by: str,
+        repo_id: str | None = None,
+        project_role: str = "editor",
+        max_uses: int = 0,
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO invite_links (code, repo_id, project_role, created_by, max_uses, uses_count, expires_at, revoked, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)
+                """,
+                (code, repo_id, project_role, created_by, max_uses, expires_at, now),
+            )
+            row = conn.execute("SELECT * FROM invite_links WHERE code = ?", (code,)).fetchone()
+        return dict(row)
+
+    def get_invite_link(self, code: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM invite_links WHERE code = ?", (code,)).fetchone()
+        return dict(row) if row else None
+
+    def list_invite_links(self, repo_id: str | None = None) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            if repo_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM invite_links WHERE repo_id = ? AND revoked = 0 ORDER BY created_at DESC",
+                    (repo_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM invite_links WHERE revoked = 0 ORDER BY created_at DESC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def consume_invite_link(self, code: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE invite_links
+                SET uses_count = uses_count + 1
+                WHERE code = ? AND revoked = 0 AND (max_uses = 0 OR uses_count < max_uses)
+                """,
+                (code,),
+            )
+            return bool(cur.rowcount)
+
+    def revoke_invite_link(self, code: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("UPDATE invite_links SET revoked = 1 WHERE code = ?", (code,))
+            return bool(cur.rowcount)
+
+    def set_repo_member(self, repo_id: str, user_id: str, role: str = "editor") -> None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO repo_members (repo_id, user_id, role, added_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(repo_id, user_id) DO UPDATE SET role = excluded.role
+                """,
+                (repo_id, user_id, role, now),
+            )
+
+    def remove_repo_member(self, repo_id: str, user_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM repo_members WHERE repo_id = ? AND user_id = ?",
+                (repo_id, user_id),
+            )
+            return bool(cur.rowcount)
+
+    def get_repo_member_role(self, repo_id: str, user_id: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT role FROM repo_members WHERE repo_id = ? AND user_id = ?",
+                (repo_id, user_id),
+            ).fetchone()
+        return str(row["role"]) if row else None
+
+    def list_repo_members(self, repo_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.id, u.handle, u.display_name, u.role AS system_role, u.color,
+                       m.role AS repo_role, m.added_at
+                FROM repo_members m
+                JOIN users u ON u.id = m.user_id
+                WHERE m.repo_id = ?
+                ORDER BY
+                    CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END,
+                    m.added_at ASC
+                """,
+                (repo_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_repos_for_user(self, user_id: str, *, is_admin: bool = False) -> list[PaperRepo]:
+        if is_admin:
+            return self.list_repos()
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.*
+                FROM repos r
+                JOIN repo_members m ON m.repo_id = r.id
+                WHERE m.user_id = ?
+                ORDER BY r.created_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        return [self._row_to_repo(r) for r in rows]

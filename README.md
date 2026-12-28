@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Local-First](https://img.shields.io/badge/Privacy-Local--First-10B981.svg)](#architecture--privacy)
-[![BYOA](https://img.shields.io/badge/BYOA-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](#bring-your-own-agent-byoa)
+[![Open Agent](https://img.shields.io/badge/Open%20Agent-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](#open-agent)
 
 **English** | [**简体中文**](README.zh-CN.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Contributing**](CONTRIBUTING.md)
 
@@ -50,7 +50,7 @@ paperops demo
 | **Themes & PDF eye-care** | Fixed light interface | No PDF preview | **6 curated light/dark themes, Focus Mode, Paper / Sepia / Dark PDF modes, Vim** |
 | **Git history & submission ZIP** | Git sync behind paywall; manual cleanup | No visual milestones or clean bundling | **Visual Git History, Milestones, quick Git init, clean Submission / arXiv ZIP** |
 | **Controlled diff review** | Manual editing only | One giant chat; blindly rewrites prose | **Thread-per-spot Discussions, `Ask AI (⌘K)`, Plan A/B `v1→v2` Myers diffs, Edit & Apply, Undo** |
-| **Agent cost & lock-in** | Paid AI add-ons | Tied to a single provider | **Bring Your Own Agent via MCP (`paperops mcp`), CLI, and live `paperops watch`** |
+| **Agent cost & lock-in** | Paid AI add-ons | Tied to a single provider | **Open Agent via MCP (`paperops mcp`), CLI, and live `paperops watch`** |
 
 ---
 
@@ -132,7 +132,7 @@ bash scripts/install_launchd.sh           # Uninstall anytime: bash scripts/unin
 
 ---
 
-## Bring Your Own Agent (BYOA)
+## Open Agent
 
 Connect the AI coding agent you already use — no extra API keys or vendor lock-in. Run `paperops connect <client>` for ready-to-paste setup snippets:
 

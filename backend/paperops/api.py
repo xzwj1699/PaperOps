@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .auth import extract_request_token, hash_token
+from .collab import CollabHub
 from .routers import (
     AppContext,
+    auth as auth_router,
+    collab as collab_router,
     distill_rejection_safe as _distill_rejection_safe,
     files as files_router,
     git_export as git_export_router,
@@ -31,13 +36,42 @@ __all__ = [
     "create_app",
 ]
 
+_PUBLIC_API_PATHS = frozenset(
+    {
+        "/api/health",
+        "/api/auth/status",
+        "/api/auth/setup",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/register",
+    }
+)
 
-def create_app(data_dir: Path | str | None = None) -> FastAPI:
+
+def _env_truthy(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def create_app(
+    data_dir: Path | str | None = None,
+    *,
+    server_mode: bool | None = None,
+    workspace_root: Path | str | None = None,
+) -> FastAPI:
     """Create and configure the PaperOps FastAPI application."""
+    resolved_server_mode = (
+        _env_truthy("PAPEROPS_SERVER_MODE") if server_mode is None else bool(server_mode)
+    )
+    resolved_ws_root = (
+        workspace_root
+        if workspace_root is not None
+        else (os.environ.get("PAPEROPS_WORKSPACE_ROOT") or None)
+    )
+
     app = FastAPI(
         title="PaperOps API",
         version=__version__,
-        description="PR-driven academic paper review, LaTeX/BibTeX/anonymity audit, and taste distillation API.",
+        description="PR-driven academic paper review, LaTeX/BibTeX/anonymity audit, and real-time collaborative workbench API.",
     )
 
     app.add_middleware(
@@ -53,7 +87,47 @@ def create_app(data_dir: Path | str | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    ctx = AppContext(data_dir=data_dir)
+    ctx = AppContext(
+        data_dir=data_dir,
+        server_mode=resolved_server_mode,
+        workspace_root=resolved_ws_root,
+    )
+    collab_hub = CollabHub()
+    ctx.collab_hub = collab_hub
+    app.state.ctx = ctx
+    app.state.collab_hub = collab_hub
+
+    if ctx.server_mode:
+
+        @app.middleware("http")
+        async def server_mode_auth_middleware(request: Request, call_next: Any) -> Any:
+            path = request.url.path
+            if not path.startswith("/api/"):
+                return await call_next(request)
+            if request.method == "OPTIONS":
+                return await call_next(request)
+            if path in _PUBLIC_API_PATHS:
+                return await call_next(request)
+            if request.method == "GET" and path.startswith("/api/auth/invites/"):
+                return await call_next(request)
+
+            raw_tok = extract_request_token(request)
+            if not raw_tok:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Authentication required."},
+                )
+            user = ctx.store().resolve_user_by_token_hash(hash_token(raw_tok))
+            if user is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or expired session token."},
+                )
+            request.state.user = user
+            return await call_next(request)
+
+    app.include_router(auth_router.build_router(ctx))
+    app.include_router(collab_router.build_router(ctx, collab_hub))
     app.include_router(repos_router.build_router(ctx))
     app.include_router(files_router.build_router(ctx))
     app.include_router(latex_router.build_router(ctx))

@@ -477,7 +477,7 @@ paperops demo [--port 8789] [--no-browser] [--reset]
 # paperops_complete_review_request)
 paperops mcp
 
-# Print ready-to-paste BYOA setup snippets (Claude Code, Cursor, Codex, OpenCode, Antigravity)
+# Print ready-to-paste Open Agent setup snippets (Claude Code, Cursor, Codex, OpenCode, Antigravity)
 paperops connect list
 paperops connect <client>
 ```

@@ -1,0 +1,417 @@
+"""Real-time Yjs CRDT document rooms (via pycrdt) and workspace presence/event WebSocket hub."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from pathlib import Path
+import time
+from typing import Any
+
+from fastapi import WebSocket
+import pycrdt
+
+MSG_SYNC = 0
+MSG_AWARENESS = 1
+
+SYNC_STEP1 = 0
+SYNC_STEP2 = 1
+SYNC_UPDATE = 2
+
+
+# --- Minimal lib0 varuint / varUint8Array codec (wire-compatible with y-protocols) ---
+
+def write_varuint(buf: bytearray, num: int) -> None:
+    while num > 0x7F:
+        buf.append((num & 0x7F) | 0x80)
+        num >>= 7
+    buf.append(num & 0x7F)
+
+
+def read_varuint(data: bytes, offset: int) -> tuple[int, int]:
+    num = 0
+    mult = 1
+    while offset < len(data):
+        byte = data[offset]
+        offset += 1
+        num += (byte & 0x7F) * mult
+        if byte < 0x80:
+            return num, offset
+        mult *= 128
+    raise ValueError("Truncated varuint in Yjs frame")
+
+
+def write_varbytes(buf: bytearray, payload: bytes) -> None:
+    write_varuint(buf, len(payload))
+    buf.extend(payload)
+
+
+def read_varbytes(data: bytes, offset: int) -> tuple[bytes, int]:
+    length, offset = read_varuint(data, offset)
+    end = offset + length
+    if end > len(data):
+        raise ValueError("Truncated varbytes in Yjs frame")
+    return data[offset:end], end
+
+
+def encode_sync_step1(state_vector: bytes) -> bytes:
+    buf = bytearray()
+    write_varuint(buf, MSG_SYNC)
+    write_varuint(buf, SYNC_STEP1)
+    write_varbytes(buf, state_vector)
+    return bytes(buf)
+
+
+def encode_sync_step2(update: bytes) -> bytes:
+    buf = bytearray()
+    write_varuint(buf, MSG_SYNC)
+    write_varuint(buf, SYNC_STEP2)
+    write_varbytes(buf, update)
+    return bytes(buf)
+
+
+def encode_sync_update(update: bytes) -> bytes:
+    buf = bytearray()
+    write_varuint(buf, MSG_SYNC)
+    write_varuint(buf, SYNC_UPDATE)
+    write_varbytes(buf, update)
+    return bytes(buf)
+
+
+def encode_awareness(payload: bytes) -> bytes:
+    buf = bytearray()
+    write_varuint(buf, MSG_AWARENESS)
+    write_varbytes(buf, payload)
+    return bytes(buf)
+
+
+def _minimal_splice_bounds(old: str, new: str) -> tuple[int, int, str]:
+    """Compute (start, delete_count, insert_text) via common prefix/suffix for surgical CRDT sync."""
+    if old == new:
+        return 0, 0, ""
+    old_len = len(old)
+    new_len = len(new)
+    prefix = 0
+    limit = min(old_len, new_len)
+    while prefix < limit and old[prefix] == new[prefix]:
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < (old_len - prefix)
+        and suffix < (new_len - prefix)
+        and old[old_len - 1 - suffix] == new[new_len - 1 - suffix]
+    ):
+        suffix += 1
+    delete_count = old_len - prefix - suffix
+    insert_text = new[prefix : new_len - suffix]
+    return prefix, delete_count, insert_text
+
+
+@dataclass
+class YjsDocRoom:
+    repo_id: str
+    rel_path: str
+    file_path: Path
+    doc: pycrdt.Doc = field(default_factory=pycrdt.Doc)
+    clients: dict[WebSocket, dict[str, Any]] = field(default_factory=dict)
+    awareness_by_client: dict[WebSocket, bytes] = field(default_factory=dict)
+    dirty: bool = False
+    flush_task: asyncio.Task[Any] | None = None
+    last_disk_text: str = ""
+    last_updated: float = field(default_factory=time.time)
+
+    def ytext(self) -> pycrdt.Text:
+        return self.doc.get("codemirror", type=pycrdt.Text)
+
+    def load_from_disk(self) -> None:
+        text = ""
+        if self.file_path.is_file():
+            try:
+                text = self.file_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+        ytext = self.ytext()
+        with self.doc.transaction():
+            if len(ytext):
+                del ytext[0 : len(ytext)]
+            if text:
+                ytext += text
+        self.last_disk_text = text
+        self.dirty = False
+
+    def flush_to_disk_sync(self) -> bool:
+        if not self.dirty:
+            return False
+        current = str(self.ytext())
+        if current == self.last_disk_text:
+            self.dirty = False
+            return False
+        from .routers.deps import atomic_write_utf8
+
+        atomic_write_utf8(self.file_path, current)
+        self.last_disk_text = current
+        self.dirty = False
+        return True
+
+
+class CollabHub:
+    """Manages active Yjs CRDT file rooms and per-repo workspace WebSocket broadcasts."""
+
+    FLUSH_DEBOUNCE_SECONDS = 1.2
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._rooms: dict[tuple[str, str], YjsDocRoom] = {}
+        self._workspace_clients: dict[str, dict[WebSocket, dict[str, Any]]] = {}
+
+    def _capture_loop(self) -> None:
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+
+    # --- Workspace Presence & Real-Time Event Broadcast ---
+
+    async def register_workspace_client(
+        self, repo_id: str, ws: WebSocket, meta: dict[str, Any]
+    ) -> None:
+        self._capture_loop()
+        self._workspace_clients.setdefault(repo_id, {})[ws] = dict(meta)
+        await self.broadcast_presence(repo_id)
+
+    async def update_workspace_client(
+        self, repo_id: str, ws: WebSocket, patch: dict[str, Any]
+    ) -> None:
+        peers = self._workspace_clients.get(repo_id)
+        if peers and ws in peers:
+            peers[ws].update(patch)
+            await self.broadcast_presence(repo_id)
+
+    async def unregister_workspace_client(self, repo_id: str, ws: WebSocket) -> None:
+        peers = self._workspace_clients.get(repo_id)
+        if peers:
+            peers.pop(ws, None)
+            if not peers:
+                self._workspace_clients.pop(repo_id, None)
+        await self.broadcast_presence(repo_id)
+
+    def get_online_humans(self, repo_id: str) -> list[dict[str, Any]]:
+        peers = self._workspace_clients.get(repo_id, {})
+        by_handle: dict[str, dict[str, Any]] = {}
+        for meta in peers.values():
+            handle = str(meta.get("handle") or "me")
+            by_handle[handle] = {
+                "id": str(meta.get("user_id") or handle),
+                "handle": handle,
+                "name": str(meta.get("display_name") or handle),
+                "color": str(meta.get("color") or "#3b82f6"),
+                "active_file": meta.get("active_file"),
+                "active_tab": meta.get("active_tab"),
+            }
+        return list(by_handle.values())
+
+    async def broadcast_presence(self, repo_id: str) -> None:
+        await self.broadcast_workspace_event(
+            repo_id,
+            "presence",
+            {"users": self.get_online_humans(repo_id)},
+        )
+
+    async def broadcast_workspace_event(
+        self, repo_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        peers = list(self._workspace_clients.get(repo_id, {}).keys())
+        if not peers:
+            return
+        message = {"type": event_type, "repo_id": repo_id, **payload}
+        stale: list[WebSocket] = []
+        for ws in peers:
+            try:
+                await ws.send_json(message)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            rec = self._workspace_clients.get(repo_id)
+            if rec:
+                rec.pop(ws, None)
+
+    def broadcast_workspace_event_threadsafe(
+        self, repo_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.broadcast_workspace_event(repo_id, event_type, payload), loop
+            )
+        except RuntimeError:
+            pass
+
+    # --- Yjs CRDT File Room Management ---
+
+    def get_or_open_room(self, repo: Any, rel_path: str) -> YjsDocRoom:
+        from .routers.deps import resolve_safe_source_path
+
+        rel_posix, abs_path = resolve_safe_source_path(repo, rel_path)
+        key = (repo.id, rel_posix)
+        room = self._rooms.get(key)
+        if room is None:
+            room = YjsDocRoom(repo_id=repo.id, rel_path=rel_posix, file_path=abs_path)
+            room.load_from_disk()
+            self._rooms[key] = room
+        return room
+
+    def flush_repo_rooms_sync(self, repo_id: str) -> int:
+        """Synchronously flush any dirty CRDT buffers to disk (e.g. right before LaTeX compile)."""
+        flushed = 0
+        for (rid, _), room in list(self._rooms.items()):
+            if rid == repo_id and room.flush_to_disk_sync():
+                flushed += 1
+        return flushed
+
+    def _schedule_flush(self, room: YjsDocRoom) -> None:
+        if room.flush_task and not room.flush_task.done():
+            room.flush_task.cancel()
+
+        async def _delayed() -> None:
+            try:
+                await asyncio.sleep(self.FLUSH_DEBOUNCE_SECONDS)
+                room.flush_to_disk_sync()
+            except asyncio.CancelledError:
+                pass
+
+        room.flush_task = asyncio.create_task(_delayed())
+
+    async def handle_yjs_connection(
+        self,
+        ws: WebSocket,
+        repo: Any,
+        rel_path: str,
+        *,
+        user_meta: dict[str, Any],
+        can_edit: bool = True,
+    ) -> None:
+        self._capture_loop()
+        room = self.get_or_open_room(repo, rel_path)
+        room.clients[ws] = {**user_meta, "can_edit": can_edit}
+
+        try:
+            # Initial Yjs sync handshake: send server SyncStep1 + existing peer awareness
+            await ws.send_bytes(encode_sync_step1(room.doc.get_state()))
+            for peer_ws, aw_bytes in list(room.awareness_by_client.items()):
+                if peer_ws is not ws:
+                    try:
+                        await ws.send_bytes(encode_awareness(aw_bytes))
+                    except Exception:
+                        pass
+
+            while True:
+                data = await ws.receive_bytes()
+                if not data:
+                    continue
+                try:
+                    msg_type, offset = read_varuint(data, 0)
+                except ValueError:
+                    continue
+
+                if msg_type == MSG_SYNC:
+                    try:
+                        sync_type, offset = read_varuint(data, offset)
+                        payload, _ = read_varbytes(data, offset)
+                    except ValueError:
+                        continue
+
+                    if sync_type == SYNC_STEP1:
+                        diff = room.doc.get_update(payload)
+                        await ws.send_bytes(encode_sync_step2(diff))
+                    elif sync_type in (SYNC_STEP2, SYNC_UPDATE):
+                        if not can_edit:
+                            # Read-only commenters cannot mutate CRDT content
+                            continue
+                        try:
+                            room.doc.apply_update(payload)
+                        except Exception:
+                            continue
+                        room.dirty = True
+                        room.last_updated = time.time()
+                        self._schedule_flush(room)
+                        await self._broadcast_bytes(
+                            room, encode_sync_update(payload), exclude=ws
+                        )
+
+                elif msg_type == MSG_AWARENESS:
+                    try:
+                        aw_payload, _ = read_varbytes(data, offset)
+                    except ValueError:
+                        continue
+                    room.awareness_by_client[ws] = aw_payload
+                    await self._broadcast_bytes(
+                        room, encode_awareness(aw_payload), exclude=ws
+                    )
+        finally:
+            room.clients.pop(ws, None)
+            room.awareness_by_client.pop(ws, None)
+            if not room.clients:
+                if room.flush_task and not room.flush_task.done():
+                    room.flush_task.cancel()
+                room.flush_to_disk_sync()
+                self._rooms.pop((room.repo_id, room.rel_path), None)
+
+    async def _broadcast_bytes(
+        self, room: YjsDocRoom, frame: bytes, exclude: WebSocket | None = None
+    ) -> None:
+        stale: list[WebSocket] = []
+        for peer in list(room.clients.keys()):
+            if peer is exclude:
+                continue
+            try:
+                await peer.send_bytes(frame)
+            except Exception:
+                stale.append(peer)
+        for peer in stale:
+            room.clients.pop(peer, None)
+            room.awareness_by_client.pop(peer, None)
+
+    async def sync_external_text(
+        self, repo_id: str, rel_path: str, new_text: str
+    ) -> None:
+        """Apply an out-of-band file change (e.g. PR Apply / Undo / PUT /file) cleanly into an open Yjs room."""
+        room = self._rooms.get((repo_id, rel_path))
+        if room is None:
+            return
+        ytext = room.ytext()
+        current = str(ytext)
+        if current == new_text:
+            room.last_disk_text = new_text
+            room.dirty = False
+            return
+
+        sv_before = room.doc.get_state()
+        start, del_count, insert_text = _minimal_splice_bounds(current, new_text)
+        with room.doc.transaction():
+            if del_count > 0:
+                del ytext[start : start + del_count]
+            if insert_text:
+                ytext.insert(start, insert_text)
+        update = room.doc.get_update(sv_before)
+        room.last_disk_text = new_text
+        room.dirty = False
+        room.last_updated = time.time()
+        await self._broadcast_bytes(room, encode_sync_update(update))
+
+    def sync_external_text_threadsafe(
+        self, repo_id: str, rel_path: str, new_text: str
+    ) -> None:
+        room = self._rooms.get((repo_id, rel_path))
+        if room is None:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.sync_external_text(repo_id, rel_path, new_text), loop
+            )
+        except RuntimeError:
+            pass
