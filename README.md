@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Local-First & Lab Server](https://img.shields.io/badge/Mode-Local--First%20%2B%20Lab%20Server-47A141.svg)](docs/multiplayer-server.md)
-[![Open Agent](https://img.shields.io/badge/Open%20Agent-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](docs/open-agent.md)
+[![Open Agent](https://img.shields.io/badge/Open%20Agent-Gemini%20CLI%20%C2%B7%20Antigravity%20%C2%B7%20Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor-8B5CF6.svg)](docs/open-agent.md)
 
 **English** · [**简体中文**](README.zh-CN.md) · [**Docs Wiki**](docs/README.md) · [**Architecture**](docs/ARCHITECTURE.md) · [**Contributing**](CONTRIBUTING.md)
 
@@ -102,9 +102,10 @@ bash scripts/deploy_lab_server.sh <ssh-host> --bind-host <server-ip> --port 8789
 
 ### 3. Connect Your AI Agent (Open Agent)
 ```bash
-paperops connect claude        # Claude Code (stdio MCP, 10 tools)
+paperops connect gemini-cli    # Gemini CLI (stdio MCP + GEMINI.md)
+paperops connect antigravity --install  # Antigravity Skill + live watch
+paperops connect claude-code   # Claude Code (stdio MCP, 10 tools)
 paperops connect cursor        # Cursor (.cursor/mcp.json + rule)
-paperops connect codex         # Codex CLI
 paperops watch --repo my-paper # Live <50ms single-conversation listener
 ```
 

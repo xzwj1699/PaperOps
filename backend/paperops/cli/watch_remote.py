@@ -329,6 +329,22 @@ args = ["mcp"]
 #   "开启 PaperOps 监听"  (or "Start PaperOps live watch")
 # Antigravity will auto-check the daemon, register the repo, and run `paperops watch` in the background.
 """,
+    "gemini-cli": """# === PaperOps + Gemini CLI (MCP stdio + GEMINI.md) ===
+# 1. Register the built-in stdio MCP server:
+gemini mcp add paperops paperops mcp
+
+# Or add to ~/.gemini/settings.json (template in integrations/gemini-cli/settings.json):
+{
+  "mcpServers": {
+    "paperops": {
+      "command": "paperops",
+      "args": ["mcp"]
+    }
+  }
+}
+
+# 2. Copy `integrations/gemini-cli/GEMINI.md` into your paper workspace or ~/.gemini/GEMINI.md.
+""",
 }
 
 
@@ -336,7 +352,7 @@ args = ["mcp"]
 @click.argument(
     "client",
     type=click.Choice(
-        ["list", "claude-code", "cursor", "codex", "opencode", "antigravity"]
+        ["list", "claude-code", "cursor", "codex", "gemini-cli", "opencode", "antigravity"]
     ),
     default="list",
 )
@@ -353,6 +369,7 @@ def connect_cmd(client: str, install: bool) -> None:
         table.add_column("Transport")
         table.add_column("Quick Command")
         table.add_row("claude-code", "MCP stdio", "claude mcp add paperops -- paperops mcp")
+        table.add_row("gemini-cli", "MCP stdio", "gemini mcp add paperops paperops mcp")
         table.add_row("cursor", "MCP stdio", "Add paperops to .cursor/mcp.json")
         table.add_row("codex", "MCP / CLI", r"Configure \[mcp_servers.paperops] or AGENTS.md")
         table.add_row("opencode", "MCP / CLI", "Add paperops local MCP in opencode.json")
@@ -363,7 +380,7 @@ def connect_cmd(client: str, install: bool) -> None:
 
     click.echo(_CONNECT_SNIPPETS[client])
     if client == "antigravity" and install:
-        repo_skill = Path(__file__).resolve().parents[2] / "skills" / "paperops" / "SKILL.md"
+        repo_skill = Path(__file__).resolve().parents[3] / "skills" / "paperops" / "SKILL.md"
         if not repo_skill.is_file():
             raise click.ClickException(
                 f"Skill template not found at {repo_skill}. Clone the PaperOps repo to install locally."

@@ -9,7 +9,8 @@ PaperOps is **agent-agnostic** — bring **Claude Code**, **Cursor**, **Codex CL
 Generate ready-to-paste setup config for your preferred agent:
 
 ```bash
-paperops connect claude      # Claude Code (`claude mcp add paperops -- paperops mcp`)
+paperops connect claude-code # Claude Code (`claude mcp add paperops -- paperops mcp`)
+paperops connect gemini-cli  # Gemini CLI (`gemini mcp add paperops paperops mcp`)
 paperops connect cursor      # Cursor (.cursor/mcp.json + .cursor/rules/)
 paperops connect codex       # Codex CLI
 paperops connect opencode    # OpenCode

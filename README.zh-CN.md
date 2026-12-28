@@ -12,7 +12,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![本地优先 & 实验室多人版](https://img.shields.io/badge/%E9%83%A8%E7%BD%B2-%E6%9C%AC%E5%9C%B0%E5%8D%95%E4%BA%BA%20%2B%20%E5%AE%9E%E9%AA%8C%E5%AE%A4%E5%A4%9A%E4%BA%BA%E7%89%88-47A141.svg)](docs/multiplayer-server.md)
-[![Open Agent](https://img.shields.io/badge/Open%20Agent-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-8B5CF6.svg)](docs/open-agent.md)
+[![Open Agent](https://img.shields.io/badge/Open%20Agent-Gemini%20CLI%20%C2%B7%20Antigravity%20%C2%B7%20Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor-8B5CF6.svg)](docs/open-agent.md)
 
 [**English**](README.md) · **简体中文** · [**文档 Wiki**](docs/README.md) · [**系统架构**](docs/ARCHITECTURE.md) · [**参与贡献**](CONTRIBUTING.md)
 
@@ -102,9 +102,10 @@ bash scripts/deploy_lab_server.sh <ssh-host> --bind-host <server-ip> --port 8789
 
 ### 3. 接入你常用的 AI Agent（Open Agent）
 ```bash
-paperops connect claude        # Claude Code (标准 stdio MCP, 10 工具)
+paperops connect gemini-cli    # Gemini CLI (标准 stdio MCP + GEMINI.md)
+paperops connect antigravity --install  # Antigravity Skill + 实时监听
+paperops connect claude-code   # Claude Code (标准 stdio MCP, 10 工具)
 paperops connect cursor        # Cursor (.cursor/mcp.json + 规则)
-paperops connect codex         # Codex CLI
 paperops watch --repo my-paper # 实时监听（<50ms 唤醒，支持多 Agent @路由）
 ```
 
