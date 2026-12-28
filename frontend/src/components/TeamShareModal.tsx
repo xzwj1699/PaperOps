@@ -6,6 +6,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  RefreshCw,
   Trash2,
   Users,
   X,
@@ -46,8 +47,7 @@ export function TeamShareModal({
   const [tokens, setTokens] = useState<PersonalToken[]>([])
   const [loading, setLoading] = useState(false)
 
-  const [inviteRole, setInviteRole] = useState<RepoMemberRole>('editor')
-  const [creatingInvite, setCreatingInvite] = useState(false)
+  const [busyInviteRole, setBusyInviteRole] = useState<RepoMemberRole | null>(null)
   const [copiedCode, setCopiedCode] = useState<string | null>(null)
 
   const [tokenLabel, setTokenLabel] = useState('')
@@ -101,31 +101,74 @@ export function TeamShareModal({
   const serverOrigin = window.location.origin
   const buildInviteUrl = (code: string) => `${serverOrigin}/invite/${code}`
 
-  const handleCreateInvite = async () => {
+  const editorInvites = invites.filter((inv) => inv.project_role === 'editor')
+  const commenterInvites = invites.filter((inv) => inv.project_role === 'commenter')
+  const editorInvite = editorInvites[0] ?? null
+  const commenterInvite = commenterInvites[0] ?? null
+
+  const handleEnableOrResetInvite = async (
+    role: 'editor' | 'commenter',
+    resetExisting: boolean,
+  ) => {
     if (!repoId) return
-    setCreatingInvite(true)
+    setBusyInviteRole(role)
     try {
+      const existingForRole = invites.filter((inv) => inv.project_role === role)
+      if (resetExisting && existingForRole.length > 0) {
+        await Promise.all(existingForRole.map((inv) => api.revokeInvite(inv.code)))
+      }
       const inv = await api.createRepoInvite(repoId, {
-        project_role: inviteRole,
-        max_uses: 20,
-        expires_hours: 168,
+        project_role: role,
+        max_uses: 50,
+        expires_hours: 720,
       })
-      setInvites((prev) => [inv, ...prev])
+      setInvites((prev) => [
+        inv,
+        ...prev.filter((x) => x.project_role !== role),
+      ])
       await copyToClipboard(buildInviteUrl(inv.code))
       setCopiedCode(inv.code)
       onToast?.(
         'success',
-        lang === 'en' ? 'Invite link created & copied' : '已生成并复制邀请链接',
+        resetExisting
+          ? lang === 'en'
+            ? 'Share link reset & copied'
+            : '已重置并复制新链接'
+          : lang === 'en'
+            ? 'Share link enabled & copied'
+            : '已开启并复制分享链接',
       )
       setTimeout(() => setCopiedCode(null), 2000)
     } catch (err) {
       onToast?.(
         'error',
-        lang === 'en' ? 'Failed to create invite' : '生成邀请链接失败',
+        lang === 'en' ? 'Failed to update share link' : '更新分享链接失败',
         err instanceof Error ? err.message : undefined,
       )
     } finally {
-      setCreatingInvite(false)
+      setBusyInviteRole(null)
+    }
+  }
+
+  const handleDisableInvite = async (role: 'editor' | 'commenter') => {
+    const existingForRole = invites.filter((inv) => inv.project_role === role)
+    if (existingForRole.length === 0) return
+    setBusyInviteRole(role)
+    try {
+      await Promise.all(existingForRole.map((inv) => api.revokeInvite(inv.code)))
+      setInvites((prev) => prev.filter((x) => x.project_role !== role))
+      onToast?.(
+        'info',
+        lang === 'en' ? 'Share link turned off' : '已关闭该分享链接',
+      )
+    } catch (err) {
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to disable link' : '关闭分享链接失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setBusyInviteRole(null)
     }
   }
 
@@ -220,96 +263,122 @@ export function TeamShareModal({
             </div>
           ) : tab === 'members' ? (
             <>
-              {/* Invite Link Generator */}
+              {/* Overleaf-style Link Sharing (Fixed Editor & Reviewer Slots) */}
               {canManage && repoId && (
                 <div className="space-y-2.5 rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-canvas)] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-medium text-[var(--po-text-primary)]">
-                      {lang === 'en'
-                        ? `Invite collaborators to ${repoName || 'this paper'}`
-                        : `邀请同学或导师加入《${repoName || '当前论文'}》`}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <CustomSelect<RepoMemberRole>
-                        size="xs"
-                        value={inviteRole}
-                        onChange={setInviteRole}
-                        options={[
-                          {
-                            value: 'editor',
-                            label: lang === 'en' ? 'Editor' : '编辑者',
-                          },
-                          {
-                            value: 'commenter',
-                            label: lang === 'en' ? 'Reviewer / Advisor' : '审阅批注（只读）',
-                          },
-                        ]}
-                        menuMinWidth={150}
-                      />
-                      <button
-                        type="button"
-                        disabled={creatingInvite}
-                        onClick={() => void handleCreateInvite()}
-                        className="inline-flex items-center gap-1 rounded-md bg-[#47A141] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
-                      >
-                        {creatingInvite ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Link2 className="h-3 w-3" />
-                        )}
-                        {lang === 'en' ? 'Generate & Copy Link' : '生成并复制邀请链接'}
-                      </button>
-                    </div>
+                  <div className="font-medium text-[var(--po-text-primary)]">
+                    {lang === 'en'
+                      ? `Link sharing for "${repoName || 'this paper'}"`
+                      : `《${repoName || '当前论文'}》链接分享`}
                   </div>
 
-                  {invites.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      {invites.map((inv) => (
-                        <div
-                          key={inv.code}
-                          className="flex items-center justify-between gap-2 rounded-md border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-2.5 py-1.5"
-                        >
-                          <div className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--po-text-secondary)]">
-                            {buildInviteUrl(inv.code)}
+                  {(
+                    [
+                      {
+                        role: 'editor' as const,
+                        inv: editorInvite,
+                        title: lang === 'en' ? 'Edit link' : '编辑者链接',
+                        desc:
+                          lang === 'en'
+                            ? 'Can co-edit LaTeX, compile, and apply PRs'
+                            : '可实时协同编辑与采纳提案',
+                      },
+                      {
+                        role: 'commenter' as const,
+                        inv: commenterInvite,
+                        title: lang === 'en' ? 'Review link' : '审阅者链接',
+                        desc:
+                          lang === 'en'
+                            ? 'Read-only PDF & LaTeX, can leave comments'
+                            : '只读查看，可划词批注与讨论',
+                      },
+                    ] as const
+                  ).map(({ role, inv, title, desc }) => {
+                    const isBusy = busyInviteRole === role
+                    return (
+                      <div
+                        key={role}
+                        className="space-y-2 rounded-md border border-[var(--po-border)] bg-[var(--po-bg-surface)] p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-medium text-[var(--po-text-primary)]">
+                              {title}
+                            </span>
+                            <span className="ml-2 text-[11px] text-[var(--po-text-muted)]">
+                              {desc}
+                            </span>
                           </div>
-                          <span className="shrink-0 rounded bg-[var(--po-bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--po-text-muted)]">
-                            {inv.project_role === 'editor'
-                              ? lang === 'en'
-                                ? 'Editor'
-                                : '编辑者'
-                              : lang === 'en'
-                                ? 'Reviewer'
-                                : '审阅'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await copyToClipboard(buildInviteUrl(inv.code))
-                              setCopiedCode(inv.code)
-                              setTimeout(() => setCopiedCode(null), 1800)
-                            }}
-                            className="rounded p-1 text-[var(--po-text-muted)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
-                          >
-                            {copiedCode === inv.code ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.revokeInvite(inv.code)
-                              setInvites((prev) => prev.filter((x) => x.code !== inv.code))
-                            }}
-                            className="rounded p-1 text-[var(--po-text-muted)] hover:bg-red-500/15 hover:text-red-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {!inv && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleEnableOrResetInvite(role, false)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#47A141] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Link2 className="h-3 w-3" />
+                              )}
+                              {lang === 'en' ? 'Turn on & copy' : '开启并复制'}
+                            </button>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  )}
+
+                        {inv && (
+                          <div className="flex items-center gap-1.5">
+                            <div className="min-w-0 flex-1 truncate rounded border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2.5 py-1 font-mono text-[11px] text-[var(--po-text-secondary)]">
+                              {buildInviteUrl(inv.code)}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await copyToClipboard(buildInviteUrl(inv.code))
+                                setCopiedCode(inv.code)
+                                setTimeout(() => setCopiedCode(null), 1800)
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#47A141] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3d8d38]"
+                            >
+                              {copiedCode === inv.code ? (
+                                <>
+                                  <Check className="h-3 w-3" />
+                                  {lang === 'en' ? 'Copied' : '已复制'}
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  {lang === 'en' ? 'Copy' : '复制'}
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              title={lang === 'en' ? 'Reset link' : '重置链接（旧链接失效）'}
+                              onClick={() => void handleEnableOrResetInvite(role, true)}
+                              className="rounded-md border border-[var(--po-border)] p-1 text-[var(--po-text-muted)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)] disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              title={lang === 'en' ? 'Turn off link' : '关闭链接'}
+                              onClick={() => void handleDisableInvite(role)}
+                              className="rounded-md border border-[var(--po-border)] p-1 text-[var(--po-text-muted)] hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-400 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
 
