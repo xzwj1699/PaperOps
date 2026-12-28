@@ -39,6 +39,7 @@ export function createYjsFileSession(opts: {
   user: YjsPeerUser
   onSynced?: (initialText: string, binding: YjsSyncedBinding) => void
   onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void
+  onFatalClose?: (code: number, reason: string) => void
 }): YjsFileSession {
   const makeFreshBinding = (): YjsSyncedBinding => {
     const d = new Y.Doc()
@@ -211,10 +212,15 @@ export function createYjsFileSession(opts: {
       }
     }
 
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       if (destroyed) return
-      isReconnect = true
       opts.onStatusChange?.('disconnected')
+      // Do NOT loop-reconnect on fatal auth/permission/missing-file close codes!
+      if (ev.code === 4401 || ev.code === 4403 || ev.code === 4404) {
+        opts.onFatalClose?.(ev.code, ev.reason || '')
+        return
+      }
+      isReconnect = true
       reconnectTimer = window.setTimeout(connect, 2000)
     }
 

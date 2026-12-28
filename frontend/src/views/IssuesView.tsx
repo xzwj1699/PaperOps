@@ -81,6 +81,8 @@ interface IssuesViewProps {
   sectionFiles?: string[]
   loading: boolean
   pdfPaneOpen?: boolean
+  canEdit?: boolean
+  workspaceMutatedNonce?: number
   agentStatus: AgentStatus | null
   commentsByTarget: Record<string, CommentCountSummary>
   focusIssueId?: string | null
@@ -173,6 +175,8 @@ export function IssuesView({
   sectionFiles = [],
   loading,
   pdfPaneOpen = false,
+  canEdit = true,
+  workspaceMutatedNonce = 0,
   agentStatus,
   commentsByTarget,
   focusIssueId,
@@ -1093,6 +1097,7 @@ export function IssuesView({
                 targetType="issue"
                 targetId={activeIssue.id}
                 agentStatus={agentStatus}
+                workspaceMutatedNonce={workspaceMutatedNonce}
                 onOpenPR={onOpenPR}
                 onCommentsMutated={onCommentsMutated}
                 onAgentAnswered={onAgentAnswered}
@@ -1112,21 +1117,24 @@ export function IssuesView({
                           : `共 ${openPrs.length} 个并行待批提案`}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      disabled={batchBusy !== null}
-                      onClick={() => void onBatchApplyPRs(openPrs.map((p) => p.id), 'plan_a')}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-                    >
-                      <GitMerge className="h-3 w-3" />
-                      {lang === 'en' ? 'Apply All' : '一键全部应用'}
-                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={batchBusy !== null}
+                        onClick={() => void onBatchApplyPRs(openPrs.map((p) => p.id), 'plan_a')}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <GitMerge className="h-3 w-3" />
+                        {lang === 'en' ? 'Apply All' : '一键全部应用'}
+                      </button>
+                    )}
                   </div>
                   {openPrs.map((openPr) => (
                     <InlinePrCard
                       key={openPr.id}
                       pr={openPr}
                       repoId={repoId}
+                      canEdit={canEdit}
                       onOpenPR={onOpenPR}
                       onApplyPR={onApplyPR}
                       onRejectPR={onRejectPR}
@@ -1161,6 +1169,7 @@ export function IssuesView({
                               key={pastPr.id}
                               pr={pastPr}
                               repoId={repoId}
+                              canEdit={canEdit}
                               onOpenPR={onOpenPR}
                               onApplyPR={onApplyPR}
                               onRejectPR={onRejectPR}
@@ -1235,6 +1244,7 @@ export function IssuesView({
                           <InlinePrCard
                             pr={displayedPr}
                             repoId={repoId}
+                            canEdit={canEdit}
                             allVersions={chronologicalPrs}
                             onSelectVersion={(prId) =>
                               setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
@@ -1253,6 +1263,7 @@ export function IssuesView({
                   <InlinePrCard
                     pr={displayedPr}
                     repoId={repoId}
+                    canEdit={canEdit}
                     allVersions={chronologicalPrs}
                     onSelectVersion={(prId) =>
                       setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
@@ -1411,6 +1422,7 @@ export function IssuesView({
               targetType="pr"
               targetId={pr.id}
               agentStatus={agentStatus}
+              workspaceMutatedNonce={workspaceMutatedNonce}
               onOpenPR={onOpenPR}
               onCommentsMutated={onCommentsMutated}
               onAgentAnswered={onAgentAnswered}
@@ -1421,6 +1433,7 @@ export function IssuesView({
             <InlinePrCard
               pr={pr}
               repoId={repoId}
+              canEdit={canEdit}
               onOpenPR={onOpenPR}
               onApplyPR={onApplyPR}
               onRejectPR={onRejectPR}
@@ -1901,6 +1914,7 @@ export function IssuesView({
                   <InlinePrCard
                     pr={pr}
                     repoId={repoId}
+                    canEdit={canEdit}
                     onApplyPR={onApplyPR}
                     onRejectPR={onRejectPR}
                     onRevertPR={onRevertPR}

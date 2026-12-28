@@ -80,6 +80,24 @@ class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
+
+function notifyUnauthorizedIfNeeded(path: string, status: number): void {
+  if (
+    status === 401 &&
+    unauthorizedHandler &&
+    !path.startsWith('/api/auth/login') &&
+    !path.startsWith('/api/auth/register') &&
+    !path.startsWith('/api/auth/setup')
+  ) {
+    unauthorizedHandler()
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -90,6 +108,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
 
   if (!res.ok) {
+    notifyUnauthorizedIfNeeded(path, res.status)
     let detail = `HTTP ${res.status}`
     try {
       const data = await res.json()
@@ -736,6 +755,7 @@ export const api = {
       body: form,
     })
     if (!res.ok) {
+      notifyUnauthorizedIfNeeded('/api/repos/import-zip', res.status)
       let detail = `HTTP ${res.status}`
       try {
         const body = await res.json()
@@ -743,7 +763,7 @@ export const api = {
       } catch {
         // ignore
       }
-      throw new Error(detail)
+      throw new ApiError(res.status, detail)
     }
     return res.json()
   },
@@ -850,6 +870,7 @@ export const api = {
       },
     )
     if (!res.ok) {
+      notifyUnauthorizedIfNeeded(`/api/repos/${repoId}/files/upload`, res.status)
       let detail = `HTTP ${res.status}`
       try {
         const data = await res.json()
@@ -1008,6 +1029,7 @@ export const api = {
       },
     )
     if (!res.ok) {
+      notifyUnauthorizedIfNeeded(`/api/repos/${repoId}/export/zip`, res.status)
       let detail = `HTTP ${res.status}`
       try {
         const data = await res.json()

@@ -93,8 +93,10 @@ def generate_invite_code() -> str:
     return secrets.token_urlsafe(12)
 
 
-def extract_request_token(request: Request) -> str | None:
-    """Extract auth token from Authorization header, HttpOnly cookie, or ?token query param."""
+def extract_request_token(
+    request: Request, *, allow_query: bool = False
+) -> str | None:
+    """Extract auth token from Authorization header, HttpOnly cookie, or (opt-in) ?token query param."""
     auth_header = request.headers.get("authorization") or ""
     if auth_header.lower().startswith("bearer "):
         tok = auth_header[7:].strip()
@@ -103,9 +105,10 @@ def extract_request_token(request: Request) -> str | None:
     cookie_tok = request.cookies.get(SESSION_COOKIE_NAME)
     if cookie_tok and cookie_tok.strip():
         return cookie_tok.strip()
-    query_tok = request.query_params.get("token")
-    if query_tok and query_tok.strip():
-        return query_tok.strip()
+    if allow_query:
+        query_tok = request.query_params.get("token")
+        if query_tok and query_tok.strip():
+            return query_tok.strip()
     return None
 
 

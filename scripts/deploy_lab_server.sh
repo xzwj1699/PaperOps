@@ -17,6 +17,7 @@ BIND_HOST="0.0.0.0"
 PORT="8789"
 REMOTE_DIR=""
 PYTHON_BIN="python3.11"
+ALLOW_MAKEFILE="0"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -24,6 +25,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --python) PYTHON_BIN="$2"; shift 2 ;;
+    --allow-makefile) ALLOW_MAKEFILE="1"; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -56,13 +58,14 @@ ssh "${SSH_HOST}" "mkdir -p ${REMOTE_DIR}/wheels ${REMOTE_DIR}/data ${REMOTE_DIR
 scp "${WHEEL_FILE}" "${SSH_HOST}:${REMOTE_DIR}/wheels/${WHEEL_NAME}"
 
 echo "[PaperOps Deploy] 3/4 Installing wheel & configuring PaperOps server on ${SSH_HOST}..."
-ssh "${SSH_HOST}" bash -s -- "${REMOTE_DIR}" "${WHEEL_NAME}" "${BIND_HOST}" "${PORT}" "${PYTHON_BIN}" <<'REMOTE_EOF'
+ssh "${SSH_HOST}" bash -s -- "${REMOTE_DIR}" "${WHEEL_NAME}" "${BIND_HOST}" "${PORT}" "${PYTHON_BIN}" "${ALLOW_MAKEFILE}" <<'REMOTE_EOF'
 set -euo pipefail
 RAW_DIR="$1"
 WHEEL_NAME="$2"
 BIND_HOST="$3"
 PORT="$4"
 PYTHON_BIN="$5"
+ALLOW_MAKEFILE="${6:-0}"
 
 BASE_DIR="$(eval echo "${RAW_DIR}")"
 VENV_DIR="${BASE_DIR}/.venv"
@@ -109,6 +112,11 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>
   fi
 fi
 
+MAKEFILE_FLAG=""
+if [ "${ALLOW_MAKEFILE}" = "1" ]; then
+  MAKEFILE_FLAG="--allow-makefile"
+fi
+
 if [ "${USE_SYSTEMD}" = "1" ]; then
   mkdir -p "$HOME/.config/systemd/user"
   cat > "$HOME/.config/systemd/user/paperops-server.service" <<UNIT
@@ -122,7 +130,8 @@ WorkingDirectory=${BASE_DIR}
 Environment=PAPEROPS_DATA_DIR=${DATA_DIR}
 Environment=PAPEROPS_SERVER_MODE=1
 Environment=PAPEROPS_WORKSPACE_ROOT=${WS_DIR}
-ExecStart=${VENV_DIR}/bin/paperops serve --host ${BIND_HOST} --port ${PORT} --server-mode --workspace-root ${WS_DIR}
+Environment=PAPEROPS_ALLOW_MAKEFILE=${ALLOW_MAKEFILE}
+ExecStart=${VENV_DIR}/bin/paperops serve --host ${BIND_HOST} --port ${PORT} --server-mode --workspace-root ${WS_DIR} ${MAKEFILE_FLAG}
 Restart=always
 RestartSec=3
 
@@ -137,11 +146,13 @@ else
     PAPEROPS_DATA_DIR="${DATA_DIR}" \
     PAPEROPS_SERVER_MODE=1 \
     PAPEROPS_WORKSPACE_ROOT="${WS_DIR}" \
+    PAPEROPS_ALLOW_MAKEFILE="${ALLOW_MAKEFILE}" \
     "${VENV_DIR}/bin/paperops" serve \
       --host "${BIND_HOST}" \
       --port "${PORT}" \
       --server-mode \
       --workspace-root "${WS_DIR}" \
+      ${MAKEFILE_FLAG} \
       >> "${LOG_FILE}" 2>&1 < /dev/null &
   echo $! > "${PID_FILE}"
 fi

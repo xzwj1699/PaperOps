@@ -197,6 +197,7 @@ def create_app(
     *,
     server_mode: bool | None = None,
     workspace_root: Path | str | None = None,
+    allow_makefile: bool | None = None,
 ) -> FastAPI:
     """Create and configure the PaperOps FastAPI application."""
     resolved_server_mode = (
@@ -207,6 +208,11 @@ def create_app(
         if workspace_root is not None
         else (os.environ.get("PAPEROPS_WORKSPACE_ROOT") or None)
     )
+    resolved_allow_makefile = (
+        _env_truthy("PAPEROPS_ALLOW_MAKEFILE")
+        if allow_makefile is None
+        else bool(allow_makefile)
+    )
 
     app = FastAPI(
         title="PaperOps API",
@@ -214,23 +220,31 @@ def create_app(
         description="PR-driven academic paper review, LaTeX/BibTeX/anonymity audit, and real-time collaborative workbench API.",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
+    if resolved_server_mode:
+        raw_origins = (os.environ.get("PAPEROPS_CORS_ORIGINS") or "").strip()
+        cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    else:
+        cors_origins = [
             "http://localhost:5173",
             "http://127.0.0.1:5173",
             "http://localhost:8789",
             "http://127.0.0.1:8789",
-        ],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+        ]
+
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     ctx = AppContext(
         data_dir=data_dir,
         server_mode=resolved_server_mode,
         workspace_root=resolved_ws_root,
+        allow_makefile=resolved_allow_makefile,
     )
     collab_hub = CollabHub(state_dir=ctx.current_data_dir() / "yjs_state")
     ctx.collab_hub = collab_hub

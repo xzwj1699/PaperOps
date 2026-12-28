@@ -38,19 +38,39 @@ from ..tex import compile_repo, discover_tex_environment
 from .deps import (
     ASSET_MEDIA_TYPES,
     MAX_SOURCE_FILE_BYTES,
+    SAFE_MEDIA_HEADERS,
     AppContext,
-    assert_writable_source_ext,
     atomic_write_utf8,
     is_within_root,
     resolve_safe_source_path,
 )
+
+_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+_MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+
+
+async def _read_upload_bounded(uf: UploadFile, max_bytes: int, label: str) -> bytes:
+    buf = bytearray()
+    while True:
+        chunk = await uf.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{label} exceeds {max_bytes // (1024 * 1024)} MB limit.",
+            )
+    return bytes(buf)
 
 
 def build_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/repos/{repo_id}/files")
-    def list_repo_files(repo_id: str) -> dict[str, list[str]]:
+    def list_repo_files(repo_id: str, request: Request) -> dict[str, list[str]]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
         return list_repo_source_files(Path(repo.path), main_tex=repo.main_tex)
 
@@ -67,7 +87,9 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         payload: list[tuple[str, bytes]] = []
         for uf in files:
-            data = await uf.read()
+            data = await _read_upload_bounded(
+                uf, _MAX_UPLOAD_FILE_BYTES, f"File '{uf.filename or 'upload'}'"
+            )
             payload.append((uf.filename or "", data))
 
         try:
@@ -83,6 +105,19 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=413, detail=str(exc)) from exc
         except AssetError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if overwrite:
+            for item in uploaded:
+                fpath = item["path"]
+                try:
+                    full_p = Path(repo.path) / fpath
+                    raw_b = full_p.read_bytes()
+                    if b"\x00" not in raw_b and len(raw_b) <= MAX_SOURCE_FILE_BYTES:
+                        ctx.sync_file_to_collab(repo.id, fpath, raw_b.decode("utf-8"))
+                    else:
+                        ctx.evict_collab_path(repo.id, fpath)
+                except (OSError, UnicodeDecodeError):
+                    ctx.evict_collab_path(repo.id, fpath)
 
         if any(item["path"].lower().endswith(".tex") for item in uploaded):
             store.sync_sections(repo)
@@ -109,35 +144,67 @@ def build_router(ctx: AppContext) -> APIRouter:
                 status_code=400,
                 detail=f"Unsupported image type: {ext or 'none'}",
             )
-        data = await file.read()
+        data = await _read_upload_bounded(file, _MAX_ATTACHMENT_BYTES, "Attachment")
         if not data:
             raise HTTPException(status_code=400, detail="Empty attachment file.")
-        if len(data) > 15 * 1024 * 1024:
-            raise HTTPException(
-                status_code=413, detail="Attachment exceeds 15 MB limit."
-            )
         digest = hashlib.sha256(data).hexdigest()[:12]
         safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem).strip("._") or "preview"
         dest_name = f"{digest}_{safe_stem[:48]}{ext}"
-        attachments_dir = (ctx.current_data_dir() / "attachments").resolve()
+        attachments_root = (ctx.current_data_dir() / "attachments").resolve()
+        attachments_dir = (attachments_root / repo_id).resolve()
+        if not is_within_root(attachments_dir, attachments_root):
+            raise HTTPException(status_code=400, detail="Invalid repository attachment directory.")
         attachments_dir.mkdir(parents=True, exist_ok=True)
         dest_path = (attachments_dir / dest_name).resolve()
         if not is_within_root(dest_path, attachments_dir):
             raise HTTPException(status_code=400, detail="Invalid attachment filename.")
         if not dest_path.exists():
             dest_path.write_bytes(data)
-        url = f"/api/attachments/{dest_name}"
+        url = f"/api/repos/{repo_id}/attachments/{dest_name}"
         return {
             "url": url,
             "filename": dest_name,
             "markdown": f"![{safe_stem}]({url})",
         }
 
+    @router.get("/api/repos/{repo_id}/attachments/{filename}")
+    def get_repo_attachment(
+        repo_id: str, filename: str, request: Request
+    ) -> FileResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        ctx.require_repo(repo_id)
+        if (
+            "/" in filename
+            or "\\" in filename
+            or ".." in filename
+            or Path(filename).name != filename
+        ):
+            raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+        ext = Path(filename).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=403, detail=f"Disallowed file type: {ext or 'none'}"
+            )
+        attachments_dir = (ctx.current_data_dir() / "attachments" / repo_id).resolve()
+        target = (attachments_dir / filename).resolve()
+        if not is_within_root(target, attachments_dir):
+            raise HTTPException(status_code=400, detail="Invalid attachment path.")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        return FileResponse(
+            str(target),
+            media_type=IMAGE_MEDIA_TYPES[ext],
+            headers={"Cache-Control": "private, max-age=3600", **SAFE_MEDIA_HEADERS},
+        )
+
     @router.post("/api/repos/{repo_id}/files/rename")
     def rename_repo_file_endpoint(
-        repo_id: str, body: FileRenameRequest
+        repo_id: str, body: FileRenameRequest, request: Request
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
+        role = ctx.get_effective_repo_role(request, repo_id)
+        can_makefile = (not ctx.server_mode) or (ctx.allow_makefile and role == "owner")
 
         try:
             result = rename_repo_file(
@@ -146,6 +213,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 new_path=body.new_path,
                 main_tex=repo.main_tex,
                 update_references=body.update_references,
+                allow_makefile=can_makefile,
             )
         except AssetNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -154,10 +222,27 @@ def build_router(ctx: AppContext) -> APIRouter:
         except AssetError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        ctx.evict_collab_path(repo.id, result["old_path"])
+        ctx.evict_collab_path(repo.id, result["new_path"])
+        for upd in result.get("updated_files") or []:
+            fpath = upd.get("file")
+            if fpath:
+                try:
+                    ctx.sync_file_to_collab(
+                        repo.id, fpath, (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                    )
+                except OSError:
+                    pass
+
         if result["old_path"].lower().endswith(".tex") or result[
             "new_path"
         ].lower().endswith(".tex"):
             store.sync_sections(repo)
+        ctx.broadcast_workspace_event(
+            repo.id,
+            "workspace_mutated",
+            {"reason": "file_renamed", "old_path": result["old_path"], "new_path": result["new_path"]},
+        )
         return result
 
     @router.delete("/api/repos/{repo_id}/files")
@@ -182,6 +267,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         except AssetError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        ctx.evict_collab_path(repo.id, deleted, recursive=recursive)
         if deleted.lower().endswith(".tex") or recursive:
             store.sync_sections(repo)
         ctx.broadcast_workspace_event(
@@ -193,8 +279,9 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/repos/{repo_id}/files/mkdir")
     def mkdir_repo_folder_endpoint(
-        repo_id: str, body: FileMkdirRequest
+        repo_id: str, body: FileMkdirRequest, request: Request
     ) -> dict[str, str]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         _, repo = ctx.require_repo(repo_id)
         try:
             created = create_repo_folder(repo_path=repo.path, rel_path=body.path)
@@ -202,16 +289,21 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except AssetError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        ctx.broadcast_workspace_event(
+            repo.id, "workspace_mutated", {"reason": "folder_created", "path": created}
+        )
         return {"created": created}
 
     @router.get("/api/repos/{repo_id}/search")
     def search_repo_files(
         repo_id: str,
+        request: Request,
         q: str = Query(default=""),
         case_sensitive: bool = Query(default=False),
         regex: bool = Query(default=False),
         limit: int = Query(default=200, ge=1, le=2000),
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
 
         if not q:
@@ -294,8 +386,10 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/file")
     def read_repo_file(
         repo_id: str,
+        request: Request,
         path: str = Query(..., min_length=1),
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, path)
@@ -338,7 +432,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         store, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, body.path)
-        assert_writable_source_ext(rel_posix)
+        ctx.assert_writable_path(request, repo_id, rel_posix)
         line_count, sha256 = atomic_write_utf8(target, body.content)
         ctx.sync_file_to_collab(repo_id, rel_posix, body.content)
 
@@ -354,6 +448,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 check_only=False,
                 engine="auto",
                 data_dir=ctx.current_data_dir(),
+                allow_makefile=(not ctx.server_mode) or ctx.allow_makefile,
+                sandboxed=ctx.server_mode,
             )
             store.save_compile_report(compile_rep)
             compile_rep = compile_rep.model_copy(
@@ -383,7 +479,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         store, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, body.path)
-        assert_writable_source_ext(rel_posix)
+        ctx.assert_writable_path(request, repo_id, rel_posix)
         if target.exists():
             raise HTTPException(
                 status_code=409, detail=f"File already exists: {rel_posix}"
@@ -392,6 +488,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         line_count, sha256 = atomic_write_utf8(target, body.content)
         if rel_posix.endswith(".tex"):
             store.sync_sections(repo)
+        ctx.broadcast_workspace_event(
+            repo.id, "workspace_mutated", {"reason": "file_created", "path": rel_posix}
+        )
 
         return {
             "created": True,
@@ -403,8 +502,10 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/asset")
     def get_repo_asset(
         repo_id: str,
+        request: Request,
         path: str = Query(..., min_length=1),
     ) -> FileResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
 
         rel_posix, target = resolve_safe_source_path(repo, path)
@@ -424,11 +525,14 @@ def build_router(ctx: AppContext) -> APIRouter:
             headers={
                 "Content-Disposition": "inline",
                 "Cache-Control": "no-cache",
+                **SAFE_MEDIA_HEADERS,
             },
         )
 
     @router.get("/api/attachments/{filename}")
-    def get_attachment(filename: str) -> FileResponse:
+    def get_attachment(filename: str, request: Request) -> FileResponse:
+        if ctx.server_mode:
+            ctx.assert_admin(request)
         if (
             "/" in filename
             or "\\" in filename
@@ -452,19 +556,54 @@ def build_router(ctx: AppContext) -> APIRouter:
         return FileResponse(
             str(target),
             media_type=IMAGE_MEDIA_TYPES[ext],
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={"Cache-Control": "private, max-age=3600", **SAFE_MEDIA_HEADERS},
         )
 
     @router.get("/api/local-image")
     def get_local_image(
+        request: Request,
         path: str = Query(..., min_length=1),
         repo_id: str | None = Query(default=None),
     ) -> FileResponse:
         raw = path.strip()
         if raw.startswith("file://"):
+            if ctx.server_mode:
+                raise HTTPException(
+                    status_code=403,
+                    detail="file:// image paths are disabled in server mode.",
+                )
             raw = raw[7:]
 
         store = ctx.store()
+        if ctx.server_mode:
+            if not repo_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="repo_id is required for image previews in server mode.",
+                )
+            ctx.assert_repo_role(request, repo_id, "commenter")
+            _, repo = ctx.require_repo(repo_id)
+            raw_path = Path(raw).expanduser()
+            if raw_path.is_absolute():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Absolute host image paths are disabled in server mode.",
+                )
+            _, target = resolve_safe_source_path(repo, raw)
+            resolved_ext = target.suffix.lower()
+            if resolved_ext not in ALLOWED_IMAGE_EXTENSIONS:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Disallowed file extension for image preview: {resolved_ext or 'none'}",
+                )
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail="Image file not found.")
+            return FileResponse(
+                str(target),
+                media_type=IMAGE_MEDIA_TYPES[resolved_ext],
+                headers={"Cache-Control": "no-cache", **SAFE_MEDIA_HEADERS},
+            )
+
         raw_path = Path(raw).expanduser()
         if not raw_path.is_absolute() and repo_id:
             repo = store.get_repo(repo_id)
@@ -507,7 +646,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         return FileResponse(
             str(target),
             media_type=IMAGE_MEDIA_TYPES[resolved_ext],
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-cache", **SAFE_MEDIA_HEADERS},
         )
 
     return router

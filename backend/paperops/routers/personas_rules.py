@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from ..models import (
@@ -63,7 +63,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         return list_rule_presets()
 
     @router.post("/api/rules/import")
-    def import_rules_endpoint(body: RulePackImportRequest) -> dict[str, Any]:
+    def import_rules_endpoint(
+        body: RulePackImportRequest, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_admin(request)
         try:
             return import_rule_pack(
                 preset_id=body.preset_id,
@@ -93,7 +96,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.post("/api/rules", response_model=StyleRule)
-    def create_rule(body: RuleCreateRequest) -> StyleRule:
+    def create_rule(body: RuleCreateRequest, request: Request) -> StyleRule:
+        ctx.assert_admin(request)
         resolved_scope = (
             "builtin"
             if body.scope == "builtin"
@@ -112,7 +116,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         return upsert_rule(rule, ctx.current_data_dir())
 
     @router.patch("/api/rules/{rule_id}", response_model=StyleRule)
-    def update_rule(rule_id: str, body: RulePatchRequest) -> StyleRule:
+    def update_rule(
+        rule_id: str, body: RulePatchRequest, request: Request
+    ) -> StyleRule:
+        ctx.assert_admin(request)
         updated = patch_rule(
             rule_id,
             body.model_dump(exclude_none=True),
@@ -123,7 +130,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         return updated
 
     @router.delete("/api/rules/{rule_id}")
-    def remove_rule(rule_id: str) -> dict[str, Any]:
+    def remove_rule(rule_id: str, request: Request) -> dict[str, Any]:
+        ctx.assert_admin(request)
         deleted = delete_rule(rule_id, ctx.current_data_dir())
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Rule not found: {rule_id}")
@@ -137,23 +145,44 @@ def build_router(ctx: AppContext) -> APIRouter:
         repo = ctx.store().get_repo(repo_id)
         return repo.path if repo is not None else None
 
-    def _candidate_repo_paths(repo_id: str | None) -> list[str | None]:
-        explicit = _optional_repo_path(repo_id)
-        if explicit is not None:
-            return [explicit]
+    def _candidate_repo_paths(
+        repo_id: str | None, request: Request, *, for_mutation: bool = False
+    ) -> list[str | None]:
+        if repo_id:
+            ctx.assert_repo_role(request, repo_id, "editor" if for_mutation else "commenter")
+            explicit = _optional_repo_path(repo_id)
+            return [explicit] if explicit is not None else [None]
+        if ctx.server_mode:
+            if for_mutation:
+                ctx.assert_admin(request)
+            return [None]
         return [None, *[r.path for r in ctx.store().list_repos()]]
 
     @router.get("/api/personas", response_model=list[ReviewerPersona])
     def get_personas(
+        request: Request,
         repo_id: str | None = Query(default=None),
     ) -> list[ReviewerPersona]:
+        if repo_id:
+            ctx.assert_repo_role(request, repo_id, "commenter")
         return list_personas(
             data_dir=ctx.current_data_dir(),
             repo_path=_optional_repo_path(repo_id),
         )
 
     @router.post("/api/personas", response_model=ReviewerPersona)
-    def create_persona_endpoint(body: PersonaCreateRequest) -> ReviewerPersona:
+    def create_persona_endpoint(
+        body: PersonaCreateRequest, request: Request
+    ) -> ReviewerPersona:
+        if body.scope == "repo":
+            if not body.repo_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Valid repo_id is required when creating a repo-scoped persona.",
+                )
+            ctx.assert_repo_role(request, body.repo_id, "editor")
+        else:
+            ctx.assert_admin(request)
         repo_path = _optional_repo_path(body.repo_id)
         if body.scope == "repo" and not repo_path:
             raise HTTPException(
@@ -180,7 +209,18 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/api/personas/import", response_model=ReviewerPersona)
-    def import_persona_endpoint(body: PersonaImportRequest) -> ReviewerPersona:
+    def import_persona_endpoint(
+        body: PersonaImportRequest, request: Request
+    ) -> ReviewerPersona:
+        if body.scope == "repo":
+            if not body.repo_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Valid repo_id is required when importing a repo-scoped persona.",
+                )
+            ctx.assert_repo_role(request, body.repo_id, "editor")
+        else:
+            ctx.assert_admin(request)
         repo_path = _optional_repo_path(body.repo_id)
         if body.scope == "repo" and not repo_path:
             raise HTTPException(
@@ -202,13 +242,16 @@ def build_router(ctx: AppContext) -> APIRouter:
     def update_persona_endpoint(
         persona_id: str,
         body: PersonaPatchRequest,
+        request: Request,
         repo_id: str | None = Query(default=None),
     ) -> ReviewerPersona:
         effective_repo_id = body.repo_id or repo_id
         patch_data = body.model_dump(exclude_none=True)
         try:
             updated: ReviewerPersona | None = None
-            for rp in _candidate_repo_paths(effective_repo_id):
+            for rp in _candidate_repo_paths(
+                effective_repo_id, request, for_mutation=True
+            ):
                 updated = update_persona(
                     persona_id=persona_id,
                     patch=patch_data,
@@ -227,11 +270,13 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.delete("/api/personas/{persona_id}")
     def delete_persona_endpoint(
-        persona_id: str, repo_id: str | None = Query(default=None)
+        persona_id: str,
+        request: Request,
+        repo_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
         try:
             deleted = False
-            for rp in _candidate_repo_paths(repo_id):
+            for rp in _candidate_repo_paths(repo_id, request, for_mutation=True):
                 deleted = delete_persona(
                     persona_id=persona_id,
                     data_dir=ctx.current_data_dir(),
@@ -249,10 +294,12 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/personas/{persona_id}/export")
     def export_persona_endpoint(
-        persona_id: str, repo_id: str | None = Query(default=None)
+        persona_id: str,
+        request: Request,
+        repo_id: str | None = Query(default=None),
     ) -> dict[str, str]:
         exported: tuple[str, str] | None = None
-        for rp in _candidate_repo_paths(repo_id):
+        for rp in _candidate_repo_paths(repo_id, request, for_mutation=False):
             exported = export_persona(
                 persona_id=persona_id,
                 data_dir=ctx.current_data_dir(),

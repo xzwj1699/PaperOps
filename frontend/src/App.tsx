@@ -28,7 +28,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
-import { api } from './api/client'
+import { api, setUnauthorizedHandler } from './api/client'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
@@ -213,6 +213,11 @@ export default function App() {
   const workspaceWsRef = useRef<WebSocket | null>(null)
   const activeWriteFileRef = useRef<string | null>(null)
   const activeWriteLineRef = useRef<number | null>(null)
+  const activeTabRef = useRef<NavTab>(activeTab)
+  activeTabRef.current = activeTab
+  const activeRepoIdRef = useRef<string | null>(activeRepoId)
+  activeRepoIdRef.current = activeRepoId
+  const [workspaceMutatedNonce, setWorkspaceMutatedNonce] = useState(0)
   const initialInviteCode = useMemo(() => {
     const m = window.location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/)
     return m ? m[1] : null
@@ -295,9 +300,39 @@ export default function App() {
     }
   }, [pushToast])
 
+  const clearSessionWorkspaceState = useCallback(() => {
+    setRepos([])
+    setActiveRepoId(null)
+    setOverview(null)
+    setIssues([])
+    setPrs([])
+    setRepoComments([])
+    setChanges([])
+    setReviewRequests([])
+    setOnlineUsers([])
+    try {
+      localStorage.removeItem(STORAGE_REPO_KEY)
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const handleUnauthorized = useCallback(() => {
+    setAuthStatus((prev) =>
+      prev && prev.server_mode ? { ...prev, authenticated: false, user: null } : prev,
+    )
+    clearSessionWorkspaceState()
+  }, [clearSessionWorkspaceState])
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleUnauthorized)
+    return () => setUnauthorizedHandler(null)
+  }, [handleUnauthorized])
+
   const loadRepoComments = useCallback(async (repoId: string) => {
     try {
       const list = await api.listComments(repoId)
+      if (activeRepoIdRef.current !== repoId) return
       setRepoComments(list)
     } catch {
       // Keep UI resilient if comments endpoint is not yet ready
@@ -317,6 +352,7 @@ export default function App() {
           api.listChanges(repoId).catch(() => [] as ChangeReceipt[]),
           api.listReviewRequests(repoId).catch(() => [] as ReviewRequest[]),
         ])
+        if (activeRepoIdRef.current !== repoId) return
         setOverview(ov)
         setIssues(iss)
         setPrs(prList)
@@ -324,11 +360,12 @@ export default function App() {
         setChanges(chgList)
         setReviewRequests(revReqs)
       } catch (err) {
+        if (activeRepoIdRef.current !== repoId) return
         if (!silent) {
           pushToast('error', '加载仓库数据失败', err instanceof Error ? err.message : undefined)
         }
       } finally {
-        if (!silent) setLoadingRepoData(false)
+        if (!silent && activeRepoIdRef.current === repoId) setLoadingRepoData(false)
       }
     },
     [pushToast],
@@ -473,7 +510,7 @@ export default function App() {
         ws.send(
           JSON.stringify({
             type: 'presence_update',
-            active_tab: activeTab,
+            active_tab: activeTabRef.current,
             active_file: activeWriteFileRef.current,
             active_line: activeWriteLineRef.current,
           }),
@@ -485,19 +522,29 @@ export default function App() {
           if (msg.type === 'presence' && Array.isArray(msg.users)) {
             setOnlineUsers(msg.users)
           } else if (msg.type === 'workspace_mutated') {
+            setWorkspaceMutatedNonce((n) => n + 1)
             void loadRepoWorkspace(activeRepoId, { silent: true })
           } else if (msg.type === 'compile_finished') {
             void loadRepoWorkspace(activeRepoId, { silent: true })
-            setPdfNonce((n) => n + 1)
+            if (msg.ok !== false) {
+              setPdfNonce((n) => n + 1)
+            }
           }
         } catch {
           // ignore
         }
       }
-      ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = window.setTimeout(connect, 2500)
+      ws.onclose = (ev) => {
+        if (closed) return
+        if (ev.code === 4401) {
+          handleUnauthorized()
+          return
         }
+        if (ev.code === 4403 || ev.code === 4404) {
+          void loadRepos()
+          return
+        }
+        reconnectTimer = window.setTimeout(connect, 2500)
       }
     }
     connect()
@@ -801,6 +848,25 @@ export default function App() {
       }
     },
     [activeRepoId, loadRepoWorkspace],
+  )
+
+  const handleWriteActiveFileChange = useCallback(
+    (file: string | null, line?: number | null) => {
+      activeWriteFileRef.current = file
+      activeWriteLineRef.current = line ?? null
+      const ws = workspaceWsRef.current
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'presence_update',
+            active_tab: 'write',
+            active_file: file,
+            active_line: line ?? null,
+          }),
+        )
+      }
+    },
+    [],
   )
 
   const handleEditSourceFromPdf = useCallback((file: string, line: number) => {
@@ -1593,7 +1659,10 @@ export default function App() {
                   <FolderGit2 className="h-3.5 w-3.5" />
                   {t('sidebar.repos')}
                 </span>
-                {activeRepo && (
+                {activeRepo &&
+                  (!isServerMode ||
+                    authStatus?.user?.role === 'admin' ||
+                    (activeRepo.repo_role ?? overview?.repo?.repo_role) === 'owner') && (
                   <button
                     type="button"
                     onClick={() => void handleDeleteRepo()}
@@ -1711,10 +1780,15 @@ export default function App() {
                   type="button"
                   title={lang === 'en' ? 'Sign out' : '退出登录'}
                   onClick={async () => {
-                    await api.logout()
+                    try {
+                      await api.logout()
+                    } catch {
+                      // ignore
+                    }
                     setAuthStatus((prev) =>
                       prev ? { ...prev, authenticated: false, user: null } : null,
                     )
+                    clearSessionWorkspaceState()
                   }}
                   className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-red-300"
                 >
@@ -2063,32 +2137,36 @@ export default function App() {
 
             {/* Compile & PDF Status Group */}
             <div className="flex items-center overflow-hidden rounded-md border border-[#30363d] bg-[#21262d]">
-              <button
-                type="button"
-                disabled={!activeRepoId || compiling}
-                onClick={() => void handleCompile()}
-                title={
-                  compile
-                    ? lang === 'en'
-                      ? `${compile.pages != null ? `${compile.pages} pages` : '? pages'} · ${compile.overfull_count} overfull${compile.ok ? '' : ' · Compile failed'}`
-                      : `${compile.pages != null ? `${compile.pages} 页` : '? 页'} · ${compile.overfull_count} 处溢出${compile.ok ? '' : ' · 编译失败'}`
-                    : undefined
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
-              >
-                {compiling ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-400" />
-                ) : (
-                  <Hammer className="h-3.5 w-3.5 text-purple-400" />
-                )}
-                {t('topbar.compile')}
-                {compile && !compile.ok && (
-                  <span
-                    aria-label="Compile failed"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
-                  />
-                )}
-              </button>
+              {(!isServerMode ||
+                authStatus?.user?.role === 'admin' ||
+                (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter') && (
+                <button
+                  type="button"
+                  disabled={!activeRepoId || compiling}
+                  onClick={() => void handleCompile()}
+                  title={
+                    compile
+                      ? lang === 'en'
+                        ? `${compile.pages != null ? `${compile.pages} pages` : '? pages'} · ${compile.overfull_count} overfull${compile.ok ? '' : ' · Compile failed'}`
+                        : `${compile.pages != null ? `${compile.pages} 页` : '? 页'} · ${compile.overfull_count} 处溢出${compile.ok ? '' : ' · 编译失败'}`
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
+                >
+                  {compiling ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-400" />
+                  ) : (
+                    <Hammer className="h-3.5 w-3.5 text-purple-400" />
+                  )}
+                  {t('topbar.compile')}
+                  {compile && !compile.ok && (
+                    <span
+                      aria-label="Compile failed"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
+                    />
+                  )}
+                </button>
+              )}
 
               {!showRightPdfPane && compile?.pdf_path && (
                 <button
@@ -2257,26 +2335,19 @@ export default function App() {
                 compile={compile}
                 pdfPaneOpen={showRightPdfPane}
                 serverMode={isServerMode}
+                canEdit={
+                  !isServerMode ||
+                  authStatus?.user?.role === 'admin' ||
+                  (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter'
+                }
+                workspaceMutatedNonce={workspaceMutatedNonce}
                 currentUser={authStatus?.user ?? null}
                 jumpTarget={writeJumpTarget}
                 externalReloadSignal={writeReloadSignal}
                 locatePdfSignal={locatePdfSignal}
                 onLocatingPdfChange={setLocatingPdf}
-                onActiveFileChange={(file, line) => {
-                  activeWriteFileRef.current = file
-                  activeWriteLineRef.current = line ?? null
-                  const ws = workspaceWsRef.current
-                  if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(
-                      JSON.stringify({
-                        type: 'presence_update',
-                        active_tab: 'write',
-                        active_file: file,
-                        active_line: line ?? null,
-                      }),
-                    )
-                  }
-                }}
+                onActiveFileChange={handleWriteActiveFileChange}
+                onUnauthorized={handleUnauthorized}
                 onClearJumpTarget={() => setWriteJumpTarget(null)}
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
@@ -2301,6 +2372,12 @@ export default function App() {
                 sectionFiles={overviewSectionFiles}
                 loading={loadingRepoData}
                 pdfPaneOpen={showRightPdfPane}
+                canEdit={
+                  !isServerMode ||
+                  authStatus?.user?.role === 'admin' ||
+                  (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter'
+                }
+                workspaceMutatedNonce={workspaceMutatedNonce}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
                 focusIssueId={focusIssueId}

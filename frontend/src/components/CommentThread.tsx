@@ -32,6 +32,7 @@ interface CommentThreadProps {
   targetType: CommentTargetType
   targetId: string
   agentStatus: AgentStatus | null
+  workspaceMutatedNonce?: number
   onOpenPR?: (prId: string) => void
   onCommentsMutated?: () => void
   onAgentAnswered?: (hasLinkedPr: boolean) => void
@@ -138,6 +139,7 @@ export function CommentThread({
   targetType,
   targetId,
   agentStatus,
+  workspaceMutatedNonce = 0,
   onOpenPR,
   onCommentsMutated,
   onAgentAnswered,
@@ -147,6 +149,10 @@ export function CommentThread({
   const { lang, t } = useI18n()
   const [comments, setComments] = useState<ReviewComment[]>([])
   const [loading, setLoading] = useState(true)
+  const fetchSeqRef = useRef<number>(0)
+  const seenAgentIdsRef = useRef<Set<string>>(new Set())
+  const langRef = useRef(lang)
+  langRef.current = lang
   const [body, setBody] = useState('')
   const [requestProposal, setRequestProposal] = useState(false)
   const [recipient, setRecipient] = useState<string>('none')
@@ -347,12 +353,14 @@ export function CommentThread({
 
   const fetchComments = useCallback(
     async (silent = false) => {
+      const seq = ++fetchSeqRef.current
       if (!silent) setLoading(true)
       try {
         const list = await api.listComments(repoId, {
           target_type: targetType,
           target_id: targetId,
         })
+        if (fetchSeqRef.current !== seq) return
         setComments(list)
 
         const linkedPrIds = Array.from(
@@ -367,39 +375,48 @@ export function CommentThread({
         }
 
         const hasPendingNow = list.some((c) => c.status === 'pending')
-        const hasNewReply =
-          list.length > prevCountRef.current && list.some((c) => c.author === 'agent')
-        if (hadPendingRef.current && (!hasPendingNow || hasNewReply)) {
+        const agentIds = list.filter((c) => c.author === 'agent').map((c) => c.id)
+        const hasNewAgentReply = agentIds.some((id) => !seenAgentIdsRef.current.has(id))
+        if (hadPendingRef.current && (!hasPendingNow || hasNewAgentReply)) {
           const hasLinkedPr = list.some((c) => Boolean(c.linked_pr_id))
           onAgentAnswered?.(hasLinkedPr)
           onCommentsMutated?.()
         }
+        seenAgentIdsRef.current = new Set(agentIds)
         hadPendingRef.current = hasPendingNow
         prevCountRef.current = list.length
       } catch (err) {
+        if (fetchSeqRef.current !== seq) return
         if (!silent) {
           onToast?.(
             'error',
-            lang === 'en' ? 'Failed to load comments' : '加载评论线程失败',
+            langRef.current === 'en' ? 'Failed to load comments' : '加载评论线程失败',
             err instanceof Error ? err.message : undefined,
           )
         }
       } finally {
-        if (!silent) setLoading(false)
+        if (!silent && fetchSeqRef.current === seq) setLoading(false)
       }
     },
-    [lang, onAgentAnswered, onCommentsMutated, onToast, repoId, targetId, targetType],
+    [onAgentAnswered, onCommentsMutated, onToast, repoId, targetId, targetType],
   )
 
   useEffect(() => {
     hadPendingRef.current = false
     prevCountRef.current = 0
+    seenAgentIdsRef.current = new Set()
     userPickedRecipientRef.current = false
     setLastDispatched(false)
     setRequestProposal(false)
     setMentionQuery(null)
     void fetchComments(false)
   }, [fetchComments])
+
+  // Refresh open comment thread immediately when teammates mutate comments/PRs over workspace WS
+  useEffect(() => {
+    if (workspaceMutatedNonce <= 0) return
+    void fetchComments(true)
+  }, [workspaceMutatedNonce, fetchComments])
 
   const pendingComments = comments.filter((c) => c.status === 'pending')
   const hasPending = pendingComments.length > 0

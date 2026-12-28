@@ -708,8 +708,10 @@ def save_attachment(
     data_dir: Path | str,
     src_path: str,
     allowed_roots: list[Path] | None = None,
+    *,
+    repo_id: str | None = None,
 ) -> str:
-    """Validate and copy an image file into {data_dir}/attachments/{uuid12}{ext}, returning its API URL."""
+    """Validate and copy an image file into {data_dir}/attachments/[repo_id/]{uuid12}{ext}, returning its API URL."""
     raw = Path(src_path).expanduser()
     raw_ext = raw.suffix.lower()
     if raw_ext not in ALLOWED_IMAGE_EXTENSIONS:
@@ -729,8 +731,12 @@ def save_attachment(
     if not src.is_file():
         raise ValueError(f"Attachment file does not exist: {src_path}")
     attachments_dir = get_data_dir(data_dir) / "attachments"
+    if repo_id:
+        attachments_dir = attachments_dir / repo_id
     attachments_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid.uuid4().hex[:12]}{ext}"
     dest = attachments_dir / filename
     shutil.copy2(src, dest)
+    if repo_id:
+        return f"/api/repos/{repo_id}/attachments/{filename}"
     return f"/api/attachments/{filename}"

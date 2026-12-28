@@ -79,11 +79,13 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/issues", response_model=list[Issue])
     def list_issues(
         repo_id: str,
+        request: Request,
         source: str | None = Query(default=None),
         severity: str | None = Query(default=None),
         status: str | None = Query(default=None),
         kind: str | None = Query(default=None),
     ) -> list[Issue]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         items = store.list_issues(
             repo_id,
@@ -218,8 +220,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         response_model=DismissByRuleResponse,
     )
     def dismiss_issues_by_rule_endpoint(
-        repo_id: str, body: DismissByRuleRequest
+        repo_id: str, body: DismissByRuleRequest, request: Request
     ) -> DismissByRuleResponse:
+        user = ctx.assert_repo_role(request, repo_id, "editor")
         store, _ = ctx.require_repo(repo_id)
         rule_id = body.rule_id.strip()
         if not rule_id:
@@ -228,8 +231,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         dismissed_count = store.dismiss_issues_by_rule(repo_id, rule_id)
         rule_disabled = False
         if body.disable_rule:
-            patched = patch_rule(rule_id, {"enabled": False}, ctx.current_data_dir())
-            rule_disabled = patched is not None
+            if not ctx.server_mode or (user and user.get("role") == "admin"):
+                patched = patch_rule(rule_id, {"enabled": False}, ctx.current_data_dir())
+                rule_disabled = patched is not None
 
         return DismissByRuleResponse(
             dismissed_count=dismissed_count,
@@ -238,8 +242,15 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.patch("/api/issues/{issue_id}", response_model=Issue)
-    def update_issue(issue_id: str, body: IssuePatchRequest) -> Issue:
-        updated = ctx.store().update_issue(
+    def update_issue(
+        issue_id: str, body: IssuePatchRequest, request: Request
+    ) -> Issue:
+        store = ctx.store()
+        existing = store.get_issue(issue_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Issue not found: {issue_id}")
+        ctx.assert_repo_role(request, existing.repo_id, "editor")
+        updated = store.update_issue(
             issue_id,
             status=body.status,
             severity=body.severity,
@@ -258,13 +269,18 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/prs", response_model=list[PRProposal])
     def list_prs(
         repo_id: str,
+        request: Request,
         status: str | None = Query(default=None),
     ) -> list[PRProposal]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         return store.list_prs(repo_id, status=status or None)
 
     @router.post("/api/repos/{repo_id}/prs", response_model=PRProposal)
-    def create_pr(repo_id: str, body: PRCreateRequest) -> PRProposal:
+    def create_pr(
+        repo_id: str, body: PRCreateRequest, request: Request
+    ) -> PRProposal:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
         if not body.options:
             raise HTTPException(
@@ -294,6 +310,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             primary_line_end = max(first_edits[0].line_start, first_edits[0].line_end)
 
         rel_file, _ = resolve_safe_source_path(repo, primary_raw_file)
+        ctx.assert_writable_path(request, repo_id, rel_file)
 
         file_lines_cache: dict[str, list[str]] = {}
 
@@ -312,6 +329,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 norm_edits: list[PREditHunk] = []
                 for raw_h in opt.edits:
                     h_rel, _ = resolve_safe_source_path(repo, raw_h.file)
+                    ctx.assert_writable_path(request, repo_id, h_rel)
                     h_ls = max(1, raw_h.line_start)
                     h_le = max(h_ls, raw_h.line_end)
                     h_orig = raw_h.original_text or _extract_orig(h_rel, h_ls, h_le)
@@ -393,8 +411,9 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/repos/{repo_id}/prs/batch-apply")
     def batch_apply_prs_endpoint(
-        repo_id: str, body: PRBatchApplyRequest
+        repo_id: str, body: PRBatchApplyRequest, request: Request
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         pr_ids: list[str] = []
@@ -407,7 +426,14 @@ def build_router(ctx: AppContext) -> APIRouter:
         if not pr_ids:
             raise HTTPException(status_code=400, detail="pr_ids must not be empty.")
 
+        option_label: Literal["A", "B"] = (
+            "B" if body.option in ("plan_b", "B") else "A"
+        )
+
         selected_prs: list[PRProposal] = []
+        pr_hunks_map: dict[str, list[PREditHunk]] = {}
+        spans_by_file: dict[str, list[tuple[int, int, str]]] = {}
+
         for pid in pr_ids:
             pr = store.get_pr(pid)
             if pr is None or pr.repo_id != repo_id:
@@ -420,29 +446,32 @@ def build_router(ctx: AppContext) -> APIRouter:
                     status_code=400,
                     detail=f"PR {pid} is not open (status={pr.status}).",
                 )
+            chosen_opt = next(
+                (o for o in pr.options if o.label == option_label),
+                pr.options[0] if pr.options else None,
+            )
+            hunks = get_option_hunks(pr, chosen_opt) if chosen_opt else []
+            for h in hunks:
+                h_rel, _ = resolve_safe_source_path(repo, h.file)
+                ctx.assert_writable_path(request, repo_id, h_rel)
+                spans_by_file.setdefault(h_rel, []).append(
+                    (h.line_start, max(h.line_start, h.line_end), pr.id)
+                )
+            pr_hunks_map[pr.id] = hunks
             selected_prs.append(pr)
 
-        by_file: dict[str, list[PRProposal]] = {}
-        for pr in selected_prs:
-            by_file.setdefault(pr.file, []).append(pr)
-
         conflicts: list[str] = []
-        for fname, file_prs in by_file.items():
-            asc = sorted(
-                file_prs,
-                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
-            )
+        for fname, spans in spans_by_file.items():
+            asc = sorted(spans, key=lambda x: (x[0], x[1], x[2]))
             for i in range(len(asc)):
-                a = asc[i]
-                a_start = a.line_start
-                a_end = max(a.line_start, a.line_end)
+                a_start, a_end, a_id = asc[i]
                 for j in range(i + 1, len(asc)):
-                    b = asc[j]
-                    b_start = b.line_start
-                    b_end = max(b.line_start, b.line_end)
+                    b_start, b_end, b_id = asc[j]
+                    if a_id == b_id:
+                        continue
                     if a_start <= b_end and b_start <= a_end:
                         conflicts.append(
-                            f"{fname}: {a.id} (L{a_start}-L{a_end}) <-> {b.id} (L{b_start}-L{b_end})"
+                            f"{fname}: {a_id} (L{a_start}-L{a_end}) <-> {b_id} (L{b_start}-L{b_end})"
                         )
         if conflicts:
             raise HTTPException(
@@ -451,85 +480,102 @@ def build_router(ctx: AppContext) -> APIRouter:
                 + "; ".join(conflicts),
             )
 
-        option_label: Literal["A", "B"] = (
-            "B" if body.option in ("plan_b", "B") else "A"
-        )
         applied: list[str] = []
         skipped: list[dict[str, str]] = []
         errors: list[dict[str, str]] = []
 
-        for fname in sorted(by_file.keys()):
-            desc_prs = sorted(
-                by_file[fname],
-                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
-                reverse=True,
-            )
-            for pr in desc_prs:
-                try:
-                    updated = apply_pr(
-                        store=store,
-                        repo=repo,
-                        pr_id=pr.id,
-                        option_label=option_label,
-                        force=body.force,
-                    )
-                except GuardBlockedError as exc:
-                    skipped.append({"pr_id": pr.id, "reason": str(exc)})
-                    continue
-                except (PatchConflictError, PatchNotFoundError) as exc:
-                    errors.append({"pr_id": pr.id, "detail": str(exc)})
-                    continue
-
-                chosen_opt = next(
-                    (o for o in updated.options if o.label == updated.selected_option),
-                    updated.options[0] if updated.options else None,
-                )
-                pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
-                touched_files = list(
-                    dict.fromkeys(
-                        h.file
-                        for h in (
-                            get_option_hunks(updated, chosen_opt)
-                            if chosen_opt
-                            else []
-                        )
-                    )
-                ) or [updated.file]
-                record_change_receipt(
+        # Apply bottom-up by maximum line number across each PR's hunks to keep earlier offsets stable
+        ordered_prs = sorted(
+            selected_prs,
+            key=lambda p: (
+                max((h.line_start for h in pr_hunks_map.get(p.id, [])), default=p.line_start),
+                p.id,
+            ),
+            reverse=True,
+        )
+        for pr in ordered_prs:
+            try:
+                updated = apply_pr(
                     store=store,
                     repo=repo,
-                    summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
-                    files_changed=touched_files,
-                    issue_id=updated.issue_id,
-                    pr_id=updated.id,
-                    author="user",
-                    diff_text=chosen_opt.unified_diff if chosen_opt else None,
-                    resolve_issue=True,
+                    pr_id=pr.id,
+                    option_label=option_label,
+                    force=body.force,
                 )
-                for fpath in touched_files:
-                    try:
-                        updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
-                        ctx.sync_file_to_collab(repo.id, fpath, updated_text)
-                    except OSError:
-                        pass
-                applied.append(updated.id)
+            except GuardBlockedError as exc:
+                skipped.append({"pr_id": pr.id, "reason": str(exc)})
+                continue
+            except (PatchConflictError, PatchNotFoundError) as exc:
+                errors.append({"pr_id": pr.id, "detail": str(exc)})
+                continue
 
+            chosen_opt = next(
+                (o for o in updated.options if o.label == updated.selected_option),
+                updated.options[0] if updated.options else None,
+            )
+            pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+            touched_files = list(
+                dict.fromkeys(
+                    h.file
+                    for h in (
+                        get_option_hunks(updated, chosen_opt)
+                        if chosen_opt
+                        else []
+                    )
+                )
+            ) or [updated.file]
+            record_change_receipt(
+                store=store,
+                repo=repo,
+                summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
+                files_changed=touched_files,
+                issue_id=updated.issue_id,
+                pr_id=updated.id,
+                author="user",
+                diff_text=chosen_opt.unified_diff if chosen_opt else None,
+                resolve_issue=True,
+                restrict_to_repo=ctx.server_mode,
+            )
+            for fpath in touched_files:
+                try:
+                    updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                    ctx.sync_file_to_collab(repo.id, fpath, updated_text)
+                except OSError:
+                    pass
+            applied.append(updated.id)
+
+        if applied:
+            ctx.broadcast_workspace_event(
+                repo.id,
+                "workspace_mutated",
+                {"reason": "prs_batch_applied", "pr_ids": applied},
+            )
         return {"applied": applied, "skipped": skipped, "errors": errors}
 
     @router.post("/api/repos/{repo_id}/prs/batch-dismiss")
     def batch_dismiss_prs_endpoint(
-        repo_id: str, body: PRBatchDismissRequest
+        repo_id: str, body: PRBatchDismissRequest, request: Request
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, _ = ctx.require_repo(repo_id)
         dismissed = store.batch_dismiss_prs(
             repo_id=repo_id,
             pr_ids=body.pr_ids,
             reason=body.reason,
         )
+        if dismissed:
+            ctx.broadcast_workspace_event(
+                repo_id,
+                "workspace_mutated",
+                {"reason": "prs_batch_dismissed", "pr_ids": dismissed},
+            )
         return {"dismissed": dismissed}
 
     def _do_apply_pr(
-        pr_id: str, body: PRApplyRequest, expected_repo_id: str | None = None
+        pr_id: str,
+        body: PRApplyRequest,
+        request: Request | None = None,
+        expected_repo_id: str | None = None,
     ) -> dict[str, Any]:
         store = ctx.store()
         pr = store.get_pr(pr_id)
@@ -538,6 +584,14 @@ def build_router(ctx: AppContext) -> APIRouter:
         repo = store.get_repo(pr.repo_id)
         if repo is None:
             raise HTTPException(status_code=404, detail=f"Repo not found: {pr.repo_id}")
+
+        pre_opt = next(
+            (o for o in pr.options if o.label == body.option),
+            pr.options[0] if pr.options else None,
+        )
+        for h in (get_option_hunks(pr, pre_opt) if pre_opt else []):
+            h_rel, _ = resolve_safe_source_path(repo, h.file)
+            ctx.assert_writable_path(request, repo.id, h_rel)
 
         try:
             updated = apply_pr(
@@ -601,6 +655,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             author="user",
             diff_text=effective_diff,
             resolve_issue=True,
+            restrict_to_repo=ctx.server_mode,
         )
         for fpath in touched_files:
             try:
@@ -621,21 +676,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         existing = store.get_pr(pr_id)
         if existing is not None:
             ctx.assert_repo_role(request, existing.repo_id, "editor")
-        return _do_apply_pr(pr_id, body)
+        return _do_apply_pr(pr_id, body, request=request)
 
     @router.post("/api/repos/{repo_id}/prs/{pr_id}/apply")
     def apply_repo_pr_endpoint(
         repo_id: str, pr_id: str, body: PRApplyRequest, request: Request
     ) -> dict[str, Any]:
         ctx.assert_repo_role(request, repo_id, "editor")
-        return _do_apply_pr(pr_id, body, expected_repo_id=repo_id)
+        return _do_apply_pr(pr_id, body, request=request, expected_repo_id=repo_id)
 
     @router.post("/api/prs/{pr_id}/reject")
-    def reject_pr_endpoint(pr_id: str, body: PRRejectRequest) -> dict[str, Any]:
+    def reject_pr_endpoint(
+        pr_id: str, body: PRRejectRequest, request: Request
+    ) -> dict[str, Any]:
         store = ctx.store()
         pr = store.get_pr(pr_id)
         if pr is None:
             raise HTTPException(status_code=404, detail=f"PR not found: {pr_id}")
+        ctx.assert_repo_role(request, pr.repo_id, "editor")
 
         updated = store.update_pr(
             pr_id,
@@ -719,9 +777,11 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/changes", response_model=list[ChangeReceipt])
     def list_changes(
         repo_id: str,
+        request: Request,
         issue_id: str | None = Query(default=None),
         status: str | None = Query(default=None),
     ) -> list[ChangeReceipt]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         return store.list_change_receipts(
             repo_id=repo_id,
@@ -730,7 +790,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.post("/api/repos/{repo_id}/changes", response_model=ChangeReceipt)
-    def create_change(repo_id: str, body: ChangeCreateRequest) -> ChangeReceipt:
+    def create_change(
+        repo_id: str, body: ChangeCreateRequest, request: Request
+    ) -> ChangeReceipt:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
         try:
             receipt = record_change_receipt(
@@ -745,6 +808,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 after_images=body.after_images,
                 diff_text=body.diff_text,
                 resolve_issue=body.resolve_issue,
+                restrict_to_repo=ctx.server_mode,
             )
             ctx.broadcast_workspace_event(
                 repo_id, "workspace_mutated", {"reason": "change_recorded", "change_id": receipt.id}
@@ -754,7 +818,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/api/repos/{repo_id}/changes/{change_id}/revert")
-    def revert_change(repo_id: str, change_id: str) -> dict[str, Any]:
+    def revert_change(
+        repo_id: str, change_id: str, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
         try:
             reverted = revert_change_receipt(
@@ -764,6 +831,17 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PatchConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        for fpath in reverted.files_changed or []:
+            try:
+                target = Path(repo.path) / fpath
+                if target.is_file():
+                    ctx.sync_file_to_collab(
+                        repo.id, fpath, target.read_text(encoding="utf-8")
+                    )
+                else:
+                    ctx.evict_collab_path(repo.id, fpath)
+            except (OSError, UnicodeDecodeError):
+                ctx.evict_collab_path(repo.id, fpath)
         ctx.broadcast_workspace_event(
             repo_id, "workspace_mutated", {"reason": "change_reverted", "change_id": change_id}
         )
@@ -773,8 +851,9 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/repos/{repo_id}/review-requests")
     def create_review_request_endpoint(
-        repo_id: str, body: ReviewRequestCreate
+        repo_id: str, body: ReviewRequestCreate, request: Request
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         personas = [p.strip() for p in body.personas if p.strip()]
@@ -835,8 +914,10 @@ def build_router(ctx: AppContext) -> APIRouter:
     )
     def list_review_requests_endpoint(
         repo_id: str,
+        request: Request,
         status: str | None = Query(default=None),
     ) -> list[ReviewRequest]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         return store.list_review_requests(repo_id, status=status or None)
 
@@ -845,8 +926,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         response_model=ReviewRequest,
     )
     def update_review_request_endpoint(
-        repo_id: str, req_id: str, body: ReviewRequestPatch
+        repo_id: str, req_id: str, body: ReviewRequestPatch, request: Request
     ) -> ReviewRequest:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store = ctx.store()
         existing = store.get_review_request(req_id)
         if existing is None or existing.repo_id != repo_id:
@@ -876,7 +958,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             watcher_connected=connected,
             watcher_state=state,
             active_agents=ctx.list_active_agents(repo_id),
-            antigravity_connected=is_antigravity_connected(),
+            antigravity_connected=is_antigravity_connected() if not ctx.server_mode else False,
             llm_configured=is_llm_configured(),
             mode=get_agent_mode(watcher_connected=connected),
             review_language=settings.review_language,
@@ -886,14 +968,20 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/agent/status", response_model=AgentStatusResponse)
     def agent_status(
+        request: Request,
         repo_id: str | None = Query(default=None),
     ) -> AgentStatusResponse:
+        if repo_id and repo_id != "*":
+            ctx.assert_repo_role(request, repo_id, "commenter")
+        elif ctx.server_mode:
+            ctx.assert_admin(request)
         return _build_agent_status(repo_id)
 
     @router.get(
         "/api/repos/{repo_id}/agent/status", response_model=AgentStatusResponse
     )
-    def repo_agent_status(repo_id: str) -> AgentStatusResponse:
+    def repo_agent_status(repo_id: str, request: Request) -> AgentStatusResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         ctx.require_repo(repo_id)
         return _build_agent_status(repo_id)
 
@@ -944,6 +1032,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/watch/wait")
     async def watch_repo_wait(
         repo_id: str,
+        request: Request,
         timeout: float = Query(default=25.0, ge=0.05, le=60.0),
         client_id: str | None = Query(default=None),
         agent_name: str = Query(default="agent"),
@@ -951,6 +1040,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         role: str = Query(default=""),
     ) -> dict[str, Any]:
         del client_id
+        ctx.assert_repo_role(request, repo_id, "commenter")
         ctx.require_repo(repo_id)
         return await ctx.wait_for_pending(
             repo_id,
@@ -962,6 +1052,7 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/watch/wait")
     async def watch_global_wait(
+        request: Request,
         repo_id: str = Query(default="*"),
         timeout: float = Query(default=25.0, ge=0.05, le=60.0),
         client_id: str | None = Query(default=None),
@@ -970,20 +1061,41 @@ def build_router(ctx: AppContext) -> APIRouter:
         role: str = Query(default=""),
     ) -> dict[str, Any]:
         del client_id
+        allowed_repo_ids: set[str] | None = None
         if repo_id != "*":
+            ctx.assert_repo_role(request, repo_id, "commenter")
             ctx.require_repo(repo_id)
+        elif ctx.server_mode:
+            user = ctx.get_request_user(request)
+            if not user:
+                raise HTTPException(status_code=401, detail="Authentication required.")
+            if user.get("role") != "admin":
+                allowed_repo_ids = {
+                    r.id
+                    for r in ctx.store().list_repos_for_user(
+                        str(user["id"]), is_admin=False
+                    )
+                }
         return await ctx.wait_for_pending(
             repo_id or "*",
             timeout=timeout,
             agent_name=agent_name,
             display_name=display_name,
             role=role,
+            allowed_repo_ids=allowed_repo_ids,
         )
 
     @router.post("/api/watch/heartbeat")
-    def watch_heartbeat(body: WatcherHeartbeatRequest) -> dict[str, Any]:
+    def watch_heartbeat(
+        body: WatcherHeartbeatRequest, request: Request
+    ) -> dict[str, Any]:
+        key = (body.repo_id or "*").strip() or "*"
+        if key == "*":
+            ctx.assert_admin(request)
+        else:
+            ctx.assert_repo_role(request, key, "commenter")
         return ctx.record_heartbeat(
-            body.repo_id,
+            key,
             body.state,
             agent_name=body.agent_name,
             display_name=body.display_name,
@@ -991,7 +1103,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.post("/api/agent/prompt")
-    def generate_agent_prompt(body: AgentPromptRequest) -> dict[str, str]:
+    def generate_agent_prompt(
+        body: AgentPromptRequest, request: Request
+    ) -> dict[str, str]:
+        ctx.assert_repo_role(request, body.repo_id, "commenter")
         store, repo = ctx.require_repo(body.repo_id)
         rules = load_all_rules(ctx.current_data_dir())
         selected_issues: list[Issue] = []
@@ -1024,10 +1139,12 @@ def build_router(ctx: AppContext) -> APIRouter:
     )
     def list_comments(
         repo_id: str,
+        request: Request,
         target_type: str | None = Query(default=None),
         target_id: str | None = Query(default=None),
         status: str | None = Query(default=None),
     ) -> list[ReviewComment]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         return store.list_comments(
             repo_id=repo_id,
@@ -1041,7 +1158,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         "/api/repos/{repo_id}/comments/summary",
         response_model=dict[str, CommentSummaryEntry],
     )
-    def comments_summary(repo_id: str) -> dict[str, CommentSummaryEntry]:
+    def comments_summary(
+        repo_id: str, request: Request
+    ) -> dict[str, CommentSummaryEntry]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         raw = store.comment_counts_by_target(repo_id)
         return {k: CommentSummaryEntry(**v) for k, v in raw.items()}
@@ -1144,14 +1264,29 @@ def build_router(ctx: AppContext) -> APIRouter:
         response_model=ReviewComment,
     )
     def update_comment_endpoint(
-        repo_id: str, comment_id: str, body: CommentPatchRequest
+        repo_id: str,
+        comment_id: str,
+        body: CommentPatchRequest,
+        request: Request,
     ) -> ReviewComment:
+        user = ctx.assert_repo_role(request, repo_id, "commenter")
         store = ctx.store()
         existing = store.get_comment(comment_id)
         if existing is None or existing.repo_id != repo_id:
             raise HTTPException(
                 status_code=404, detail=f"Comment not found: {comment_id}"
             )
+        if ctx.server_mode and user is not None:
+            role = ctx.get_effective_repo_role(request, repo_id)
+            is_author = (
+                existing.author == "user"
+                and (existing.author_id or "").lower() == str(user["handle"]).lower()
+            )
+            if not is_author and role != "owner":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the comment author or paper owner can edit this comment.",
+                )
         updated = store.update_comment(
             comment_id,
             status=body.status,
@@ -1163,24 +1298,50 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(
                 status_code=404, detail=f"Comment not found: {comment_id}"
             )
+        ctx.broadcast_workspace_event(
+            repo_id,
+            "workspace_mutated",
+            {"reason": "comment_updated", "comment_id": comment_id},
+        )
         return updated
 
     @router.delete("/api/repos/{repo_id}/comments/{comment_id}")
-    def delete_comment_endpoint(repo_id: str, comment_id: str) -> dict[str, Any]:
+    def delete_comment_endpoint(
+        repo_id: str, comment_id: str, request: Request
+    ) -> dict[str, Any]:
+        user = ctx.assert_repo_role(request, repo_id, "commenter")
         store = ctx.store()
         existing = store.get_comment(comment_id)
         if existing is None or existing.repo_id != repo_id:
             raise HTTPException(
                 status_code=404, detail=f"Comment not found: {comment_id}"
             )
+        if ctx.server_mode and user is not None:
+            role = ctx.get_effective_repo_role(request, repo_id)
+            is_author = (
+                existing.author == "user"
+                and (existing.author_id or "").lower() == str(user["handle"]).lower()
+            )
+            if not is_author and role != "owner":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only the comment author or paper owner can delete this comment.",
+                )
         store.delete_comment(comment_id)
+        ctx.broadcast_workspace_event(
+            repo_id,
+            "workspace_mutated",
+            {"reason": "comment_deleted", "comment_id": comment_id},
+        )
         return {"deleted": True, "comment_id": comment_id}
 
     @router.post("/api/repos/{repo_id}/comments/dispatch-pending")
     async def dispatch_pending_comments(
         repo_id: str,
+        request: Request,
         body: DispatchPendingRequest | None = None,
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         watcher_connected, _ = ctx.is_watcher_connected(repo_id)
@@ -1210,7 +1371,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         prompt = build_batch_inbox_prompt(repo, pending, rules)
         model = body.model if body else "pro"
 
-        if is_antigravity_connected():
+        if not ctx.server_mode and is_antigravity_connected():
             conv_id = dispatch_antigravity_conversation(
                 title=f"PaperOps: 批量回复 {len(pending)} 条评论 ({repo.name})",
                 prompt_text=prompt,

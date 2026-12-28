@@ -274,8 +274,12 @@ def test_yjs_crdt_coediting_and_workspace_presence(tmp_path: Path) -> None:
     )
     assert r_att.status_code == 200, r_att.text
     att_data = r_att.json()
-    assert att_data["url"].startswith("/api/attachments/")
-    assert att_data["markdown"].startswith("![fig1_preview](/api/attachments/")
+    assert att_data["url"].startswith(f"/api/repos/{repo_id}/attachments/")
+    assert att_data["markdown"].startswith(f"![fig1_preview](/api/repos/{repo_id}/attachments/")
+    r_att_get = admin.get(att_data["url"])
+    assert r_att_get.status_code == 200
+    assert r_att_get.headers.get("x-content-type-options") == "nosniff"
+    assert "sandbox" in (r_att_get.headers.get("content-security-policy") or "")
 
     r_up = admin.post(
         f"/api/repos/{repo_id}/files/upload",

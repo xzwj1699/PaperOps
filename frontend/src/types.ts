@@ -32,6 +32,7 @@ export interface PaperRepo {
   venue: string
   advisor_authors: string[]
   base_ref?: string | null
+  repo_role?: 'owner' | 'editor' | 'commenter' | null
   created_at: string
 }
 

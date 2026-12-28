@@ -23,6 +23,7 @@ import { MarkdownBody } from './MarkdownBody'
 interface InlinePrCardProps {
   pr: PRProposal
   repoId: string
+  canEdit?: boolean
   allVersions?: PRProposal[]
   onSelectVersion?: (prId: string) => void
   onOpenPR?: (prId: string) => void
@@ -45,6 +46,7 @@ interface InlinePrCardProps {
 export function InlinePrCard({
   pr,
   repoId,
+  canEdit = true,
   allVersions,
   onSelectVersion,
   onOpenPR,
@@ -76,6 +78,10 @@ export function InlinePrCard({
     setEditingBeforeApply(false)
     setEditedText('')
     setEditedHunks([])
+    setRejectOpen(false)
+    setRejectReason('')
+    setProposedRule(null)
+    setSavedRule(false)
   }, [pr.id, pr.selected_option])
 
   const activeOption = useMemo(() => {
@@ -554,67 +560,73 @@ export function InlinePrCard({
         )}
 
         {/* Action Bar */}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {pr.status === 'open' && (
-            <>
+        {canEdit ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {pr.status === 'open' && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setEditingBeforeApply(false)
+                    setRejectOpen((o) => !o)
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  {t('pr.rejectDistill')}
+                </button>
+
+                <button
+                  type="button"
+                  data-pr-edit-apply-btn="true"
+                  disabled={busy !== null || !activeOption}
+                  onClick={() =>
+                    editingBeforeApply ? setEditingBeforeApply(false) : openEditBeforeApply()
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/22 disabled:opacity-50"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  {t('pr.editApply')}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy !== null || !activeOption || (pr.guard_blocked && !forceApply)}
+                  onClick={() => void handleApply()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {busy === 'apply' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <GitMerge className="h-3.5 w-3.5" />
+                  )}
+                  {t('pr.approveApply')} {activeOption ? `(Plan ${activeOption.label})` : ''}
+                </button>
+              </>
+            )}
+
+            {pr.status === 'applied' && (
               <button
                 type="button"
                 disabled={busy !== null}
-                onClick={() => {
-                  setEditingBeforeApply(false)
-                  setRejectOpen((o) => !o)
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20 disabled:opacity-50"
+                onClick={() => void handleRevert()}
+                className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
               >
-                <XCircle className="h-3.5 w-3.5" />
-                {t('pr.rejectDistill')}
-              </button>
-
-              <button
-                type="button"
-                data-pr-edit-apply-btn="true"
-                disabled={busy !== null || !activeOption}
-                onClick={() =>
-                  editingBeforeApply ? setEditingBeforeApply(false) : openEditBeforeApply()
-                }
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/22 disabled:opacity-50"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                {t('pr.editApply')}
-              </button>
-
-              <button
-                type="button"
-                disabled={busy !== null || !activeOption || (pr.guard_blocked && !forceApply)}
-                onClick={() => void handleApply()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-emerald-900/40 disabled:text-emerald-300/50"
-              >
-                {busy === 'apply' ? (
+                {busy === 'revert' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <GitMerge className="h-3.5 w-3.5" />
+                  <Undo2 className="h-3.5 w-3.5" />
                 )}
-                {t('pr.approveApply')} {activeOption ? `(Plan ${activeOption.label})` : ''}
+                {t('pr.undoRevert')}
               </button>
-            </>
-          )}
-
-          {pr.status === 'applied' && (
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void handleRevert()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/45 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
-            >
-              {busy === 'revert' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Undo2 className="h-3.5 w-3.5" />
-              )}
-              {t('pr.undoRevert')}
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex justify-end text-[11px] text-[var(--po-text-muted)]">
+            {lang === 'en' ? 'Read-only reviewer (comment only)' : '只读审阅权限（仅可评论）'}
+          </div>
+        )}
       </div>
     </div>
   )

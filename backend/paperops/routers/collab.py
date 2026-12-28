@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
 from ..auth import SESSION_COOKIE_NAME, hash_token, role_satisfies
 from ..collab import CollabHub
-from .deps import AppContext
+from .deps import (
+    WRITABLE_SOURCE_EXTS,
+    AppContext,
+    assert_writable_source_ext,
+    resolve_safe_source_path,
+)
 
 
 def _resolve_ws_user(ctx: AppContext, ws: WebSocket) -> dict[str, Any] | None:
@@ -19,6 +25,7 @@ def _resolve_ws_user(ctx: AppContext, ws: WebSocket) -> dict[str, Any] | None:
             "display_name": "Me",
             "role": "admin",
             "color": "#10b981",
+            "token_id": "local",
         }
     token = ws.query_params.get("token") or ws.cookies.get(SESSION_COOKIE_NAME)
     if not token:
@@ -53,6 +60,7 @@ def build_router(ctx: AppContext, hub: CollabHub) -> APIRouter:
         await ws.accept()
         meta = {
             "user_id": user["id"],
+            "token_id": user.get("token_id"),
             "handle": user["handle"],
             "display_name": user["display_name"],
             "color": user.get("color") or "#3b82f6",
@@ -67,18 +75,30 @@ def build_router(ctx: AppContext, hub: CollabHub) -> APIRouter:
                 if not isinstance(msg, dict):
                     continue
                 if msg.get("type") == "presence_update":
+                    raw_file = msg.get("active_file")
+                    active_file = (
+                        raw_file[:260]
+                        if isinstance(raw_file, str) and raw_file.strip()
+                        else None
+                    )
+                    raw_tab = msg.get("active_tab")
+                    active_tab = (
+                        raw_tab[:40]
+                        if isinstance(raw_tab, str) and raw_tab.strip()
+                        else None
+                    )
                     raw_line = msg.get("active_line")
                     active_line = (
                         int(raw_line)
-                        if isinstance(raw_line, int) and raw_line > 0
+                        if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
                         else None
                     )
                     await hub.update_workspace_client(
                         repo_id,
                         ws,
                         {
-                            "active_file": msg.get("active_file"),
-                            "active_tab": msg.get("active_tab"),
+                            "active_file": active_file,
+                            "active_tab": active_tab,
                             "active_line": active_line,
                         },
                     )
@@ -106,21 +126,46 @@ def build_router(ctx: AppContext, hub: CollabHub) -> APIRouter:
             return
 
         can_edit = True
+        is_owner_or_admin = True
         if ctx.server_mode and user.get("role") != "admin":
             member_role = store.get_repo_member_role(repo_id, str(user["id"]))
             if not role_satisfies(member_role, "commenter"):
                 await ws.close(code=4403, reason="Forbidden")
                 return
             can_edit = role_satisfies(member_role, "editor")
+            is_owner_or_admin = member_role == "owner"
+
+        # Validate path & allowed file type BEFORE ws.accept() so .git/config, .latexmkrc,
+        # binaries, or disallowed Makefiles can never be opened or written via Yjs WS.
+        try:
+            rel_posix, _ = resolve_safe_source_path(repo, path)
+            p = Path(rel_posix)
+            if p.name in ("Makefile", "makefile"):
+                if can_edit and ctx.server_mode and not (ctx.allow_makefile and is_owner_or_admin):
+                    can_edit = False
+            elif p.suffix.lower() not in WRITABLE_SOURCE_EXTS:
+                await ws.close(code=4403, reason="File type not allowed in collaborative editor")
+                return
+            if can_edit:
+                assert_writable_source_ext(
+                    rel_posix,
+                    server_mode=ctx.server_mode,
+                    allow_makefile=ctx.allow_makefile,
+                    is_owner_or_admin=is_owner_or_admin,
+                )
+        except HTTPException:
+            await ws.close(code=4403, reason="Disallowed file path")
+            return
 
         await ws.accept()
         try:
             await hub.handle_yjs_connection(
                 ws,
                 repo,
-                path,
+                rel_posix,
                 user_meta={
                     "user_id": user["id"],
+                    "token_id": user.get("token_id"),
                     "handle": user["handle"],
                     "display_name": user["display_name"],
                     "color": user.get("color") or "#3b82f6",

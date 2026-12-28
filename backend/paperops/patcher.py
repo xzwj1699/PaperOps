@@ -88,14 +88,27 @@ def evaluate_pr_protection(
 
 
 def _resolve_repo_file(repo: PaperRepo, rel_file: str) -> Path:
+    cleaned = rel_file.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise PatchConflictError(f"Invalid file path: {rel_file}")
     repo_root = Path(repo.path).expanduser().resolve()
-    target = (repo_root / rel_file).resolve()
+    target = (repo_root / cleaned).resolve()
     try:
-        target.relative_to(repo_root)
+        rel_posix = target.relative_to(repo_root).as_posix()
     except ValueError as exc:
         raise PatchConflictError(
             f"Refusing to modify path outside repository root: {rel_file}"
         ) from exc
+    parts = Path(rel_posix).parts
+    if ".git" in parts:
+        raise PatchConflictError(
+            f"Refusing to modify file inside .git: {rel_file}"
+        )
+    fname_lower = Path(rel_posix).name.lower()
+    if fname_lower in (".latexmkrc", "latexmkrc", ".env") or fname_lower.startswith(".env."):
+        raise PatchConflictError(
+            f"Refusing to modify restricted config file: {rel_file}"
+        )
     return target
 
 
@@ -554,29 +567,48 @@ def _normalize_repo_rel_paths(repo: PaperRepo, raw_paths: list[str]) -> list[str
 
 
 def _normalize_receipt_images(
-    store: PaperOpsStore, repo: PaperRepo, images: list[str] | None
+    store: PaperOpsStore,
+    repo: PaperRepo,
+    images: list[str] | None,
+    *,
+    restrict_to_repo: bool = False,
 ) -> list[str]:
     """Copy allowlisted local image paths into PaperOps attachments storage; keep existing API URLs untouched."""
     if not images:
         return []
     repo_root = Path(repo.path).expanduser().resolve()
-    allowed_roots = get_allowed_image_roots(
-        data_dir=store.data_dir, repo_paths=[repo_root]
+    allowed_roots = (
+        [repo_root]
+        if restrict_to_repo
+        else get_allowed_image_roots(data_dir=store.data_dir, repo_paths=[repo_root])
     )
     urls: list[str] = []
     for raw in images:
         item = raw.strip()
         if not item:
             continue
-        if item.startswith("/api/attachments/") or item.startswith("/api/local-image"):
+        if (
+            item.startswith("/api/attachments/")
+            or item.startswith(f"/api/repos/{repo.id}/attachments/")
+            or (not restrict_to_repo and item.startswith("/api/local-image"))
+        ):
             urls.append(item)
             continue
         if item.startswith("file://"):
+            if restrict_to_repo:
+                raise ValueError("Host file:// image paths are disabled in server mode.")
             item = item[7:]
         p = Path(item).expanduser()
         if not p.is_absolute():
             p = repo_root / p
-        url = save_attachment(store.data_dir, str(p), allowed_roots=allowed_roots)
+        elif restrict_to_repo:
+            raise ValueError("Absolute host image paths are disabled in server mode.")
+        url = save_attachment(
+            store.data_dir,
+            str(p),
+            allowed_roots=allowed_roots,
+            repo_id=repo.id if restrict_to_repo else None,
+        )
         urls.append(url)
     return urls
 
@@ -655,6 +687,7 @@ def record_change_receipt(
     after_images: list[str] | None = None,
     diff_text: str | None = None,
     resolve_issue: bool = True,
+    restrict_to_repo: bool = False,
 ) -> ChangeReceipt:
     """Record a verifiable ChangeReceipt with copied preview images, optional git diff, and revert metadata."""
     clean_summary = summary.strip()
@@ -662,8 +695,12 @@ def record_change_receipt(
         raise PatchConflictError("Change receipt summary must not be empty.")
 
     safe_files = _normalize_repo_rel_paths(repo, files_changed)
-    before_urls = _normalize_receipt_images(store, repo, before_images)
-    after_urls = _normalize_receipt_images(store, repo, after_images)
+    before_urls = _normalize_receipt_images(
+        store, repo, before_images, restrict_to_repo=restrict_to_repo
+    )
+    after_urls = _normalize_receipt_images(
+        store, repo, after_images, restrict_to_repo=restrict_to_repo
+    )
 
     repo_dir = Path(repo.path).expanduser().resolve()
     effective_diff = diff_text

@@ -83,6 +83,7 @@ class PaperRepo(BaseModel):
     venue: str = "generic"
     advisor_authors: list[str] = Field(default_factory=list)
     base_ref: str | None = None
+    repo_role: str | None = None
     created_at: str = Field(default_factory=utc_now_iso)
 
 

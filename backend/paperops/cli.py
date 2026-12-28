@@ -2032,12 +2032,19 @@ def demo_cmd(
     default=None,
     help="Restrict server-mode paper repositories to this directory (defaults to <data_dir>/workspaces).",
 )
+@click.option(
+    "--allow-makefile",
+    is_flag=True,
+    default=False,
+    help="Allow Makefile compilation (and owner/admin Makefile edits) in --server-mode for trusted lab servers.",
+)
 def serve(
     host: str,
     port: int,
     reload: bool,
     server_mode: bool,
     workspace_root: str | None,
+    allow_makefile: bool,
 ) -> None:
     """Start the PaperOps web workbench and REST/WebSocket API server."""
     import os
@@ -2046,6 +2053,8 @@ def serve(
         os.environ["PAPEROPS_SERVER_MODE"] = "1"
     if workspace_root:
         os.environ["PAPEROPS_WORKSPACE_ROOT"] = str(Path(workspace_root).expanduser().resolve())
+    if allow_makefile:
+        os.environ["PAPEROPS_ALLOW_MAKEFILE"] = "1"
     mode_tag = " [multi-user server mode]" if server_mode else ""
     console.print(
         f"[bold green]PaperOps[/bold green]{mode_tag} serving at http://{host}:{port}"

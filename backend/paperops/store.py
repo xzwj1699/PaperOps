@@ -514,7 +514,7 @@ class PaperOpsStore:
             ).fetchone()
             return self._row_to_repo(row) if row else None
 
-    def create_repo(self, repo: PaperRepo) -> PaperRepo:
+    def create_repo(self, repo: PaperRepo, *, allow_upsert: bool = True) -> PaperRepo:
         resolved_path = str(Path(repo.path).expanduser().resolve())
         main_tex = repo.main_tex
         bib_file = repo.bib_file
@@ -532,6 +532,8 @@ class PaperOpsStore:
                 "SELECT * FROM repos WHERE path = ?", (resolved_path,)
             ).fetchone()
             if existing:
+                if not allow_upsert:
+                    raise ValueError(f"Repository already registered at path: {resolved_path}")
                 conn.execute(
                     """
                     UPDATE repos
@@ -577,6 +579,7 @@ class PaperOpsStore:
 
     def delete_repo(self, repo_id: str) -> bool:
         with self._conn() as conn:
+            conn.execute("DELETE FROM watcher_sessions WHERE watch_key = ?", (repo_id,))
             cur = conn.execute("DELETE FROM repos WHERE id = ?", (repo_id,))
             return cur.rowcount > 0
 
@@ -2077,11 +2080,20 @@ class PaperOpsStore:
                 "UPDATE auth_tokens SET last_used_at = ? WHERE id = ?",
                 (now_iso, row["tok_id"]),
             )
-        return self._row_to_user(row)
+        user_dict = self._row_to_user(row)
+        user_dict["token_id"] = str(row["tok_id"])
+        return user_dict
 
-    def delete_auth_token_by_hash(self, token_hash: str) -> None:
+    def delete_auth_token_by_hash(self, token_hash: str) -> str | None:
         with self._conn() as conn:
-            conn.execute("DELETE FROM auth_tokens WHERE token_hash = ?", (token_hash,))
+            row = conn.execute(
+                "SELECT id FROM auth_tokens WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+            if not row:
+                return None
+            tok_id = str(row["id"])
+            conn.execute("DELETE FROM auth_tokens WHERE id = ?", (tok_id,))
+            return tok_id
 
     def list_user_tokens(self, user_id: str, kind: str = "pat") -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -2145,14 +2157,18 @@ class PaperOpsStore:
         return [dict(r) for r in rows]
 
     def consume_invite_link(self, code: str) -> bool:
+        now_iso = utc_now_iso()
         with self._conn() as conn:
             cur = conn.execute(
                 """
                 UPDATE invite_links
                 SET uses_count = uses_count + 1
-                WHERE code = ? AND revoked = 0 AND (max_uses = 0 OR uses_count < max_uses)
+                WHERE code = ?
+                  AND revoked = 0
+                  AND (expires_at IS NULL OR expires_at >= ?)
+                  AND (max_uses = 0 OR uses_count < max_uses)
                 """,
-                (code,),
+                (code, now_iso),
             )
             return bool(cur.rowcount)
 
@@ -2208,11 +2224,11 @@ class PaperOpsStore:
 
     def list_repos_for_user(self, user_id: str, *, is_admin: bool = False) -> list[PaperRepo]:
         if is_admin:
-            return self.list_repos()
+            return [r.model_copy(update={"repo_role": "owner"}) for r in self.list_repos()]
         with self._conn() as conn:
             rows = conn.execute(
                 """
-                SELECT r.*
+                SELECT r.*, m.role AS member_role
                 FROM repos r
                 JOIN repo_members m ON m.repo_id = r.id
                 WHERE m.user_id = ?
@@ -2220,4 +2236,7 @@ class PaperOpsStore:
                 """,
                 (user_id,),
             ).fetchall()
-        return [self._row_to_repo(r) for r in rows]
+        return [
+            self._row_to_repo(r).model_copy(update={"repo_role": str(r["member_role"])})
+            for r in rows
+        ]

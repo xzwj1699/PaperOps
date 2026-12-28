@@ -471,7 +471,19 @@ export function PdfSplitPane({
   const [inverseResult, setInverseResult] = useState<InverseSyncTexBoxResponse | null>(null)
   const [inverseError, setInverseError] = useState<string | null>(null)
   const [popoverOpen, setPopoverOpen] = useState(false)
-  const [popoverCoords, setPopoverCoords] = useState<{ top: number; left: number } | null>(null)
+  const [popoverCoords, setPopoverCoords] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+  } | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+      dragCleanupRef.current = null
+    }
+  }, [])
   const [showSnippet, setShowSnippet] = useState(false)
   const [noteBody, setNoteBody] = useState('')
   const [creatingAction, setCreatingAction] = useState<'agent' | 'pr' | 'issue' | null>(null)
@@ -937,7 +949,8 @@ export function PdfSplitPane({
     }
   }
 
-  // Compute clamped popover coordinates inside paneBodyRef near the drawn box
+  // Compute clamped popover coordinates inside paneBodyRef near the drawn box.
+  // Anchors via `bottom` when near the bottom edge so action buttons never clip off-screen!
   const positionPopoverNearClientRect = useCallback(
     (boxBottomClientY: number, boxTopClientY: number, boxLeftClientX: number) => {
       const host = paneBodyRef.current
@@ -946,20 +959,25 @@ export function PdfSplitPane({
         return
       }
       const hostRect = host.getBoundingClientRect()
-      const popW = Math.min(390, hostRect.width - 24)
-      const popH = 260
-
-      let top = boxBottomClientY - hostRect.top + 10
-      if (top + popH > hostRect.height - 12) {
-        // Flip above box if bottom doesn't fit
-        const above = boxTopClientY - hostRect.top - popH - 10
-        top = above >= 10 ? above : Math.max(10, hostRect.height - popH - 12)
-      }
-      top = Math.max(10, Math.min(hostRect.height - 140, top))
+      const popW = Math.min(390, Math.max(240, hostRect.width - 24))
+      const estPopH = Math.min(380, Math.max(220, hostRect.height - 24))
 
       let left = boxLeftClientX - hostRect.left
       left = Math.max(12, Math.min(hostRect.width - popW - 12, left))
-      setPopoverCoords({ top, left })
+
+      const spaceBelow = hostRect.bottom - boxBottomClientY - 12
+      const spaceAbove = boxTopClientY - hostRect.top - 12
+
+      if (spaceBelow >= estPopH) {
+        const top = Math.max(10, boxBottomClientY - hostRect.top + 10)
+        setPopoverCoords({ top, left })
+      } else if (spaceAbove >= estPopH) {
+        const bottom = Math.max(12, hostRect.bottom - boxTopClientY + 10)
+        setPopoverCoords({ bottom, left })
+      } else {
+        // Box spans most of the viewport: anchor cleanly to the bottom edge so buttons stay visible
+        setPopoverCoords({ bottom: 12, left })
+      }
     },
     [],
   )
@@ -1102,9 +1120,16 @@ export function PdfSplitPane({
         setDraftBox({ page: pageNum, x1: start.x, y1: start.y, x2: cx, y2: cy })
       }
 
-      const handleUp = async (up: MouseEvent) => {
+      const cleanupDrag = () => {
         window.removeEventListener('mousemove', handleMove)
         window.removeEventListener('mouseup', handleUp)
+        if (dragCleanupRef.current === cleanupDrag) {
+          dragCleanupRef.current = null
+        }
+      }
+
+      const handleUp = async (up: MouseEvent) => {
+        cleanupDrag()
 
         const curRect = pageEl.getBoundingClientRect()
         const endX = Math.max(
@@ -1197,6 +1222,8 @@ export function PdfSplitPane({
         }
       }
 
+      dragCleanupRef.current?.()
+      dragCleanupRef.current = cleanupDrag
       window.addEventListener('mousemove', handleMove)
       window.addEventListener('mouseup', handleUp)
     },
@@ -1608,10 +1635,18 @@ export function PdfSplitPane({
                 data-synctex-popover="true"
                 style={
                   popoverCoords
-                    ? { top: `${popoverCoords.top}px`, left: `${popoverCoords.left}px` }
+                    ? {
+                        ...(popoverCoords.top !== undefined
+                          ? { top: `${popoverCoords.top}px` }
+                          : {}),
+                        ...(popoverCoords.bottom !== undefined
+                          ? { bottom: `${popoverCoords.bottom}px` }
+                          : {}),
+                        left: `${popoverCoords.left}px`,
+                      }
                     : { bottom: '12px', left: '12px', right: '12px' }
                 }
-                className="absolute z-30 w-[min(390px,calc(100%-24px))] rounded-xl border border-sky-500/50 bg-[#161b22]/98 p-3 shadow-2xl backdrop-blur"
+                className="absolute z-30 max-h-[calc(100%-24px)] w-[min(390px,calc(100%-24px))] overflow-y-auto rounded-xl border border-sky-500/50 bg-[#161b22]/98 p-3 shadow-2xl backdrop-blur"
               >
                 {/* Compact Header */}
                 <div className="flex items-center justify-between gap-2 border-b border-[#262c36] pb-2">

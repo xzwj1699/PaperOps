@@ -27,6 +27,7 @@ import { useI18n } from '../../i18n'
 import type { FileTreeNode } from '../../utils/fileTree'
 
 interface WriteFileTreePaneProps {
+  canEdit?: boolean
   visibleFileTree: FileTreeNode[]
   allDirPaths: string[]
   allDirsExpanded: boolean
@@ -73,6 +74,7 @@ interface WriteFileTreePaneProps {
 }
 
 export function WriteFileTreePane({
+  canEdit = true,
   visibleFileTree,
   allDirPaths,
   allDirsExpanded,
@@ -333,15 +335,17 @@ export function WriteFileTreePane({
           <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
             {isFigure && (
               <>
-                <button
-                  type="button"
-                  data-write-insert-fig={node.path}
-                  onClick={() => onInsertFigure(node.path)}
-                  title={t('write.insertInclude')}
-                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
-                >
-                  <Code2 className="h-3 w-3" />
-                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    data-write-insert-fig={node.path}
+                    onClick={() => onInsertFigure(node.path)}
+                    title={t('write.insertInclude')}
+                    className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300"
+                  >
+                    <Code2 className="h-3 w-3" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onCopyFigure(node.path)}
@@ -356,27 +360,31 @@ export function WriteFileTreePane({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              data-write-rename={node.path}
-              onClick={() => onOpenRename(node.path)}
-              title={t('write.renameFile')}
-              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-            >
-              <Pencil className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              data-write-delete={node.path}
-              disabled={isMain}
-              onClick={() => {
-                if (!isMain) onOpenDelete(node.path)
-              }}
-              title={isMain ? t('write.deleteProtectedMain') : t('write.deleteFile')}
-              className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  data-write-rename={node.path}
+                  onClick={() => onOpenRename(node.path)}
+                  title={t('write.renameFile')}
+                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  data-write-delete={node.path}
+                  disabled={isMain}
+                  onClick={() => {
+                    if (!isMain) onOpenDelete(node.path)
+                  }}
+                  title={isMain ? t('write.deleteProtectedMain') : t('write.deleteFile')}
+                  className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </>
+            )}
           </div>
         </div>
       )
@@ -390,37 +398,41 @@ export function WriteFileTreePane({
           {t('write.filesTitle')}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            data-write-upload-btn="true"
-            disabled={uploading}
-            onClick={() => onTriggerUploadInto(null)}
-            title={t('write.uploadFiles')}
-            className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-50"
-          >
-            {uploading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-            ) : (
-              <Upload className="h-3.5 w-3.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onToggleCreateFile}
-            title={t('write.newFile')}
-            className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-          >
-            <FilePlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            data-write-mkdir-btn="true"
-            onClick={onToggleCreateFolder}
-            title={t('write.newFolder')}
-            className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-          </button>
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                data-write-upload-btn="true"
+                disabled={uploading}
+                onClick={() => onTriggerUploadInto(null)}
+                title={t('write.uploadFiles')}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-emerald-300 disabled:opacity-50"
+              >
+                {uploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Upload className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onToggleCreateFile}
+                title={t('write.newFile')}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+              >
+                <FilePlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-write-mkdir-btn="true"
+                onClick={onToggleCreateFolder}
+                title={t('write.newFolder')}
+                className="rounded p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
           {allDirPaths.length > 0 && (
             <button
               type="button"

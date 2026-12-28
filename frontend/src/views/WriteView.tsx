@@ -59,7 +59,7 @@ import {
 } from '../components/WriteInlineAiModal'
 import type { ToastAction } from '../components/Toast'
 import { useI18n } from '../i18n'
-import { yCollab } from 'y-codemirror.next'
+import { yCollab, ySyncAnnotation, yUndoManagerKeymap } from 'y-codemirror.next'
 import { createYjsFileSession, type YjsFileSession } from '../utils/yjsClient'
 import type {
   AuthUser,
@@ -183,12 +183,15 @@ interface WriteViewProps {
   compile?: CompileReport | null
   pdfPaneOpen?: boolean
   serverMode?: boolean
+  canEdit?: boolean
+  workspaceMutatedNonce?: number
   currentUser?: AuthUser | null
   jumpTarget?: WriteJumpTarget | null
   externalReloadSignal?: { file: string; nonce: number } | null
   locatePdfSignal?: number
   onLocatingPdfChange?: (locating: boolean) => void
   onActiveFileChange?: (file: string | null, line?: number | null) => void
+  onUnauthorized?: () => void
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
   onJumpToPdf: (
@@ -212,12 +215,15 @@ export function WriteView({
   compile,
   pdfPaneOpen = false,
   serverMode = false,
+  canEdit = true,
+  workspaceMutatedNonce = 0,
   currentUser = null,
   jumpTarget,
   externalReloadSignal,
   locatePdfSignal = 0,
   onLocatingPdfChange,
   onActiveFileChange,
+  onUnauthorized,
   onClearJumpTarget,
   onCompiled,
   onJumpToPdf,
@@ -352,10 +358,22 @@ export function WriteView({
   const typographyCompartmentRef = useRef<Compartment>(new Compartment())
   const vimCompartmentRef = useRef<Compartment>(new Compartment())
   const phrasesCompartmentRef = useRef<Compartment>(new Compartment())
+  const historyCompartmentRef = useRef<Compartment>(new Compartment())
+  const readOnlyCompartmentRef = useRef<Compartment>(new Compartment())
   const collabCompartmentRef = useRef<Compartment>(new Compartment())
   const yjsSessionRef = useRef<YjsFileSession | null>(null)
   const yjsBoundFileRef = useRef<string | null>(null)
   const [yjsStatus, setYjsStatus] = useState<'off' | 'connecting' | 'connected' | 'disconnected'>('off')
+  const loadFileSeqRef = useRef<number>(0)
+  const treeSeqRef = useRef<number>(0)
+  const canEditRef = useRef<boolean>(canEdit)
+  canEditRef.current = canEdit
+  const serverModeRef = useRef<boolean>(serverMode)
+  serverModeRef.current = serverMode
+  const onActiveFileChangeRef = useRef(onActiveFileChange)
+  onActiveFileChangeRef.current = onActiveFileChange
+  const onUnauthorizedRef = useRef(onUnauthorized)
+  onUnauthorizedRef.current = onUnauthorized
 
   const savedContentRef = useRef<string>('')
   const pendingJumpLineRef = useRef<{ line: number; flash: boolean; silent?: boolean } | null>(null)
@@ -748,7 +766,12 @@ export function WriteView({
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
-        history(),
+        historyCompartmentRef.current.of([history(), keymap.of(historyKeymap)]),
+        readOnlyCompartmentRef.current.of(
+          canEditRef.current
+            ? []
+            : [EditorState.readOnly.of(true), EditorView.editable.of(false)],
+        ),
         foldGutter(),
         drawSelection(),
         dropCursor(),
@@ -781,7 +804,9 @@ export function WriteView({
             key: 'Mod-s',
             preventDefault: true,
             run: () => {
-              void saveHandlerRef.current(true)
+              if (canEditRef.current) {
+                void saveHandlerRef.current(true)
+              }
               return true
             },
           },
@@ -794,7 +819,6 @@ export function WriteView({
             },
           },
           ...defaultKeymap,
-          ...historyKeymap,
           ...searchKeymap,
           ...foldKeymap,
           indentWithTab,
@@ -828,7 +852,14 @@ export function WriteView({
         EditorView.updateListener.of((update) => {
           const docStr = update.state.doc.toString()
           if (update.docChanged) {
-            setDirty(docStr !== savedContentRef.current)
+            const isRemoteYjs =
+              update.transactions.length > 0 &&
+              update.transactions.every((tr) => Boolean(tr.annotation(ySyncAnnotation)))
+            if (isRemoteYjs) {
+              savedContentRef.current = docStr
+            } else if (!serverModeRef.current || !yjsBoundFileRef.current) {
+              setDirty(docStr !== savedContentRef.current)
+            }
             if (selectionBubbleTimerRef.current !== null) {
               window.clearTimeout(selectionBubbleTimerRef.current)
               selectionBubbleTimerRef.current = null
@@ -1014,29 +1045,54 @@ export function WriteView({
   }, [lang])
 
   useEffect(() => {
+    const view = editorViewRef.current
+    if (!view) return
+    const locked = !canEdit || (serverMode && Boolean(activeFile) && yjsStatus === 'connecting')
+    view.dispatch({
+      effects: readOnlyCompartmentRef.current.reconfigure(
+        locked ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : [],
+      ),
+    })
+  }, [canEdit, serverMode, activeFile, yjsStatus])
+
+  useEffect(() => {
     const timer = window.setTimeout(() => {
-      onActiveFileChange?.(activeFile, activeFile ? cursorLine : null)
+      onActiveFileChangeRef.current?.(activeFile, activeFile ? cursorLine : null)
     }, 350)
     return () => window.clearTimeout(timer)
-  }, [activeFile, cursorLine, onActiveFileChange])
+  }, [activeFile, cursorLine])
 
   // Real-time Yjs CRDT co-editing room binding in multiplayer server mode
+  const currentUserId = currentUser?.id ?? null
+  const currentUserName = currentUser?.display_name || currentUser?.handle || 'Me'
+  const currentUserColor = currentUser?.color || '#3b82f6'
+
   useEffect(() => {
     const view = editorViewRef.current
     yjsBoundFileRef.current = null
-    if (!serverMode || !activeFile || !currentUser || previewFigure || !view) {
+    if (!serverMode || !activeFile || !currentUserId || previewFigure || !view) {
       if (yjsSessionRef.current) {
         yjsSessionRef.current.destroy()
         yjsSessionRef.current = null
       }
       if (view) {
-        view.dispatch({ effects: collabCompartmentRef.current.reconfigure([]) })
+        view.dispatch({
+          effects: [
+            collabCompartmentRef.current.reconfigure([]),
+            historyCompartmentRef.current.reconfigure([history(), keymap.of(historyKeymap)]),
+          ],
+        })
       }
       setYjsStatus('off')
       return
     }
 
-    view.dispatch({ effects: collabCompartmentRef.current.reconfigure([]) })
+    view.dispatch({
+      effects: [
+        collabCompartmentRef.current.reconfigure([]),
+        historyCompartmentRef.current.reconfigure([history(), keymap.of(historyKeymap)]),
+      ],
+    })
     if (yjsSessionRef.current) {
       yjsSessionRef.current.destroy()
       yjsSessionRef.current = null
@@ -1047,11 +1103,29 @@ export function WriteView({
       repoId,
       filePath: activeFile,
       user: {
-        name: currentUser.display_name || currentUser.handle,
-        color: currentUser.color || '#3b82f6',
+        name: currentUserName,
+        color: currentUserColor,
       },
       onStatusChange: (st) => {
         if (!cancelled) setYjsStatus(st)
+      },
+      onFatalClose: (code, reason) => {
+        if (cancelled) return
+        if (code === 4401) {
+          onUnauthorizedRef.current?.()
+        } else if (code === 4404) {
+          onToast(
+            'info',
+            lang === 'en' ? 'File removed or moved' : '文件已被删除或重命名',
+            reason || activeFile,
+          )
+        } else if (code === 4403) {
+          onToast(
+            'error',
+            lang === 'en' ? 'Access restricted' : '编辑权限受限或已变更',
+            reason || undefined,
+          )
+        }
       },
       onSynced: (initialText, binding) => {
         if (cancelled) return
@@ -1064,15 +1138,28 @@ export function WriteView({
         // in the same CodeMirror dispatch! Doing so causes y-codemirror.next's ViewPlugin to
         // observe the synthetic insert and push a duplicate copy of the file into Y.Text.
         curView.dispatch({
-          effects: collabCompartmentRef.current.reconfigure([]),
+          effects: [
+            collabCompartmentRef.current.reconfigure([]),
+            historyCompartmentRef.current.reconfigure([]),
+          ],
         })
         curView.dispatch({
           changes: { from: 0, to: curView.state.doc.length, insert: initialText },
         })
         curView.dispatch({
-          effects: collabCompartmentRef.current.reconfigure(
-            yCollab(binding.text, binding.awareness, { undoManager: binding.undoManager }),
-          ),
+          effects: [
+            collabCompartmentRef.current.reconfigure(
+              yCollab(binding.text, binding.awareness, { undoManager: binding.undoManager }),
+            ),
+            historyCompartmentRef.current.reconfigure(
+              canEditRef.current ? [keymap.of(yUndoManagerKeymap)] : [],
+            ),
+            readOnlyCompartmentRef.current.reconfigure(
+              canEditRef.current
+                ? []
+                : [EditorState.readOnly.of(true), EditorView.editable.of(false)],
+            ),
+          ],
         })
         yjsBoundFileRef.current = activeFile
 
@@ -1092,7 +1179,10 @@ export function WriteView({
       yjsBoundFileRef.current = null
       if (editorViewRef.current) {
         editorViewRef.current.dispatch({
-          effects: collabCompartmentRef.current.reconfigure([]),
+          effects: [
+            collabCompartmentRef.current.reconfigure([]),
+            historyCompartmentRef.current.reconfigure([history(), keymap.of(historyKeymap)]),
+          ],
         })
       }
       session.destroy()
@@ -1100,11 +1190,12 @@ export function WriteView({
         yjsSessionRef.current = null
       }
     }
-  }, [serverMode, repoId, activeFile, currentUser, previewFigure])
+  }, [serverMode, repoId, activeFile, currentUserId, currentUserName, currentUserColor, previewFigure])
 
   // Load file into CodeMirror
   const loadFile = useCallback(
     async (path: string, targetLine?: number | null, flash = false, silent = false) => {
+      const seq = ++loadFileSeqRef.current
       setLoadingFile(true)
       setFileError(null)
       setActiveFile(path)
@@ -1112,7 +1203,7 @@ export function WriteView({
       try {
         const res = await api.getRepoFile(repoId, path)
         // Guard against stale async HTTP response after switching files
-        if (activeFileRef.current !== path) return
+        if (loadFileSeqRef.current !== seq || activeFileRef.current !== path) return
         savedContentRef.current = res.content
         setDirty(false)
         setWordCounts({ total: countLatexWords(res.content), selected: 0 })
@@ -1122,7 +1213,7 @@ export function WriteView({
         if (view) {
           // If Yjs CRDT has already synced & bound this exact file, do NOT overwrite the
           // live collaborative editor via HTTP — that would emit a full-file Yjs mutation!
-          if (!(serverMode && yjsBoundFileRef.current === path)) {
+          if (!(serverModeRef.current && yjsBoundFileRef.current === path)) {
             view.dispatch({
               changes: { from: 0, to: view.state.doc.length, insert: res.content },
               ...(silent ? {} : { selection: { anchor: 0 } }),
@@ -1140,9 +1231,12 @@ export function WriteView({
           }
         }
       } catch (err) {
+        if (loadFileSeqRef.current !== seq) return
         setFileError(err instanceof Error ? err.message : 'Failed to load file')
       } finally {
-        setLoadingFile(false)
+        if (loadFileSeqRef.current === seq) {
+          setLoadingFile(false)
+        }
       }
     },
     [repoId, scrollEditorToLine],
@@ -1150,9 +1244,11 @@ export function WriteView({
 
   const refreshFileTree = useCallback(
     async (selectInitial = false) => {
+      const seq = ++treeSeqRef.current
       setLoadingTree(true)
       try {
         const res = await api.listRepoFiles(repoId)
+        if (treeSeqRef.current !== seq) return
         const nextFiles: RepoFilesResponse = {
           tex_files: res.tex_files ?? [],
           bib_files: res.bib_files ?? [],
@@ -1174,17 +1270,26 @@ export function WriteView({
           }
         }
       } catch (err) {
+        if (treeSeqRef.current !== seq) return
         onToast(
           'error',
           lang === 'en' ? 'Failed to list files' : '读取仓库文件列表失败',
           err instanceof Error ? err.message : undefined,
         )
       } finally {
-        setLoadingTree(false)
+        if (treeSeqRef.current === seq) {
+          setLoadingTree(false)
+        }
       }
     },
     [jumpTarget, lang, loadFile, mainTex, onClearJumpTarget, onToast, repoId],
   )
+
+  // Refresh file tree when teammates upload/rename/delete files over workspace WebSocket
+  useEffect(() => {
+    if (workspaceMutatedNonce <= 0) return
+    void refreshFileTree(false)
+  }, [workspaceMutatedNonce, refreshFileTree])
 
   const handleOpenInlineAi = useCallback(() => {
     const view = editorViewRef.current
@@ -1339,6 +1444,7 @@ export function WriteView({
 
   const handleSave = useCallback(
     async (compileAfter: boolean) => {
+      if (!canEditRef.current) return
       const file = activeFileRef.current
       const view = editorViewRef.current
       if (!file || !view) return
@@ -1346,8 +1452,10 @@ export function WriteView({
       setSaving(compileAfter ? 'compile' : 'save')
       try {
         const res = await api.saveRepoFile(repoId, file, content, compileAfter)
-        savedContentRef.current = content
-        setDirty(false)
+        if (activeFileRef.current === file) {
+          savedContentRef.current = content
+          setDirty(false)
+        }
         void loadSymbols()
         if (/\.tex$/i.test(file)) {
           void loadOutline()
@@ -2034,6 +2142,7 @@ export function WriteView({
               />
             ) : (
               <WriteFileTreePane
+                canEdit={canEdit}
                 visibleFileTree={visibleFileTree}
                 allDirPaths={allDirPaths}
                 allDirsExpanded={allDirsExpanded}
@@ -2160,27 +2269,45 @@ export function WriteView({
                 <span className="rounded bg-[#21262d] px-1.5 py-0.5 font-mono text-[10px] text-[#8b949e]">
                   L{cursorLine}
                 </span>
+                {!canEdit && (
+                  <span
+                    data-write-readonly="true"
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[10px] font-semibold text-sky-300"
+                  >
+                    {lang === 'en' ? 'Read-only reviewer' : '只读审阅'}
+                  </span>
+                )}
                 {serverMode && yjsStatus !== 'off' && (
                   <span
                     data-yjs-status={yjsStatus}
                     className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                       yjsStatus === 'connected'
                         ? 'bg-emerald-500/15 text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-300'
+                        : yjsStatus === 'disconnected'
+                          ? 'bg-red-500/15 text-red-300'
+                          : 'bg-amber-500/15 text-amber-300'
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        yjsStatus === 'connected' ? 'bg-emerald-400' : 'animate-pulse bg-amber-400'
+                        yjsStatus === 'connected'
+                          ? 'bg-emerald-400'
+                          : yjsStatus === 'disconnected'
+                            ? 'bg-red-400'
+                            : 'animate-pulse bg-amber-400'
                       }`}
                     />
                     {yjsStatus === 'connected'
                       ? lang === 'en'
                         ? 'Live Sync'
                         : '实时协同'
-                      : lang === 'en'
-                        ? 'Syncing...'
-                        : '连接中...'}
+                      : yjsStatus === 'disconnected'
+                        ? lang === 'en'
+                          ? 'Disconnected · Reconnecting'
+                          : '已断开 · 重连中'
+                        : lang === 'en'
+                          ? 'Syncing...'
+                          : '连接中...'}
                   </span>
                 )}
                 {dirty && (
@@ -2213,35 +2340,39 @@ export function WriteView({
               {t('write.wrap')}
             </button>
 
-            <button
-              type="button"
-              data-write-save="true"
-              disabled={!activeFile || saving !== null}
-              onClick={() => void handleSave(false)}
-              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
-            >
-              {saving === 'save' ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Save className="h-3 w-3 text-[#8b949e]" />
-              )}
-              {saving === 'save' ? t('write.saving') : t('write.save')}
-            </button>
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  data-write-save="true"
+                  disabled={!activeFile || saving !== null}
+                  onClick={() => void handleSave(false)}
+                  className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
+                >
+                  {saving === 'save' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Save className="h-3 w-3 text-[#8b949e]" />
+                  )}
+                  {saving === 'save' ? t('write.saving') : t('write.save')}
+                </button>
 
-            <button
-              type="button"
-              data-write-save-compile="true"
-              disabled={!activeFile || saving !== null}
-              onClick={() => void handleSave(true)}
-              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-40"
-            >
-              {saving === 'compile' ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Hammer className="h-3 w-3" />
-              )}
-              {saving === 'compile' ? t('write.compiling') : t('write.saveCompile')}
-            </button>
+                <button
+                  type="button"
+                  data-write-save-compile="true"
+                  disabled={!activeFile || saving !== null}
+                  onClick={() => void handleSave(true)}
+                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  {saving === 'compile' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Hammer className="h-3 w-3" />
+                  )}
+                  {saving === 'compile' ? t('write.compiling') : t('write.saveCompile')}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -2249,7 +2380,7 @@ export function WriteView({
         <div
           data-write-format-bar="true"
           className={
-            previewFigure
+            previewFigure || !canEdit
               ? 'hidden'
               : 'flex h-8 shrink-0 items-center justify-between gap-2 border-b border-[#262c36] bg-[#11161f] px-2.5 text-[11px]'
           }

@@ -34,7 +34,7 @@ from ..tex import (
     pdf_to_tex_location,
     tex_to_pdf_boxes,
 )
-from .deps import AppContext, run_audits_safe
+from .deps import AppContext, resolve_safe_source_path, run_audits_safe
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -51,9 +51,11 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/repos/{repo_id}/format-check")
     def run_pdf_format_check(
         repo_id: str,
+        request: Request,
         preset: str | None = Query(default=None),
         body_page_limit: int | None = Query(default=None, ge=1, le=200),
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         try:
@@ -78,8 +80,10 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/repos/{repo_id}/audit")
     def run_audit(
         repo_id: str,
+        request: Request,
         check_dblp: bool = Query(default=False),
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         rules = load_all_rules(ctx.current_data_dir())
@@ -111,6 +115,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             check_only=effective_check_only,
             engine=engine,
             data_dir=ctx.current_data_dir(),
+            allow_makefile=(not ctx.server_mode) or ctx.allow_makefile,
+            sandboxed=ctx.server_mode,
         )
         store.save_compile_report(report)
         tex_status = discover_tex_environment()
@@ -122,7 +128,12 @@ def build_router(ctx: AppContext) -> APIRouter:
         return report.model_copy(update={"tex_status": tex_status})
 
     @router.post("/api/repos/{repo_id}/open-pdf")
-    def open_repo_pdf(repo_id: str) -> dict[str, Any]:
+    def open_repo_pdf(repo_id: str, request: Request) -> dict[str, Any]:
+        if ctx.server_mode:
+            raise HTTPException(
+                status_code=403,
+                detail="Opening host desktop PDF viewer is disabled in server mode.",
+            )
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         resolved_pdf = ctx.resolve_safe_repo_pdf(
@@ -133,7 +144,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         return {"opened": opened, "pdf_path": pdf_path}
 
     @router.get("/api/repos/{repo_id}/pdf")
-    def get_repo_pdf(repo_id: str) -> FileResponse:
+    def get_repo_pdf(repo_id: str, request: Request) -> FileResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         resolved_pdf = ctx.resolve_safe_repo_pdf(
@@ -145,28 +157,23 @@ def build_router(ctx: AppContext) -> APIRouter:
             headers={
                 "Content-Disposition": f'inline; filename="{resolved_pdf.name}"',
                 "Cache-Control": "no-cache",
+                "X-Content-Type-Options": "nosniff",
             },
         )
 
     @router.get("/api/repos/{repo_id}/context", response_model=FileContextResponse)
     def get_file_context(
         repo_id: str,
+        request: Request,
         file: str = Query(..., min_length=1),
         line_start: int = Query(default=1, ge=1),
         line_end: int | None = Query(default=None, ge=1),
         radius: int = Query(default=10, ge=0, le=100),
     ) -> FileContextResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, repo = ctx.require_repo(repo_id)
 
-        repo_root = Path(repo.path).expanduser().resolve()
-        candidate = (repo_root / file).resolve()
-        try:
-            rel_clean = candidate.relative_to(repo_root).as_posix()
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid file path outside repository root: {file}",
-            ) from exc
+        rel_clean, candidate = resolve_safe_source_path(repo, file)
 
         if not candidate.is_file():
             raise HTTPException(
@@ -242,12 +249,14 @@ def build_router(ctx: AppContext) -> APIRouter:
     )
     def synctex_inverse(
         repo_id: str,
+        request: Request,
         page: int = Query(..., ge=1),
         x: float = Query(...),
         y: float = Query(...),
         radius: int = Query(default=6, ge=0, le=50),
         selected_text: str = Query(default=""),
     ) -> InverseSyncTexResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         pdf_path_obj = find_existing_pdf(
@@ -326,6 +335,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     )
     def synctex_inverse_box(
         repo_id: str,
+        request: Request,
         page: int = Query(..., ge=1),
         x1: float = Query(...),
         y1: float = Query(...),
@@ -334,6 +344,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         radius: int = Query(default=6, ge=0, le=50),
         selected_text: str = Query(default=""),
     ) -> InverseSyncTexBoxResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         store, repo = ctx.require_repo(repo_id)
         last_compile = store.get_latest_compile_report(repo_id)
         pdf_path_obj = find_existing_pdf(
@@ -413,12 +424,14 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.get("/api/repos/{repo_id}/symbols")
-    def get_repo_symbols(repo_id: str) -> dict[str, Any]:
+    def get_repo_symbols(repo_id: str, request: Request) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
         return extract_repo_symbols(repo.path, main_tex=repo.main_tex)
 
     @router.get("/api/repos/{repo_id}/outline")
-    def get_repo_outline(repo_id: str) -> dict[str, Any]:
+    def get_repo_outline(repo_id: str, request: Request) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
         return extract_document_outline(repo.path, main_tex=repo.main_tex)
 

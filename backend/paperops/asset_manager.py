@@ -251,11 +251,29 @@ def rename_repo_file(
     new_path: str,
     main_tex: str = "main.tex",
     update_references: bool = True,
+    *,
+    allow_makefile: bool = True,
 ) -> dict[str, Any]:
     """Safely rename/move a file inside repo_path and optionally update LaTeX references."""
     repo_root = Path(repo_path).expanduser().resolve()
     old_rel, src = _assert_safe_repo_path(repo_root, old_path)
     new_rel, dst = _assert_safe_repo_path(repo_root, new_path)
+
+    new_name = Path(new_rel).name
+    new_name_lower = new_name.lower()
+    if (
+        new_name.startswith(".")
+        or new_name_lower in (".latexmkrc", "latexmkrc", ".env")
+        or new_name_lower.startswith(".env.")
+    ):
+        raise AssetError(f"Disallowed destination filename: {new_name}")
+    if new_name in ("Makefile", "makefile"):
+        if not allow_makefile:
+            raise AssetError("Renaming to Makefile is disabled in server mode.")
+    else:
+        ext = Path(new_name).suffix.lower()
+        if ext not in ALLOWED_UPLOAD_EXTS and ext != ".md":
+            raise AssetError(f"Disallowed destination file extension: {ext or '(none)'}")
 
     if old_rel == new_rel:
         raise AssetError("Source and destination paths are identical.")

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..auth import (
+    ROLE_RANK,
     RepoMemberRole,
     SESSION_COOKIE_NAME,
     extract_request_token,
@@ -162,7 +163,11 @@ def build_router(ctx: AppContext) -> APIRouter:
     def logout(request: Request, response: Response) -> dict[str, Any]:
         raw = extract_request_token(request)
         if raw:
-            ctx.store().delete_auth_token_by_hash(hash_token(raw))
+            tok_id = ctx.store().delete_auth_token_by_hash(hash_token(raw))
+            if tok_id:
+                ctx.disconnect_collab_sessions(
+                    token_id=tok_id, code=4401, reason="Logged out"
+                )
         response.delete_cookie(SESSION_COOKIE_NAME, path="/")
         return {"ok": True}
 
@@ -253,9 +258,20 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=410, detail="Invite link has expired.")
         if not store.consume_invite_link(str(inv["code"])):
             raise HTTPException(status_code=410, detail="Invite link has reached its use limit.")
+        effective_role = str(inv["project_role"])
         if inv.get("repo_id"):
-            store.set_repo_member(str(inv["repo_id"]), str(user["id"]), str(inv["project_role"]))
-        return {"ok": True, "repo_id": inv.get("repo_id"), "role": inv["project_role"]}
+            existing_role = store.get_repo_member_role(
+                str(inv["repo_id"]), str(user["id"])
+            )
+            if existing_role and ROLE_RANK.get(existing_role, 0) > ROLE_RANK.get(
+                effective_role, 0
+            ):
+                effective_role = existing_role
+            else:
+                store.set_repo_member(
+                    str(inv["repo_id"]), str(user["id"]), effective_role
+                )
+        return {"ok": True, "repo_id": inv.get("repo_id"), "role": effective_role}
 
     # --- Personal Access Tokens (for local Open Agent `paperops watch --url ... --token ...`) ---
 
@@ -289,6 +305,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         deleted = ctx.store().delete_user_token(str(user["id"]), token_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Token not found.")
+        ctx.disconnect_collab_sessions(
+            token_id=token_id, code=4401, reason="Token revoked"
+        )
         return {"deleted": True, "id": token_id}
 
     # --- Repo Members & Invite Links ---
@@ -303,18 +322,49 @@ def build_router(ctx: AppContext) -> APIRouter:
     def update_repo_member(
         repo_id: str, user_id: str, body: UpdateMemberRoleRequest, request: Request
     ) -> dict[str, Any]:
-        ctx.assert_repo_role(request, repo_id, "owner")
+        caller = ctx.assert_repo_role(request, repo_id, "owner")
         store, _ = ctx.require_repo(repo_id)
         if store.get_user_by_id(user_id) is None:
             raise HTTPException(status_code=404, detail="User not found.")
+        current_role = store.get_repo_member_role(repo_id, user_id)
+        if current_role == "owner" and body.role != "owner":
+            owners = [
+                m for m in store.list_repo_members(repo_id) if m.get("repo_role") == "owner"
+            ]
+            if len(owners) <= 1 and not (caller and caller.get("role") == "admin"):
+                raise HTTPException(
+                    status_code=400, detail="Cannot demote the last owner of this paper."
+                )
         store.set_repo_member(repo_id, user_id, body.role)
+        # Immediately drop active Yjs/workspace sockets so demoted users reconnect with updated permissions
+        ctx.disconnect_collab_sessions(
+            user_id=user_id,
+            repo_id=repo_id,
+            code=4403,
+            reason="Permissions updated",
+        )
         return {"ok": True, "repo_id": repo_id, "user_id": user_id, "role": body.role}
 
     @router.delete("/api/repos/{repo_id}/members/{user_id}")
     def remove_repo_member(repo_id: str, user_id: str, request: Request) -> dict[str, Any]:
-        ctx.assert_repo_role(request, repo_id, "owner")
+        caller = ctx.assert_repo_role(request, repo_id, "owner")
         store, _ = ctx.require_repo(repo_id)
+        current_role = store.get_repo_member_role(repo_id, user_id)
+        if current_role == "owner":
+            owners = [
+                m for m in store.list_repo_members(repo_id) if m.get("repo_role") == "owner"
+            ]
+            if len(owners) <= 1 and not (caller and caller.get("role") == "admin"):
+                raise HTTPException(
+                    status_code=400, detail="Cannot remove the last owner of this paper."
+                )
         store.remove_repo_member(repo_id, user_id)
+        ctx.disconnect_collab_sessions(
+            user_id=user_id,
+            repo_id=repo_id,
+            code=4403,
+            reason="Membership removed",
+        )
         return {"deleted": True, "repo_id": repo_id, "user_id": user_id}
 
     @router.get("/api/repos/{repo_id}/invites")

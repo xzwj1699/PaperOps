@@ -401,7 +401,7 @@ def _ensure_makefile_synctex(
         xe = engines_raw["xelatex"]
         assert xe is not None
         engine_label = "xelatex"
-        cmd = [xe, "-synctex=1", "-interaction=nonstopmode"]
+        cmd = [xe, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode"]
         if use_outdir:
             cmd.append(f"-output-directory={pdf_dir}")
         cmd.append(main_tex)
@@ -409,7 +409,7 @@ def _ensure_makefile_synctex(
         pdf_bin = engines_raw["pdflatex"]
         assert pdf_bin is not None
         engine_label = "pdflatex"
-        cmd = [pdf_bin, "-synctex=1", "-interaction=nonstopmode"]
+        cmd = [pdf_bin, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode"]
         if use_outdir:
             cmd.append(f"-output-directory={pdf_dir}")
         cmd.append(main_tex)
@@ -426,7 +426,7 @@ def _ensure_makefile_synctex(
         xe = engines_raw["xelatex"]
         assert xe is not None
         engine_label = "xelatex"
-        cmd = [xe, "-synctex=1", "-interaction=nonstopmode"]
+        cmd = [xe, "-no-shell-escape", "-synctex=1", "-interaction=nonstopmode"]
         if use_outdir:
             cmd.append(f"-output-directory={pdf_dir}")
         cmd.append(main_tex)
@@ -465,8 +465,32 @@ def _ensure_makefile_synctex(
         return False, f"skipped:{engine_label}_error"
 
 
-def _augmented_tex_env(extra_bin_dirs_raw: list[str]) -> dict[str, str]:
+_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
+    "PAPEROPS_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "GEMINI_",
+    "GOOGLE_API",
+    "AWS_",
+    "AZURE_",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "HF_TOKEN",
+    "SSH_",
+)
+
+
+def _augmented_tex_env(
+    extra_bin_dirs_raw: list[str], *, sandboxed: bool = False
+) -> dict[str, str]:
     env = dict(os.environ)
+    if sandboxed:
+        for k in list(env.keys()):
+            upper = k.upper()
+            if any(upper.startswith(pref) for pref in _SENSITIVE_ENV_PREFIXES) or (
+                "SECRET" in upper or "TOKEN" in upper or "API_KEY" in upper or "PASSWORD" in upper
+            ):
+                env.pop(k, None)
     existing = env.get("PATH", "")
     parts: list[str] = []
     seen: set[str] = set()
@@ -475,6 +499,10 @@ def _augmented_tex_env(extra_bin_dirs_raw: list[str]) -> dict[str, str]:
             seen.add(d)
             parts.append(d)
     env["PATH"] = os.pathsep.join(parts)
+    # Harden kpathsea file access & disable shell escape
+    env["openin_any"] = "p"
+    env["openout_any"] = "p"
+    env["shell_escape"] = "f"
     return env
 
 
@@ -560,6 +588,8 @@ def compile_latex(
     timeout_seconds: int = 120,
     data_dir: Path | str | None = None,
     extra_search_dirs: list[str | Path] | None = None,
+    allow_makefile: bool = True,
+    sandboxed: bool = False,
 ) -> CompileReport:
     """Compile a LaTeX repository using smart toolchain discovery (Makefile / latexmk / tectonic / pdflatex / xelatex / opt-in docker)."""
     repo_dir = Path(repo_path).expanduser().resolve()
@@ -574,10 +604,21 @@ def compile_latex(
 
     raw_env = _discover_tex_raw(extra_search_dirs=extra_search_dirs)
     engines_raw: dict[str, str | None] = raw_env["engines_raw"]
-    env = _augmented_tex_env(raw_env["extra_bin_dirs_raw"])
+    env = _augmented_tex_env(raw_env["extra_bin_dirs_raw"], sandboxed=sandboxed)
     main_tex_path = repo_dir / main_tex
     stem = Path(main_tex).stem
     build_dir = get_data_dir(data_dir) / "builds" / (repo_id or repo_dir.name)
+
+    if engine == "makefile" and not allow_makefile:
+        return CompileReport(
+            repo_id=repo_id,
+            ok=False,
+            engine="makefile",
+            engine_used=None,
+            log_tail="Makefile compilation is disabled in server mode. Restart with --allow-makefile on trusted lab servers.",
+            error_code="MAKEFILE_DISABLED",
+            compiled_at=utc_now_iso(),
+        )
 
     if engine == "docker":
         docker_bin = engines_raw.get("docker")
@@ -594,12 +635,24 @@ def compile_latex(
             docker_bin,
             "run",
             "--rm",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--memory=2g",
+            "--pids-limit=256",
+            "-e",
+            "openin_any=p",
+            "-e",
+            "openout_any=p",
+            "-e",
+            "shell_escape=f",
             "-v",
             f"{repo_dir}:/work",
             "-w",
             "/work",
             "texlive/texlive:latest",
             "latexmk",
+            "-norc",
+            "-no-shell-escape",
             "-pdf",
             "-synctex=1",
             "-interaction=nonstopmode",
@@ -658,7 +711,12 @@ def compile_latex(
     make_bin = find_binary("make", extra_search_dirs=extra_search_dirs)
     chosen: str | None = None
     if engine == "auto":
-        if _makefile_looks_like_latex(repo_dir) and make_bin and raw_env["available"]:
+        if (
+            allow_makefile
+            and _makefile_looks_like_latex(repo_dir)
+            and make_bin
+            and raw_env["available"]
+        ):
             chosen = "makefile"
         elif engines_raw["latexmk"]:
             chosen = "latexmk"
@@ -669,7 +727,7 @@ def compile_latex(
         elif engines_raw["xelatex"]:
             chosen = "xelatex"
     elif engine == "makefile":
-        if _makefile_looks_like_latex(repo_dir) and make_bin:
+        if allow_makefile and _makefile_looks_like_latex(repo_dir) and make_bin:
             chosen = "makefile"
     elif engines_raw.get(engine):
         chosen = engine
@@ -762,6 +820,8 @@ def compile_latex(
             proc = subprocess.run(
                 [
                     bin_path,
+                    "-norc",
+                    "-no-shell-escape",
                     "-pdf",
                     "-synctex=1",
                     "-interaction=nonstopmode",
@@ -816,6 +876,7 @@ def compile_latex(
             assert bin_path is not None
             tex_cmd = [
                 bin_path,
+                "-no-shell-escape",
                 "-synctex=1",
                 "-interaction=nonstopmode",
                 f"-output-directory={build_dir}",
@@ -932,6 +993,8 @@ def compile_repo(
     timeout_seconds: int = 120,
     data_dir: Path | str | None = None,
     extra_search_dirs: list[str | Path] | None = None,
+    allow_makefile: bool = True,
+    sandboxed: bool = False,
 ) -> CompileReport:
     """Compile a registered PaperRepo (or inspect existing PDF/.log artifacts when check_only=True)."""
     return compile_latex(
@@ -943,6 +1006,8 @@ def compile_repo(
         timeout_seconds=timeout_seconds,
         data_dir=data_dir,
         extra_search_dirs=extra_search_dirs,
+        allow_makefile=allow_makefile,
+        sandboxed=sandboxed,
     )
 
 

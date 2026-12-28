@@ -30,9 +30,14 @@ from ..tex import find_existing_pdf
 
 MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024
 WRITABLE_SOURCE_EXTS = frozenset({".tex", ".bib", ".sty", ".cls", ".bst", ".txt", ".md"})
+DISALLOWED_SPECIAL_FILENAMES = frozenset({".latexmkrc", "latexmkrc", ".env"})
 ASSET_MEDIA_TYPES: dict[str, str] = {
     **IMAGE_MEDIA_TYPES,
     ".pdf": "application/pdf",
+}
+SAFE_MEDIA_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
 }
 
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]{0,31})")
@@ -95,9 +100,20 @@ def is_within_root(target: Path, root: Path) -> bool:
 
 def resolve_safe_source_path(repo: PaperRepo, rel_path: str) -> tuple[str, Path]:
     cleaned = rel_path.strip()
-    if not cleaned or cleaned.startswith("/") or cleaned.startswith("\\"):
+    if not cleaned or "\x00" in cleaned or cleaned.startswith("/") or cleaned.startswith("\\"):
         raise HTTPException(
             status_code=400, detail=f"Invalid relative file path: {rel_path}"
+        )
+    raw_parts = Path(cleaned).parts
+    if ".." in raw_parts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Path escapes repository root: {rel_path}",
+        )
+    if ".git" in raw_parts:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access to .git directory is forbidden: {rel_path}",
         )
     repo_root = Path(repo.path).expanduser().resolve()
     candidate = (repo_root / cleaned).resolve()
@@ -110,13 +126,44 @@ def resolve_safe_source_path(repo: PaperRepo, rel_path: str) -> tuple[str, Path]
         ) from exc
     if rel_posix in ("", "."):
         raise HTTPException(status_code=400, detail="File path must name a file.")
+    parts = Path(rel_posix).parts
+    if ".git" in parts:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access to .git directory is forbidden: {rel_path}",
+        )
+    fname_lower = Path(rel_posix).name.lower()
+    if fname_lower in DISALLOWED_SPECIAL_FILENAMES or fname_lower.startswith(".env."):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access to restricted config file is forbidden: {rel_posix}",
+        )
     return rel_posix, candidate
 
 
-def assert_writable_source_ext(rel_posix: str) -> None:
+def assert_writable_source_ext(
+    rel_posix: str,
+    *,
+    server_mode: bool = False,
+    allow_makefile: bool = False,
+    is_owner_or_admin: bool = True,
+) -> None:
     p = Path(rel_posix)
+    fname_lower = p.name.lower()
+    if fname_lower in DISALLOWED_SPECIAL_FILENAMES or fname_lower.startswith(".env."):
+        raise HTTPException(
+            status_code=403,
+            detail=f"File is restricted and not editable via PaperOps API: {p.name}",
+        )
     if p.name in ("Makefile", "makefile"):
-        return
+        if not server_mode:
+            return
+        if allow_makefile and is_owner_or_admin:
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="Editing Makefile is disabled in server mode (requires --allow-makefile and owner/admin role).",
+        )
     if p.suffix.lower() not in WRITABLE_SOURCE_EXTS:
         raise HTTPException(
             status_code=403,
@@ -197,9 +244,11 @@ class AppContext:
         *,
         server_mode: bool = False,
         workspace_root: Path | str | None = None,
+        allow_makefile: bool = False,
     ) -> None:
         self._data_dir_arg = data_dir
         self.server_mode = bool(server_mode)
+        self.allow_makefile = bool(allow_makefile)
         if workspace_root is not None:
             self._workspace_root_arg: Path | None = Path(workspace_root).expanduser()
         elif self.server_mode:
@@ -224,40 +273,93 @@ class AppContext:
     def assert_path_in_workspace(self, candidate: Path) -> Path:
         resolved = candidate.expanduser().resolve()
         root = self.workspace_root
-        if root is not None and not is_within_root(resolved, root):
+        if root is not None and (resolved == root or not is_within_root(resolved, root)):
             raise HTTPException(
                 status_code=403,
-                detail="Server mode restricts repositories to the configured workspace root.",
+                detail="Server mode restricts repositories to subdirectories of the configured workspace root.",
             )
         return resolved
 
-    def allocate_workspace_dir(self, name: str, requested_dir: str | None = None) -> Path:
+    def assert_no_repo_path_overlap(self, candidate: Path) -> None:
+        resolved = candidate.expanduser().resolve()
+        for existing in self.store().list_repos():
+            existing_root = Path(existing.path).expanduser().resolve()
+            if (
+                resolved == existing_root
+                or is_within_root(resolved, existing_root)
+                or is_within_root(existing_root, resolved)
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Target directory overlaps an existing repository.",
+                )
+
+    def allocate_workspace_dir(
+        self,
+        name: str,
+        requested_dir: str | None = None,
+        *,
+        owner_handle: str | None = None,
+        is_admin: bool = False,
+    ) -> Path:
         root = self.workspace_root
         if root is None:
             if not requested_dir or not requested_dir.strip():
                 raise HTTPException(status_code=400, detail="Directory is required.")
             return Path(requested_dir).expanduser().resolve()
+        base_root = root
+        if self.server_mode and owner_handle and not is_admin:
+            safe_owner = re.sub(r"[^a-zA-Z0-9._-]+", "-", owner_handle.strip().lower()).strip("-") or "user"
+            base_root = (root / safe_owner).resolve()
+            if not is_within_root(base_root, root) or base_root == root:
+                raise HTTPException(status_code=403, detail="Invalid user workspace namespace.")
+            base_root.mkdir(parents=True, exist_ok=True)
+
         raw = (requested_dir or "").strip()
         if raw:
             p = Path(raw).expanduser()
-            candidate = p.resolve() if p.is_absolute() else (root / raw).resolve()
-            if not is_within_root(candidate, root) or candidate == root:
+            candidate = p.resolve() if p.is_absolute() else (base_root / raw).resolve()
+            if not is_within_root(candidate, base_root) or candidate == base_root or candidate == root:
                 raise HTTPException(
                     status_code=403,
-                    detail="Target directory escapes the server workspace root.",
+                    detail="Target directory escapes your allowed workspace directory.",
                 )
+            self.assert_no_repo_path_overlap(candidate)
             return candidate
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", (name or "paper").strip()).strip("-").lower()
         slug = slug[:48] or "paper"
-        candidate = (root / slug).resolve()
+        candidate = (base_root / slug).resolve()
         if candidate.exists():
-            candidate = (root / f"{slug}-{new_id('ws').split('_')[-1][:6]}").resolve()
+            candidate = (base_root / f"{slug}-{new_id('ws').split('_')[-1][:6]}").resolve()
+        self.assert_no_repo_path_overlap(candidate)
         return candidate
 
     def get_request_user(self, request: Request | None) -> dict[str, Any] | None:
         if request is None:
             return None
         return getattr(request.state, "user", None)
+
+    def assert_admin(self, request: Request | None) -> dict[str, Any] | None:
+        if not self.server_mode:
+            return None
+        user = self.get_request_user(request)
+        if not user:
+            raise HTTPException(status_code=401, detail="Authentication required.")
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin permission required.")
+        return user
+
+    def get_effective_repo_role(
+        self, request: Request | None, repo_id: str
+    ) -> str | None:
+        if not self.server_mode:
+            return "owner"
+        user = self.get_request_user(request)
+        if not user:
+            return None
+        if user.get("role") == "admin":
+            return "owner"
+        return self.store().get_repo_member_role(repo_id, str(user["id"]))
 
     def assert_repo_role(
         self,
@@ -280,6 +382,24 @@ class AppContext:
             )
         return user
 
+    def assert_writable_path(
+        self,
+        request: Request | None,
+        repo_id: str,
+        rel_posix: str,
+    ) -> None:
+        if not self.server_mode:
+            assert_writable_source_ext(rel_posix, server_mode=False)
+            return
+        role = self.get_effective_repo_role(request, repo_id)
+        is_owner_or_admin = role == "owner"
+        assert_writable_source_ext(
+            rel_posix,
+            server_mode=True,
+            allow_makefile=self.allow_makefile,
+            is_owner_or_admin=is_owner_or_admin,
+        )
+
     def broadcast_workspace_event(
         self, repo_id: str, event_type: str, payload: dict[str, Any] | None = None
     ) -> None:
@@ -291,6 +411,37 @@ class AppContext:
         hub = self.collab_hub
         if hub is not None:
             hub.sync_external_text_threadsafe(repo_id, rel_path, new_text)
+
+    def evict_collab_path(
+        self, repo_id: str, rel_path: str, *, recursive: bool = False
+    ) -> None:
+        hub = self.collab_hub
+        if hub is not None:
+            hub.evict_path_threadsafe(repo_id, rel_path, recursive=recursive)
+
+    def evict_collab_repo(self, repo_id: str) -> None:
+        hub = self.collab_hub
+        if hub is not None:
+            hub.evict_repo_threadsafe(repo_id)
+
+    def disconnect_collab_sessions(
+        self,
+        *,
+        user_id: str | None = None,
+        repo_id: str | None = None,
+        token_id: str | None = None,
+        code: int = 4403,
+        reason: str = "Session revoked",
+    ) -> None:
+        hub = self.collab_hub
+        if hub is not None:
+            hub.disconnect_sessions_threadsafe(
+                user_id=user_id,
+                repo_id=repo_id,
+                token_id=token_id,
+                code=code,
+                reason=reason,
+            )
 
     def current_data_dir(self) -> Path:
         return get_data_dir(self._data_dir_arg)
@@ -454,12 +605,19 @@ class AppContext:
         store: PaperOpsStore,
         repo_id: str,
         agent_handle: str = "agent",
+        *,
+        allowed_repo_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         if repo_id == "*":
             repos = store.list_repos()
+            if allowed_repo_ids is not None:
+                repos = [r for r in repos if r.id in allowed_repo_ids]
         else:
-            single = store.get_repo(repo_id)
-            repos = [single] if single is not None else []
+            if allowed_repo_ids is not None and repo_id not in allowed_repo_ids:
+                repos = []
+            else:
+                single = store.get_repo(repo_id)
+                repos = [single] if single is not None else []
 
         settings = load_settings(self.current_data_dir())
         enriched: list[dict[str, Any]] = []
@@ -509,13 +667,22 @@ class AppContext:
         return enriched
 
     def _enrich_pending_review_requests(
-        self, store: PaperOpsStore, repo_id: str
+        self,
+        store: PaperOpsStore,
+        repo_id: str,
+        *,
+        allowed_repo_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         if repo_id == "*":
             repos = store.list_repos()
+            if allowed_repo_ids is not None:
+                repos = [r for r in repos if r.id in allowed_repo_ids]
         else:
-            single = store.get_repo(repo_id)
-            repos = [single] if single is not None else []
+            if allowed_repo_ids is not None and repo_id not in allowed_repo_ids:
+                repos = []
+            else:
+                single = store.get_repo(repo_id)
+                repos = [single] if single is not None else []
 
         enriched: list[dict[str, Any]] = []
         for r in repos:
@@ -569,6 +736,7 @@ class AppContext:
         agent_name: str = "agent",
         display_name: str | None = None,
         role: str = "",
+        allowed_repo_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         clamped = max(0.05, min(60.0, float(timeout)))
         with self._watcher_lock:
@@ -582,9 +750,11 @@ class AppContext:
 
         store = self.store()
         immediate_comments = self._enrich_pending_comments(
-            store, watch_key, agent_handle=handle
+            store, watch_key, agent_handle=handle, allowed_repo_ids=allowed_repo_ids
         )
-        immediate_reviews = self._enrich_pending_review_requests(store, watch_key)
+        immediate_reviews = self._enrich_pending_review_requests(
+            store, watch_key, allowed_repo_ids=allowed_repo_ids
+        )
         if immediate_comments or immediate_reviews:
             with self._watcher_lock:
                 self._upsert_watcher_locked(
@@ -606,9 +776,11 @@ class AppContext:
         try:
             s2 = self.store()
             after_comments = self._enrich_pending_comments(
-                s2, watch_key, agent_handle=handle
+                s2, watch_key, agent_handle=handle, allowed_repo_ids=allowed_repo_ids
             )
-            after_reviews = self._enrich_pending_review_requests(s2, watch_key)
+            after_reviews = self._enrich_pending_review_requests(
+                s2, watch_key, allowed_repo_ids=allowed_repo_ids
+            )
             if after_comments or after_reviews:
                 with self._watcher_lock:
                     self._upsert_watcher_locked(
@@ -639,9 +811,11 @@ class AppContext:
 
             s3 = self.store()
             woken_comments = self._enrich_pending_comments(
-                s3, watch_key, agent_handle=handle
+                s3, watch_key, agent_handle=handle, allowed_repo_ids=allowed_repo_ids
             )
-            woken_reviews = self._enrich_pending_review_requests(s3, watch_key)
+            woken_reviews = self._enrich_pending_review_requests(
+                s3, watch_key, allowed_repo_ids=allowed_repo_ids
+            )
             if woken_comments or woken_reviews:
                 with self._watcher_lock:
                     self._upsert_watcher_locked(
