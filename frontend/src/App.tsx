@@ -995,8 +995,7 @@ function WorkspaceApp() {
       await loadRepoWorkspace(activeRepoId)
       pushToast(
         'info',
-        `已拒绝 PR #${prId}`,
-        res.proposed_rule ? '已提炼新规则草稿，请在右侧确认沉淀' : undefined,
+        lang === 'en' ? `Rejected PR #${prId}` : `已拒绝 PR #${prId}`,
       )
       return res.proposed_rule ?? null
     } catch (err) {

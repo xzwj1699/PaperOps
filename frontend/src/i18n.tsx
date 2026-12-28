@@ -199,7 +199,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'checks.tabStyle': 'LaTeX & 风格',
     'checks.tabBib': 'BibTeX 引用',
     'checks.tabAnon': '双盲匿名',
-    'checks.styleEmpty': '所有 LaTeX 与风格规则检查均已通过！',
+    'checks.styleEmpty': '所有 LaTeX 与英文写作检查均已通过！',
     'checks.pdfNotCompiled': '尚未编译',
     'checks.pdfCompileNow': '点击编译',
     'checks.passed': '已通过',
@@ -380,7 +380,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'pr.selectPrompt': '选择左侧提案查看 Diff',
     'pr.selectDesc': '支持 Plan A / Plan B 对比、受保护行检查与随时撤销。',
     'pr.locatePdfPage': '定位 PDF（第 {p} 页）',
-    'pr.rejectDistill': '拒绝并沉淀规则',
+    'pr.rejectDistill': '拒绝提案',
     'pr.approveApply': '采用并应用',
     'pr.editApply': '微调后应用',
     'pr.confirmEditApply': '确认应用',
@@ -470,9 +470,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'comment.prReply': '追问讨论',
     'comment.issuePr': '生成提案',
     'comment.prChanges': '重改提案',
-    'comment.defaultPrPrompt': '请结合上下文与风格规则生成 Plan A / Plan B 最小改动 PR 提案。',
+    'comment.defaultPrPrompt': '请结合上下文生成 Plan A / Plan B 最小改动 PR 提案。',
     'comment.defaultPrChangesPrompt':
-      '请结合上下文与风格规则重新调整并生成 Plan A / Plan B 最小改动 PR 提案。',
+      '请结合上下文重新调整并生成 Plan A / Plan B 最小改动 PR 提案。',
 
     // Bib & Anon
     'bib.title': 'BibTeX 参考文献与双盲匿名排查',
@@ -1083,7 +1083,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'pr.selectPrompt': 'Select a PR on the left to inspect its Diff',
     'pr.selectDesc': 'Compare Plan A/B options, check protected lines, apply safely, or undo anytime.',
     'pr.locatePdfPage': 'Locate PDF (P.{p})',
-    'pr.rejectDistill': 'Reject + Distill Rule',
+    'pr.rejectDistill': 'Reject',
     'pr.approveApply': 'Approve & Apply',
     'pr.editApply': 'Edit & Apply',
     'pr.confirmEditApply': 'Confirm Apply',
@@ -1173,9 +1173,9 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'comment.issuePr': 'Propose',
     'comment.prChanges': 'Revise',
     'comment.defaultPrPrompt':
-      'Please generate minimal-diff Plan A / Plan B PR proposals based on the context and style rules.',
+      'Please generate minimal-diff Plan A / Plan B PR proposals based on the context.',
     'comment.defaultPrChangesPrompt':
-      'Please revise and regenerate minimal-diff Plan A / Plan B PR proposals based on the context and style rules.',
+      'Please revise and regenerate minimal-diff Plan A / Plan B PR proposals based on the context.',
 
     // Bib & Anon
     'bib.title': 'BibTeX & Double-Blind Anonymity Inspector',
