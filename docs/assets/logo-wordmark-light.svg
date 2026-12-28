@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 64" fill="none">
+  <defs>
+    <linearGradient id="paperops-wl-bg" x1="11" y1="6" x2="53" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6AC956" />
+      <stop offset="48%" stop-color="#47A141" />
+      <stop offset="100%" stop-color="#2B7730" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(2, 2) scale(0.9375)">
+    <path d="M17 6H39L54 21V50C54 54.4183 50.4183 58 46 58H17C12.5817 58 9 54.4183 9 50V14C9 9.58172 12.5817 6 17 6Z" fill="url(#paperops-wl-bg)" />
+    <path d="M39 6V16.5C39 18.9853 41.0147 21 43.5 21H54L39 6Z" fill="#B2EB98" fill-opacity="0.78" />
+    <path d="M39 21H54V24.5L39 21Z" fill="#1F5923" fill-opacity="0.26" />
+    <path d="M24 23V45" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" />
+    <path d="M39 31.5C39 38.8 33 41 24 41" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" />
+    <circle cx="24" cy="22" r="4.5" fill="#FFFFFF" />
+    <circle cx="24" cy="45" r="4.5" fill="#FFFFFF" />
+    <circle cx="39" cy="30" r="4.5" fill="#FFFFFF" />
+  </g>
+  <text x="72" y="44" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="38" letter-spacing="-0.8">
+    <tspan font-weight="700" fill="#18231C">Paper</tspan><tspan font-weight="600" fill="#2E7D32">Ops</tspan>
+  </text>
+</svg>

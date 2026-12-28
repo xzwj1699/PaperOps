@@ -4,7 +4,6 @@ import {
   Copy,
   ExternalLink,
   FileArchive,
-  FileCode2,
   FolderGit2,
   Hammer,
   History,
@@ -33,6 +32,7 @@ import { AppearancePopover } from './components/AppearancePopover'
 import { CustomSelect } from './components/CustomSelect'
 import { ExportModal } from './components/ExportModal'
 import { HistoryModal } from './components/HistoryModal'
+import { PaperOpsLogo } from './components/PaperOpsLogo'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { SummonReviewModal } from './components/SummonReviewModal'
 import { TexSetupModal } from './components/TexSetupModal'
@@ -1293,11 +1293,8 @@ export default function App() {
           /* Sleek 52px Collapsed Icon-Only Rail */
           <>
             <div className="flex flex-col items-center gap-2 border-b border-[#262c36] py-3">
-              <div
-                title="PaperOps"
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm"
-              >
-                <FileCode2 className="h-4 w-4" />
+              <div title="PaperOps" className="flex h-8 w-8 items-center justify-center">
+                <PaperOpsLogo className="h-8 w-8 drop-shadow-sm" />
               </div>
               <button
                 type="button"
@@ -1366,12 +1363,10 @@ export default function App() {
           <>
             {/* Brand Header */}
             <div className="flex items-center justify-between gap-2 border-b border-[#262c36] px-3.5 py-3">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-emerald-500 text-white shadow-sm">
-                  <FileCode2 className="h-4 w-4" />
-                </div>
-                <span className="truncate text-sm font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
-                  PaperOps
+              <div className="flex min-w-0 items-center gap-2">
+                <PaperOpsLogo className="h-7 w-7 shrink-0 drop-shadow-sm" />
+                <span className="truncate text-[15px] font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
+                  Paper<span className="font-semibold text-[#47A141]">Ops</span>
                 </span>
               </div>
 

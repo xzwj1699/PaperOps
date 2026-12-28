@@ -1,6 +1,11 @@
 <div align="center">
 
-# PaperOps
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg" />
+  <img src="docs/assets/logo-wordmark-light.svg" alt="PaperOps" height="58" />
+</picture>
+
+<br />
 
 **面向 AI 时代的本地 Overleaf 替代品 —— 离线极速写 LaTeX、双向 SyncTeX 阅览 PDF，并像审 GitHub PR 一样掌控每一处 AI 改动。**
 

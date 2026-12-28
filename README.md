@@ -1,6 +1,11 @@
 <div align="center">
 
-# PaperOps
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg" />
+  <img src="docs/assets/logo-wordmark-light.svg" alt="PaperOps" height="58" />
+</picture>
+
+<br />
 
 **A local-first Overleaf alternative built for the AI era — write LaTeX offline, preview PDFs with bidirectional SyncTeX, and review AI edits like GitHub PRs.**
 
