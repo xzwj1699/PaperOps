@@ -16,7 +16,6 @@ import {
   Terminal,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { SectionStatusControl } from '../components/SectionStatusControl'
 import { useI18n } from '../i18n'
 import type {
   ChangeReceipt,
@@ -428,22 +427,31 @@ export function OverviewView({
               const isLocating = locatingFile === sec.file
               const nextStatus = NEXT_STATUS[sec.status] ?? 'in_progress'
               const StatusIcon = STATUS_ICON_META[sec.status]?.icon ?? Circle
+              const curLabel = t(STATUS_ICON_META[sec.status]?.labelKey ?? 'overview.unreviewed')
               const nextLabel = t(STATUS_ICON_META[nextStatus].labelKey)
               const cleanTitle = cleanLatexTitle(sec.title) || sec.file
               const counts = sectionIssueCounts.get(sec.file) ?? { threads: 0, checks: 0 }
+
+              const statusBadgeCls =
+                sec.status === 'verified'
+                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                  : sec.status === 'in_progress'
+                    ? 'border-amber-500/30 bg-amber-500/12 text-amber-300 hover:bg-amber-500/20'
+                    : 'border-transparent bg-transparent text-[var(--po-text-muted)] hover:border-[var(--po-border)] hover:bg-[var(--po-bg-elevated)] hover:text-[var(--po-text-primary)]'
 
               return (
                 <div
                   key={sec.file}
                   data-section-row={sec.file}
-                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-3 transition hover:bg-[#1c222d]/60"
+                  className="group flex items-center justify-between gap-3 px-5 py-2.5 transition-colors hover:bg-[var(--po-bg-hover)]/65"
                 >
-                  <div className="flex min-w-[200px] flex-1 items-center gap-3">
+                  {/* Left: Status Icon + Clickable Section Title + Muted File Path */}
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => void handleSetStatus(sec, nextStatus)}
                       title={t('overview.quickCycleTip', { label: nextLabel })}
-                      className="shrink-0 rounded-full p-1 transition hover:bg-[#262c36] active:scale-95"
+                      className="shrink-0 rounded-full p-1 transition hover:bg-[var(--po-bg-elevated)] active:scale-95"
                     >
                       <StatusIcon
                         className={`h-4 w-4 transition-colors duration-200 ${
@@ -456,25 +464,62 @@ export function OverviewView({
                       />
                     </button>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="text-xs font-semibold text-[#e6edf3]">
-                          {cleanTitle}
-                        </span>
-                        <span className="shrink-0 whitespace-nowrap rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[11px] text-[#8b949e]">
-                          {sec.file}
-                        </span>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleJumpSectionPdf(sec)}
+                      title={t('overview.locatePdf')}
+                      className="flex min-w-0 flex-1 items-baseline gap-2.5 text-left"
+                    >
+                      <span className="truncate text-[13px] font-medium text-[var(--po-text-primary)] transition-colors group-hover:text-[var(--po-accent-text)]">
+                        {cleanTitle}
+                      </span>
+                      <span className="hidden shrink-0 truncate font-mono text-[11px] text-[var(--po-text-muted)] opacity-75 sm:inline">
+                        {sec.file}
+                      </span>
+                    </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {/* Clean Thread / Check Pill */}
+                  {/* Right: Hover-Reveal Actions + Non-Zero Issue Pill + Single Compact Status Pill */}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {/* Hover-reveal ghost actions (zero button-wall clutter at rest) */}
+                    <div
+                      className={`flex items-center gap-1 transition-opacity duration-150 ${
+                        isLocating
+                          ? 'opacity-100'
+                          : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={isLocating}
+                        onClick={() => void handleJumpSectionPdf(sec)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-elevated)] hover:text-purple-400 disabled:opacity-50"
+                      >
+                        {isLocating ? (
+                          <Loader2 className="h-3 w-3 animate-spin text-purple-400" />
+                        ) : (
+                          <FileSearch className="h-3 w-3" />
+                        )}
+                        {t('overview.locatePdf')}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-section-review={sec.file}
+                        onClick={() => onGenerateSectionPrompt(sec.file)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-elevated)] hover:text-[var(--po-accent-text)]"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {t('overview.reviewPrompt')}
+                      </button>
+                    </div>
+
+                    {/* Issue / Check badge (only shown when > 0, leaving calm whitespace at 0) */}
                     {counts.threads > 0 ? (
                       <button
                         type="button"
                         onClick={() => onNavigate('issues')}
-                        className="rounded-full border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-sky-200 hover:bg-sky-500/25"
+                        className="rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-sky-300 transition hover:bg-sky-500/22"
                       >
                         {t('overview.sectionThreads', { n: counts.threads })}
                       </button>
@@ -482,46 +527,21 @@ export function OverviewView({
                       <button
                         type="button"
                         onClick={() => onNavigate('bib-anon')}
-                        className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#8b949e] hover:border-amber-500/40 hover:text-amber-200"
+                        className="rounded-full border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[var(--po-text-muted)] transition hover:border-amber-500/40 hover:text-amber-300"
                       >
                         {t('overview.sectionChecks', { n: counts.checks })}
                       </button>
-                    ) : (
-                      <span className="text-[11px] whitespace-nowrap text-[#484f58]">
-                        {t('overview.sectionClean')}
-                      </span>
-                    )}
+                    ) : null}
 
-                    {/* Apple/Linear-Style Sliding Pill Segmented Control */}
-                    <SectionStatusControl
-                      value={sec.status}
-                      onChange={(st) => void handleSetStatus(sec, st)}
-                    />
-
-                    {/* Jump to PDF section page */}
+                    {/* Compact Single-Pill Status Toggle (click to cycle unreviewed -> in_progress -> verified) */}
                     <button
                       type="button"
-                      disabled={isLocating}
-                      onClick={() => void handleJumpSectionPdf(sec)}
-                      className="inline-flex items-center gap-1 rounded-md border border-purple-500/35 bg-purple-500/10 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-purple-200 hover:bg-purple-500/20 disabled:opacity-50"
+                      data-section-status-pill={sec.status}
+                      onClick={() => void handleSetStatus(sec, nextStatus)}
+                      title={t('overview.quickCycleTip', { label: nextLabel })}
+                      className={`inline-flex w-[64px] items-center justify-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition active:scale-95 ${statusBadgeCls}`}
                     >
-                      {isLocating ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <FileSearch className="h-3 w-3 text-purple-300" />
-                      )}
-                      {t('overview.locatePdf')}
-                    </button>
-
-                    {/* Review Section (opens SummonReviewModal pre-scoped to this .tex file) */}
-                    <button
-                      type="button"
-                      data-section-review={sec.file}
-                      onClick={() => onGenerateSectionPrompt(sec.file)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium whitespace-nowrap text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-300"
-                    >
-                      <Sparkles className="h-3 w-3 text-sky-400" />
-                      {t('overview.reviewPrompt')}
+                      {curLabel}
                     </button>
                   </div>
                 </div>
