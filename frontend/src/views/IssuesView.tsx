@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -1074,50 +1075,81 @@ export function IssuesView({
 
               {/* 3. Single Active Versioned Proposal Slot (v1 → v2 → v3) */}
               {displayedPr &&
-                (hasOnlyPastPrs ? (
-                  <div
-                    data-collapsed-rejected-prs="true"
-                    className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedPastPrsByIssue((prev) => ({
-                          ...prev,
-                          [activeIssue.id]: !prev[activeIssue.id],
-                        }))
-                      }
-                      className="flex w-full items-center justify-between px-3.5 py-2 text-xs font-medium text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]"
+                (hasOnlyPastPrs ? (() => {
+                  const supMatch = (displayedPr.reject_reason ?? '').match(
+                    /#(pr_[A-Za-z0-9_-]+)/,
+                  )
+                  const supersedingPrId = supMatch ? supMatch[1] : null
+                  return (
+                    <div
+                      data-collapsed-rejected-prs="true"
+                      className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]"
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        {showPastPrs ? (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        )}
-                        <GitPullRequest className="h-3.5 w-3.5" />
-                        {t('pr.pastProposals', { n: chronologicalPrs.length })}
-                      </span>
-                      <span className="font-mono text-[10px]">#{displayedPr.id}</span>
-                    </button>
-                    {showPastPrs && (
-                      <div className="border-t border-[var(--po-border)] p-3">
-                        <InlinePrCard
-                          pr={displayedPr}
-                          repoId={repoId}
-                          allVersions={chronologicalPrs}
-                          onSelectVersion={(prId) =>
-                            setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedPastPrsByIssue((prev) => ({
+                              ...prev,
+                              [activeIssue.id]: !prev[activeIssue.id],
+                            }))
                           }
-                          onApplyPR={onApplyPR}
-                          onRejectPR={onRejectPR}
-                          onRevertPR={onRevertPR}
-                          onSaveDistilledRule={onSaveDistilledRule}
-                        />
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-[var(--po-text-muted)] transition hover:text-[var(--po-text-primary)]"
+                        >
+                          {showPastPrs ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t('pr.pastProposals', { n: chronologicalPrs.length })}</span>
+                          <span className="font-mono text-[10px] opacity-80">
+                            #{displayedPr.id}
+                          </span>
+                          {supersedingPrId && (
+                            <span className="truncate text-[11px] text-amber-200">
+                              ·{' '}
+                              {lang === 'en'
+                                ? `Superseded by #${supersedingPrId}`
+                                : `已合并至新提案 #${supersedingPrId}`}
+                            </span>
+                          )}
+                        </button>
+
+                        {supersedingPrId && (
+                          <button
+                            type="button"
+                            data-collapsed-jump-superseding={supersedingPrId}
+                            onClick={() => onOpenPR(supersedingPrId)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                          >
+                            {lang === 'en'
+                              ? `Open #${supersedingPrId}`
+                              : `查看新提案 #${supersedingPrId}`}
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ) : (
+                      {showPastPrs && (
+                        <div className="border-t border-[var(--po-border)] p-3">
+                          <InlinePrCard
+                            pr={displayedPr}
+                            repoId={repoId}
+                            allVersions={chronologicalPrs}
+                            onSelectVersion={(prId) =>
+                              setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
+                            }
+                            onOpenPR={onOpenPR}
+                            onApplyPR={onApplyPR}
+                            onRejectPR={onRejectPR}
+                            onRevertPR={onRevertPR}
+                            onSaveDistilledRule={onSaveDistilledRule}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )
+                })() : (
                   <InlinePrCard
                     pr={displayedPr}
                     repoId={repoId}
@@ -1125,6 +1157,7 @@ export function IssuesView({
                     onSelectVersion={(prId) =>
                       setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
                     }
+                    onOpenPR={onOpenPR}
                     onApplyPR={onApplyPR}
                     onRejectPR={onRejectPR}
                     onRevertPR={onRevertPR}
@@ -1287,6 +1320,7 @@ export function IssuesView({
             <InlinePrCard
               pr={pr}
               repoId={repoId}
+              onOpenPR={onOpenPR}
               onApplyPR={onApplyPR}
               onRejectPR={onRejectPR}
               onRevertPR={onRevertPR}

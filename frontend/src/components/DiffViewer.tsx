@@ -1,9 +1,19 @@
-import { useMemo, useState } from 'react'
-import { Check, Columns2, Copy, Rows3, WrapText } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Check,
+  Columns2,
+  Copy,
+  FoldVertical,
+  Rows3,
+  UnfoldVertical,
+  WrapText,
+} from 'lucide-react'
 import { useI18n } from '../i18n'
 import { buildDiff, type DiffToken } from '../utils/diff'
 
 const STORAGE_DIFF_VIEW_MODE_KEY = 'paperops.diff_view_mode'
+const CONTEXT_KEEP_LINES = 3
+const MIN_FOLD_LINES = 5
 
 function readStoredDiffViewMode(fallback: 'split' | 'unified'): 'split' | 'unified' {
   try {
@@ -13,6 +23,75 @@ function readStoredDiffViewMode(fallback: 'split' | 'unified'): 'split' | 'unifi
     // ignore
   }
   return fallback
+}
+
+type DiffChunk<T> =
+  | { kind: 'row'; idx: number; row: T }
+  | {
+      kind: 'fold'
+      id: number
+      rows: Array<{ idx: number; row: T }>
+      startLine: number | null
+      endLine: number | null
+    }
+
+function buildFoldedChunks<T>(
+  rows: T[],
+  isContext: (row: T) => boolean,
+  getLineNo: (row: T) => number | null,
+): { chunks: Array<DiffChunk<T>>; totalFoldableLines: number } {
+  const n = rows.length
+  const changedIndices: number[] = []
+  for (let i = 0; i < n; i += 1) {
+    if (!isContext(rows[i])) changedIndices.push(i)
+  }
+  if (changedIndices.length === 0) {
+    return {
+      chunks: rows.map((row, idx) => ({ kind: 'row', idx, row })),
+      totalFoldableLines: 0,
+    }
+  }
+
+  const keep = new Array<boolean>(n).fill(false)
+  for (const c of changedIndices) {
+    const lo = Math.max(0, c - CONTEXT_KEEP_LINES)
+    const hi = Math.min(n - 1, c + CONTEXT_KEEP_LINES)
+    for (let i = lo; i <= hi; i += 1) keep[i] = true
+  }
+
+  const chunks: Array<DiffChunk<T>> = []
+  let totalFoldableLines = 0
+  let foldId = 0
+  let i = 0
+  while (i < n) {
+    if (keep[i]) {
+      chunks.push({ kind: 'row', idx: i, row: rows[i] })
+      i += 1
+      continue
+    }
+    let j = i
+    while (j < n && !keep[j]) j += 1
+    const runLen = j - i
+    if (runLen >= MIN_FOLD_LINES) {
+      const slice: Array<{ idx: number; row: T }> = []
+      for (let k = i; k < j; k += 1) slice.push({ idx: k, row: rows[k] })
+      chunks.push({
+        kind: 'fold',
+        id: foldId++,
+        rows: slice,
+        startLine: getLineNo(rows[i]),
+        endLine: getLineNo(rows[j - 1]),
+      })
+      totalFoldableLines += runLen
+    } else {
+      for (let k = i; k < j; k += 1) {
+        chunks.push({ kind: 'row', idx: k, row: rows[k] })
+      }
+    }
+    i = j
+  }
+
+  return { chunks, totalFoldableLines }
 }
 
 interface DiffViewerProps {
@@ -69,6 +148,13 @@ export function DiffViewer({
   )
   const [wrap, setWrap] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [expandAllContext, setExpandAllContext] = useState(false)
+  const [expandedFoldIds, setExpandedFoldIds] = useState<Record<number, boolean>>({})
+
+  useEffect(() => {
+    setExpandAllContext(false)
+    setExpandedFoldIds({})
+  }, [originalText, proposedText, file, lineStart])
 
   const handleSetViewMode = (next: 'split' | 'unified') => {
     setViewMode(next)
@@ -84,6 +170,31 @@ export function DiffViewer({
     [originalText, proposedText, lineStart, unifiedFallback],
   )
 
+  const splitFolded = useMemo(
+    () =>
+      buildFoldedChunks(
+        diff.split,
+        (row) => row.left.type === 'context' && row.right.type === 'context',
+        (row) => row.left.lineNo ?? row.right.lineNo ?? null,
+      ),
+    [diff.split],
+  )
+
+  const unifiedFolded = useMemo(
+    () =>
+      buildFoldedChunks(
+        diff.unified,
+        (row) => row.type === 'context',
+        (row) => row.oldLineNo ?? row.newLineNo ?? null,
+      ),
+    [diff.unified],
+  )
+
+  const activeFoldableLines =
+    viewMode === 'split'
+      ? splitFolded.totalFoldableLines
+      : unifiedFolded.totalFoldableLines
+
   const handleCopyProposed = async () => {
     try {
       await navigator.clipboard.writeText(proposedText)
@@ -95,6 +206,158 @@ export function DiffViewer({
   }
 
   const wrapCls = wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+
+  const renderSplitRow = (row: (typeof diff.split)[number], idx: number) => {
+    const lBg =
+      row.left.type === 'del'
+        ? 'diff-del-bg'
+        : row.left.type === 'empty'
+          ? 'diff-empty-bg'
+          : ''
+    const lGutter =
+      row.left.type === 'del' ? 'diff-del-gutter' : 'bg-[#0d1117] text-[#484f58]'
+    const rBg =
+      row.right.type === 'add'
+        ? 'diff-add-bg'
+        : row.right.type === 'empty'
+          ? 'diff-empty-bg'
+          : ''
+    const rGutter =
+      row.right.type === 'add' ? 'diff-add-gutter' : 'bg-[#0d1117] text-[#484f58]'
+
+    return (
+      <tr key={idx} className="align-top hover:brightness-110">
+        <td
+          className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${lGutter}`}
+        >
+          {row.left.lineNo ?? ''}
+        </td>
+        <td
+          className={`select-none px-1 py-0.5 text-center text-[11px] ${lBg} ${
+            row.left.type === 'del' ? 'text-red-400' : 'text-transparent'
+          }`}
+        >
+          {row.left.type === 'del' ? '-' : ''}
+        </td>
+        <td
+          className={`border-r border-[#262c36] px-2 py-0.5 text-[#e6edf3] ${lBg} ${wrapCls}`}
+        >
+          {row.left.type === 'empty' ? (
+            '\u00A0'
+          ) : (
+            <TokenizedText
+              text={row.left.text}
+              tokens={row.left.tokens}
+              kind={row.left.type === 'del' ? 'del' : 'context'}
+            />
+          )}
+        </td>
+
+        <td
+          className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${rGutter}`}
+        >
+          {row.right.lineNo ?? ''}
+        </td>
+        <td
+          className={`select-none px-1 py-0.5 text-center text-[11px] ${rBg} ${
+            row.right.type === 'add' ? 'text-emerald-400' : 'text-transparent'
+          }`}
+        >
+          {row.right.type === 'add' ? '+' : ''}
+        </td>
+        <td className={`px-2 py-0.5 text-[#e6edf3] ${rBg} ${wrapCls}`}>
+          {row.right.type === 'empty' ? (
+            '\u00A0'
+          ) : (
+            <TokenizedText
+              text={row.right.text}
+              tokens={row.right.tokens}
+              kind={row.right.type === 'add' ? 'add' : 'context'}
+            />
+          )}
+        </td>
+      </tr>
+    )
+  }
+
+  const renderUnifiedRow = (line: (typeof diff.unified)[number], idx: number) => {
+    const rowBg =
+      line.type === 'del'
+        ? 'diff-del-bg'
+        : line.type === 'add'
+          ? 'diff-add-bg'
+          : ''
+    const gutterCls =
+      line.type === 'del'
+        ? 'diff-del-gutter'
+        : line.type === 'add'
+          ? 'diff-add-gutter'
+          : 'bg-[#0d1117] text-[#484f58]'
+    const sign = line.type === 'del' ? '-' : line.type === 'add' ? '+' : ' '
+    const signCls =
+      line.type === 'del'
+        ? 'text-red-400'
+        : line.type === 'add'
+          ? 'text-emerald-400'
+          : 'text-transparent'
+
+    return (
+      <tr key={idx} className="align-top hover:brightness-110">
+        <td
+          className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${gutterCls}`}
+        >
+          {line.oldLineNo ?? ''}
+        </td>
+        <td
+          className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${gutterCls}`}
+        >
+          {line.newLineNo ?? ''}
+        </td>
+        <td className={`select-none px-1.5 py-0.5 text-center text-[11px] ${rowBg} ${signCls}`}>
+          {sign}
+        </td>
+        <td className={`px-2 py-0.5 text-[#e6edf3] ${rowBg} ${wrapCls}`}>
+          <TokenizedText text={line.text} tokens={line.tokens} kind={line.type} />
+        </td>
+      </tr>
+    )
+  }
+
+  const renderFoldDivider = (
+    chunk: Extract<DiffChunk<unknown>, { kind: 'fold' }>,
+    colSpan: number,
+  ) => {
+    const rangeHint =
+      chunk.startLine != null && chunk.endLine != null
+        ? `L${chunk.startLine}–L${chunk.endLine}`
+        : ''
+    return (
+      <tr key={`fold-${chunk.id}`} data-diff-fold-row={chunk.id}>
+        <td
+          colSpan={colSpan}
+          className="border-y border-[var(--po-border)] bg-[var(--po-bg-surface)] p-0"
+        >
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedFoldIds((prev) => ({ ...prev, [chunk.id]: true }))
+            }
+            className="flex w-full items-center justify-center gap-2 px-3 py-1.5 font-sans text-[11px] font-medium text-[var(--po-text-muted)] transition hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-accent-text)]"
+          >
+            <UnfoldVertical className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {lang === 'en'
+                ? `Expand ${chunk.rows.length} unchanged lines`
+                : `展开 ${chunk.rows.length} 行未改动上下文`}
+            </span>
+            {rangeHint && (
+              <span className="font-mono text-[10px] opacity-70">{rangeHint}</span>
+            )}
+          </button>
+        </td>
+      </tr>
+    )
+  }
 
   return (
     <div className="overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]">
@@ -111,7 +374,31 @@ export function DiffViewer({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeFoldableLines > 0 && (
+            <button
+              type="button"
+              data-diff-toggle-context="true"
+              onClick={() => {
+                setExpandAllContext((v) => !v)
+                setExpandedFoldIds({})
+              }}
+              className="inline-flex items-center gap-1 rounded border border-[#30363d] bg-[#0d1117] px-2 py-1 text-[11px] text-[#8b949e] transition hover:text-[#e6edf3]"
+            >
+              {expandAllContext ? (
+                <>
+                  <FoldVertical className="h-3 w-3" />
+                  {lang === 'en' ? 'Fold Context' : '折叠未改'}
+                </>
+              ) : (
+                <>
+                  <UnfoldVertical className="h-3 w-3" />
+                  {lang === 'en' ? 'Expand All' : '展开全部'}
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setWrap((w) => !w)}
@@ -186,87 +473,14 @@ export function DiffViewer({
               <col className="w-[calc(50%-4rem)]" />
             </colgroup>
             <tbody>
-              {diff.split.map((row, idx) => {
-                const lBg =
-                  row.left.type === 'del'
-                    ? 'diff-del-bg'
-                    : row.left.type === 'empty'
-                      ? 'diff-empty-bg'
-                      : ''
-                const lGutter =
-                  row.left.type === 'del'
-                    ? 'diff-del-gutter'
-                    : 'bg-[#0d1117] text-[#484f58]'
-                const rBg =
-                  row.right.type === 'add'
-                    ? 'diff-add-bg'
-                    : row.right.type === 'empty'
-                      ? 'diff-empty-bg'
-                      : ''
-                const rGutter =
-                  row.right.type === 'add'
-                    ? 'diff-add-gutter'
-                    : 'bg-[#0d1117] text-[#484f58]'
-
-                return (
-                  <tr key={idx} className="align-top hover:brightness-110">
-                    {/* Left line number */}
-                    <td
-                      className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${lGutter}`}
-                    >
-                      {row.left.lineNo ?? ''}
-                    </td>
-                    {/* Left sign */}
-                    <td
-                      className={`select-none px-1 py-0.5 text-center text-[11px] ${lBg} ${
-                        row.left.type === 'del' ? 'text-red-400' : 'text-transparent'
-                      }`}
-                    >
-                      {row.left.type === 'del' ? '-' : ''}
-                    </td>
-                    {/* Left content */}
-                    <td
-                      className={`border-r border-[#262c36] px-2 py-0.5 text-[#e6edf3] ${lBg} ${wrapCls}`}
-                    >
-                      {row.left.type === 'empty' ? (
-                        '\u00A0'
-                      ) : (
-                        <TokenizedText
-                          text={row.left.text}
-                          tokens={row.left.tokens}
-                          kind={row.left.type === 'del' ? 'del' : 'context'}
-                        />
-                      )}
-                    </td>
-
-                    {/* Right line number */}
-                    <td
-                      className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${rGutter}`}
-                    >
-                      {row.right.lineNo ?? ''}
-                    </td>
-                    {/* Right sign */}
-                    <td
-                      className={`select-none px-1 py-0.5 text-center text-[11px] ${rBg} ${
-                        row.right.type === 'add' ? 'text-emerald-400' : 'text-transparent'
-                      }`}
-                    >
-                      {row.right.type === 'add' ? '+' : ''}
-                    </td>
-                    {/* Right content */}
-                    <td className={`px-2 py-0.5 text-[#e6edf3] ${rBg} ${wrapCls}`}>
-                      {row.right.type === 'empty' ? (
-                        '\u00A0'
-                      ) : (
-                        <TokenizedText
-                          text={row.right.text}
-                          tokens={row.right.tokens}
-                          kind={row.right.type === 'add' ? 'add' : 'context'}
-                        />
-                      )}
-                    </td>
-                  </tr>
-                )
+              {splitFolded.chunks.flatMap((chunk) => {
+                if (chunk.kind === 'row') {
+                  return [renderSplitRow(chunk.row, chunk.idx)]
+                }
+                if (expandAllContext || expandedFoldIds[chunk.id]) {
+                  return chunk.rows.map((item) => renderSplitRow(item.row, item.idx))
+                }
+                return [renderFoldDivider(chunk, 6)]
               })}
             </tbody>
           </table>
@@ -279,51 +493,14 @@ export function DiffViewer({
               <col />
             </colgroup>
             <tbody>
-              {diff.unified.map((line, idx) => {
-                const rowBg =
-                  line.type === 'del'
-                    ? 'diff-del-bg'
-                    : line.type === 'add'
-                      ? 'diff-add-bg'
-                      : ''
-                const gutterCls =
-                  line.type === 'del'
-                    ? 'diff-del-gutter'
-                    : line.type === 'add'
-                      ? 'diff-add-gutter'
-                      : 'bg-[#0d1117] text-[#484f58]'
-                const sign = line.type === 'del' ? '-' : line.type === 'add' ? '+' : ' '
-                const signCls =
-                  line.type === 'del'
-                    ? 'text-red-400'
-                    : line.type === 'add'
-                      ? 'text-emerald-400'
-                      : 'text-transparent'
-
-                return (
-                  <tr key={idx} className="align-top hover:brightness-110">
-                    <td
-                      className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${gutterCls}`}
-                    >
-                      {line.oldLineNo ?? ''}
-                    </td>
-                    <td
-                      className={`select-none border-r border-[#21262d] px-2 py-0.5 text-right text-[11px] ${gutterCls}`}
-                    >
-                      {line.newLineNo ?? ''}
-                    </td>
-                    <td className={`select-none px-1.5 py-0.5 text-center text-[11px] ${rowBg} ${signCls}`}>
-                      {sign}
-                    </td>
-                    <td className={`px-2 py-0.5 text-[#e6edf3] ${rowBg} ${wrapCls}`}>
-                      <TokenizedText
-                        text={line.text}
-                        tokens={line.tokens}
-                        kind={line.type}
-                      />
-                    </td>
-                  </tr>
-                )
+              {unifiedFolded.chunks.flatMap((chunk) => {
+                if (chunk.kind === 'row') {
+                  return [renderUnifiedRow(chunk.row, chunk.idx)]
+                }
+                if (expandAllContext || expandedFoldIds[chunk.id]) {
+                  return chunk.rows.map((item) => renderUnifiedRow(item.row, item.idx))
+                }
+                return [renderFoldDivider(chunk, 4)]
               })}
             </tbody>
           </table>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookmarkPlus,
   Check,
   CheckCircle2,
@@ -24,6 +25,7 @@ interface InlinePrCardProps {
   repoId: string
   allVersions?: PRProposal[]
   onSelectVersion?: (prId: string) => void
+  onOpenPR?: (prId: string) => void
   onApplyPR: (
     prId: string,
     option: string,
@@ -44,6 +46,7 @@ export function InlinePrCard({
   repoId,
   allVersions,
   onSelectVersion,
+  onOpenPR,
   onApplyPR,
   onRejectPR,
   onRevertPR,
@@ -296,12 +299,41 @@ export function InlinePrCard({
           </div>
         )}
 
-        {pr.status === 'rejected' && pr.reject_reason && (
-          <div className="flex items-start gap-2 rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-            <p className="leading-relaxed">{pr.reject_reason}</p>
-          </div>
-        )}
+        {pr.status === 'rejected' && pr.reject_reason && (() => {
+          const match = pr.reject_reason.match(/#(pr_[A-Za-z0-9_-]+)/)
+          const supersedingId = match ? match[1] : null
+          return (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+                supersedingId
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                  : 'border-red-500/35 bg-red-500/10 text-red-200'
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                {supersedingId ? (
+                  <GitPullRequest className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                ) : (
+                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                )}
+                <p className="leading-relaxed">{pr.reject_reason}</p>
+              </div>
+              {supersedingId && onOpenPR && (
+                <button
+                  type="button"
+                  data-jump-superseding-pr={supersedingId}
+                  onClick={() => onOpenPR(supersedingId)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                >
+                  <span>
+                    {lang === 'en' ? `Open #${supersedingId}` : `查看新提案 #${supersedingId}`}
+                  </span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )
+        })()}
 
         {/* Distilled Rule 1-Click Confirmation */}
         {proposedRule && (
