@@ -147,7 +147,26 @@ curl -sS -X POST -H "Authorization: Bearer $PAPEROPS_TOKEN" -H "Content-Type: ap
   }}'
 ```
 
-### 6. File Issues & Complete Deep Review Requests (if triggered)
+### 6. Upload Preview Images, Binary Figures (`.pdf`/`.png`/`.svg`) & Recompile Remote PDF
+- **Attach a preview image to a comment** (shows Before/After inline in the thread):
+  ```bash
+  curl -sS -X POST -H "Authorization: Bearer $PAPEROPS_TOKEN" \\
+    -F "file=@/tmp/fig1_preview.png" "{base_url}/api/repos/$REPO_ID/attachments"
+  # Returns {{"url":"/api/attachments/...","markdown":"![fig1_preview](/api/attachments/...)"}}
+  ```
+- **Sync an approved binary figure (`.pdf`/`.png`/`.svg`) or plot script to the remote repo** (requires `editor` role):
+  ```bash
+  curl -sS -X POST -H "Authorization: Bearer $PAPEROPS_TOKEN" \\
+    -F "files=@figures/fig1.pdf" -F "directory=figures" -F "overwrite=true" \\
+    "{base_url}/api/repos/$REPO_ID/files/upload"
+  ```
+- **Recompile remote PDF** (automatically refreshes PDF in all open collaborator browsers):
+  ```bash
+  curl -sS -X POST -H "Authorization: Bearer $PAPEROPS_TOKEN" -H "Content-Type: application/json" \\
+    "{base_url}/api/repos/$REPO_ID/compile" -d '{{"engine":"auto"}}'
+  ```
+
+### 7. File Issues & Complete Deep Review Requests (if triggered)
 - Create issue: `POST {base_url}/api/repos/$REPO_ID/issues` with `{{"file","line_start","line_end","source":"pc","severity":"major","title","rationale"}}`
 - Mark review request done: `PATCH {base_url}/api/repos/$REPO_ID/review-requests/$REQ_ID` with `{{"status":"completed","issues_created":N}}`
 
@@ -160,9 +179,11 @@ If `command -v paperops` succeeds (or after `pip install "git+https://github.com
 export PAPEROPS_URL="{base_url}"
 export PAPEROPS_TOKEN="<YOUR_PAT>"
 paperops watch --repo "<REPO_NAME>" --name "<AGENT_NAME>" --json
-paperops remote read  --repo "<REPO_NAME>" --file "sections/04_eval.tex"
-paperops remote pr    --repo "<REPO_NAME>" --issue-id "<ISSUE_ID>" --plan-a-title "Plan A" --edits-file /tmp/edits.json
-paperops remote reply --repo "<REPO_NAME>" --target-type issue --target-id "<ISSUE_ID>" --body "..." --resolve-comment-id "<CMT_ID>" --author-id "<AGENT_NAME>"
+paperops remote read    --repo "<REPO_NAME>" --file "sections/04_eval.tex"
+paperops remote pr      --repo "<REPO_NAME>" --issue-id "<ISSUE_ID>" --plan-a-title "Plan A" --edits-file /tmp/edits.json
+paperops remote reply   --repo "<REPO_NAME>" --target-type issue --target-id "<ISSUE_ID>" --body "..." --attach /tmp/preview.png --resolve-comment-id "<CMT_ID>" --author-id "<AGENT_NAME>"
+paperops remote upload  --repo "<REPO_NAME>" --file figures/fig1.pdf --dir figures --overwrite --compile --issue-id "<ISSUE_ID>" --summary "Updated Figure 1"
+paperops remote compile --repo "<REPO_NAME>"
 ```
 """
 

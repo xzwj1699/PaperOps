@@ -57,10 +57,12 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/repos/{repo_id}/files/upload")
     async def upload_repo_files(
         repo_id: str,
+        request: Request,
         files: list[UploadFile] = File(...),
         directory: str = Form(default=""),
         overwrite: bool = Form(default=False),
     ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         payload: list[tuple[str, bytes]] = []
@@ -84,7 +86,52 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         if any(item["path"].lower().endswith(".tex") for item in uploaded):
             store.sync_sections(repo)
+        ctx.broadcast_workspace_event(
+            repo.id,
+            "workspace_mutated",
+            {"reason": "files_uploaded", "paths": [item["path"] for item in uploaded]},
+        )
         return {"uploaded": uploaded}
+
+    @router.post("/api/repos/{repo_id}/attachments")
+    async def upload_comment_attachment(
+        repo_id: str,
+        request: Request,
+        file: UploadFile = File(...),
+    ) -> dict[str, str]:
+        """Upload a preview image (.png/.jpg/.webp/.gif/.svg) for inline rendering in comment threads."""
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        ctx.require_repo(repo_id)
+        orig_name = Path(file.filename or "preview.png").name
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported image type: {ext or 'none'}",
+            )
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="Empty attachment file.")
+        if len(data) > 15 * 1024 * 1024:
+            raise HTTPException(
+                status_code=413, detail="Attachment exceeds 15 MB limit."
+            )
+        digest = hashlib.sha256(data).hexdigest()[:12]
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(orig_name).stem).strip("._") or "preview"
+        dest_name = f"{digest}_{safe_stem[:48]}{ext}"
+        attachments_dir = (ctx.current_data_dir() / "attachments").resolve()
+        attachments_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = (attachments_dir / dest_name).resolve()
+        if not is_within_root(dest_path, attachments_dir):
+            raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+        if not dest_path.exists():
+            dest_path.write_bytes(data)
+        url = f"/api/attachments/{dest_name}"
+        return {
+            "url": url,
+            "filename": dest_name,
+            "markdown": f"![{safe_stem}]({url})",
+        }
 
     @router.post("/api/repos/{repo_id}/files/rename")
     def rename_repo_file_endpoint(

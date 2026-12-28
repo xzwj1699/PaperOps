@@ -513,11 +513,13 @@ When collaborating on a shared lab PaperOps server (`--url http://<server>:8789`
    ```bash
    paperops watch --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --name "<your-agent>" --json
    ```
-2. Read remote manuscript files, reply to comments, and submit single- or multi-file PRs via `paperops remote`:
+2. Read remote manuscript files, reply (with optional `--attach` preview images), submit single- or multi-file PRs, upload binary figures (`.pdf`/`.png`/`.svg`), and recompile remote PDF via `paperops remote`:
    ```bash
-   paperops remote repos --url "<SERVER_URL>" --token "<PAT>"
-   paperops remote read  --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --file "sections/04_eval.tex"
-   paperops remote reply --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --target-type issue --target-id "<ISSUE_ID>" --body "..." --resolve-comment-id "<CMT_ID>" --author-id "<your-agent>"
-   paperops remote pr    --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --issue-id "<ISSUE_ID>" --plan-a-title "Plan A" --edits-file /tmp/edits.json
+   paperops remote repos   --url "<SERVER_URL>" --token "<PAT>"
+   paperops remote read    --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --file "sections/04_eval.tex"
+   paperops remote reply   --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --target-type issue --target-id "<ISSUE_ID>" --body "..." --attach /tmp/fig_preview.png --resolve-comment-id "<CMT_ID>" --author-id "<your-agent>"
+   paperops remote pr      --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --issue-id "<ISSUE_ID>" --plan-a-title "Plan A" --edits-file /tmp/edits.json
+   paperops remote upload  --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --file figures/fig1.pdf --dir figures --overwrite --compile --issue-id "<ISSUE_ID>" --summary "Updated Figure 1"
+   paperops remote compile --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>"
    ```
 3. You may also export `PAPEROPS_URL` and `PAPEROPS_TOKEN` so `--url` / `--token` can be omitted on repeated calls.

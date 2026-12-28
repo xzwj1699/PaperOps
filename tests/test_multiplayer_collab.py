@@ -266,3 +266,21 @@ def test_yjs_crdt_coediting_and_workspace_presence(tmp_path: Path) -> None:
     r_guide_api = unauth.get("/api/agent-guide")
     assert r_guide_api.status_code == 200
     assert "Zero-Install HTTP Mode" in r_guide_api.text
+
+    # Remote binary figure upload & comment preview attachment upload
+    r_att = admin.post(
+        f"/api/repos/{repo_id}/attachments",
+        files={"file": ("fig1_preview.png", b"\x89PNG\r\n\x1a\nfake-png-bytes", "image/png")},
+    )
+    assert r_att.status_code == 200, r_att.text
+    att_data = r_att.json()
+    assert att_data["url"].startswith("/api/attachments/")
+    assert att_data["markdown"].startswith("![fig1_preview](/api/attachments/")
+
+    r_up = admin.post(
+        f"/api/repos/{repo_id}/files/upload",
+        files={"files": ("fig1.pdf", b"%PDF-1.4\n%fake-figure", "application/pdf")},
+        data={"directory": "figures", "overwrite": "true"},
+    )
+    assert r_up.status_code == 200, r_up.text
+    assert (Path(repo["path"]) / "figures" / "fig1.pdf").read_bytes().startswith(b"%PDF-1.4")

@@ -12,6 +12,7 @@ import {
   Loader2,
   LogOut,
   MessageSquare,
+  MoreHorizontal,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -217,6 +218,8 @@ export default function App() {
   const [texSetupOpen, setTexSetupOpen] = useState(false)
   const [historyModalOpen, setHistoryModalOpen] = useState(false)
   const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const moreMenuRef = useRef<HTMLDivElement | null>(null)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const themeBtnRef = useRef<HTMLButtonElement | null>(null)
   const [writeReloadSignal, setWriteReloadSignal] = useState<{
@@ -519,17 +522,20 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [authChecked, isAuthenticated, activeRepoId, loadAgentStatus])
 
-  // Close pending menu on outside click
+  // Close pending / topbar more menus on outside click
   useEffect(() => {
-    if (!pendingMenuOpen) return
+    if (!pendingMenuOpen && !moreMenuOpen) return
     const handleClick = (e: MouseEvent) => {
       if (pendingMenuRef.current && !pendingMenuRef.current.contains(e.target as Node)) {
         setPendingMenuOpen(false)
       }
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false)
+      }
     }
     window.addEventListener('mousedown', handleClick)
     return () => window.removeEventListener('mousedown', handleClick)
-  }, [pendingMenuOpen])
+  }, [pendingMenuOpen, moreMenuOpen])
 
   // Persist active repo & reset per-repo PDF viewport state when switching repos
   useEffect(() => {
@@ -1936,21 +1942,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Static Audit */}
-            <button
-              type="button"
-              disabled={!activeRepoId || runningAudit}
-              onClick={() => void handleRunAudit(false)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-3 py-1.5 text-xs font-medium text-[#e6edf3] transition hover:border-sky-500/50 hover:bg-[#2a313c] disabled:opacity-40"
-            >
-              {runningAudit ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-              ) : (
-                <ScanSearch className="h-3.5 w-3.5 text-sky-400" />
-              )}
-              {t('topbar.audit')}
-            </button>
-
             {/* Compile & PDF Status Group */}
             <div className="flex items-center overflow-hidden rounded-md border border-[#30363d] bg-[#21262d]">
               <button
@@ -2004,30 +1995,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Version History Modal Trigger */}
-            <button
-              type="button"
-              data-topbar-history-btn="true"
-              disabled={!activeRepoId}
-              onClick={() => setHistoryModalOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#c9d1d9] transition hover:border-sky-500/45 hover:text-[#e6edf3] disabled:opacity-40"
-            >
-              <History className="h-3.5 w-3.5 text-sky-400" />
-              {t('topbar.history')}
-            </button>
-
-            {/* Clean Submission / arXiv Export Zip Trigger */}
-            <button
-              type="button"
-              data-topbar-export-btn="true"
-              disabled={!activeRepoId}
-              onClick={() => setExportModalOpen(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-40"
-            >
-              <FileArchive className="h-3.5 w-3.5 text-emerald-400" />
-              {t('topbar.exportZip')}
-            </button>
-
             {/* Split-Pane Inline PDF Toggle */}
             <button
               type="button"
@@ -2042,6 +2009,69 @@ export default function App() {
               <PanelRight className="h-3.5 w-3.5 text-purple-300" />
               {t('topbar.splitPdf')}
             </button>
+
+            {/* Secondary Tools Dropdown (Audit / Version History / Export Zip) */}
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                data-topbar-more-btn="true"
+                disabled={!activeRepoId}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                title={lang === 'en' ? 'More tools' : '更多工具'}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#c9d1d9] transition hover:border-sky-500/45 hover:bg-[#2a313c] hover:text-[#e6edf3] disabled:opacity-40"
+              >
+                {runningAudit ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                ) : (
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                )}
+                <span>{lang === 'en' ? 'More' : '更多'}</span>
+              </button>
+
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute top-full right-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    disabled={runningAudit}
+                    onClick={() => {
+                      setMoreMenuOpen(false)
+                      void handleRunAudit(false)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
+                  >
+                    <ScanSearch className="h-3.5 w-3.5 text-sky-500" />
+                    <span>{lang === 'en' ? 'Run Submission Audit' : '运行投稿检查'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-topbar-history-btn="true"
+                    onClick={() => {
+                      setMoreMenuOpen(false)
+                      setHistoryModalOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
+                  >
+                    <History className="h-3.5 w-3.5 text-indigo-500" />
+                    <span>{t('topbar.history')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-topbar-export-btn="true"
+                    onClick={() => {
+                      setMoreMenuOpen(false)
+                      setExportModalOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
+                  >
+                    <FileArchive className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{t('topbar.exportZip')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Summon AI Deep Review CTA */}
             <button

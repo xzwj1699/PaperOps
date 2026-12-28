@@ -2115,6 +2115,13 @@ def remote_read(url: str, token: str | None, repo_ref: str, rel_path: str) -> No
 @click.option("--author-name", default=None)
 @click.option("--resolve-comment-id", default=None)
 @click.option("--linked-pr-id", default=None)
+@click.option(
+    "--attach",
+    "attach_files",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    multiple=True,
+    help="Upload local preview image(s) (.png/.jpg/.webp/.svg) to the remote server and embed inline.",
+)
 def remote_reply(
     url: str,
     token: str | None,
@@ -2126,11 +2133,26 @@ def remote_reply(
     author_name: str | None,
     resolve_comment_id: str | None,
     linked_pr_id: str | None,
+    attach_files: tuple[Path, ...],
 ) -> None:
-    """Post an Agent reply to a remote PaperOps thread."""
+    """Post an Agent reply (with optional preview image attachments) to a remote PaperOps thread."""
     base = url.rstrip("/")
     hdrs = _remote_headers(token)
     rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    final_body = body
+    if attach_files:
+        md_lines: list[str] = []
+        for img_path in attach_files:
+            with img_path.open("rb") as fh:
+                up = httpx.post(
+                    f"{base}/api/repos/{rid}/attachments",
+                    files={"file": (img_path.name, fh)},
+                    headers=hdrs,
+                    timeout=30.0,
+                )
+            up.raise_for_status()
+            md_lines.append(str(up.json()["markdown"]))
+        final_body = f"{final_body.rstrip()}\n\n" + "\n\n".join(md_lines)
     payload: dict[str, Any] = {
         "target_type": target_type,
         "target_id": target_id,
@@ -2138,11 +2160,103 @@ def remote_reply(
         "author_id": author_id,
         "author_name": author_name or author_id,
         "kind": "reply",
-        "body": body,
+        "body": final_body,
         "resolve_comment_id": resolve_comment_id,
         "linked_pr_id": linked_pr_id,
     }
     resp = httpx.post(f"{base}/api/repos/{rid}/comments", json=payload, headers=hdrs, timeout=20.0)
+    resp.raise_for_status()
+    _emit_json(resp.json())
+
+
+@remote_grp.command("upload")
+@click.option("--url", envvar="PAPEROPS_URL", required=True)
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
+@click.option("--repo", "repo_ref", required=True)
+@click.option(
+    "--file",
+    "local_files",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    multiple=True,
+    required=True,
+    help="Local binary/asset file(s) to upload (e.g. figures/fig1.pdf, figures/plot.py).",
+)
+@click.option("--dir", "target_dir", default="", help="Target subdirectory inside remote repo (e.g. figures).")
+@click.option("--overwrite/--no-overwrite", default=True, show_default=True)
+@click.option("--compile", "compile_after", is_flag=True, help="Trigger remote PDF compilation after upload.")
+@click.option("--issue-id", default=None, help="Optional linked issue ID when recording a Change Receipt.")
+@click.option("--summary", default="", help="Optional summary to record a Change Receipt for uploaded assets.")
+def remote_upload(
+    url: str,
+    token: str | None,
+    repo_ref: str,
+    local_files: tuple[Path, ...],
+    target_dir: str,
+    overwrite: bool,
+    compile_after: bool,
+    issue_id: str | None,
+    summary: str,
+) -> None:
+    """Upload binary figures (.pdf/.png/.svg) or scripts directly to a remote PaperOps repo and optionally recompile PDF."""
+    base = url.rstrip("/")
+    hdrs = _remote_headers(token)
+    rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    files_param = [
+        ("files", (p.name, p.read_bytes()))
+        for p in local_files
+    ]
+    resp = httpx.post(
+        f"{base}/api/repos/{rid}/files/upload",
+        files=files_param,
+        data={"directory": target_dir, "overwrite": "true" if overwrite else "false"},
+        headers=hdrs,
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    out: dict[str, Any] = resp.json()
+    uploaded_paths = [str(item["path"]) for item in out.get("uploaded", [])]
+    if summary.strip() and uploaded_paths:
+        chg_resp = httpx.post(
+            f"{base}/api/repos/{rid}/changes",
+            json={
+                "summary": summary.strip(),
+                "files_changed": uploaded_paths,
+                "issue_id": issue_id,
+                "author": "agent",
+                "resolve_issue": False,
+            },
+            headers=hdrs,
+            timeout=20.0,
+        )
+        if chg_resp.status_code == 200:
+            out["change"] = chg_resp.json()
+    if compile_after:
+        comp = httpx.post(
+            f"{base}/api/repos/{rid}/compile",
+            json={"engine": "auto"},
+            headers=hdrs,
+            timeout=180.0,
+        )
+        comp.raise_for_status()
+        out["compile"] = comp.json()
+    _emit_json(out)
+
+
+@remote_grp.command("compile")
+@click.option("--url", envvar="PAPEROPS_URL", required=True)
+@click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
+@click.option("--repo", "repo_ref", required=True)
+def remote_compile(url: str, token: str | None, repo_ref: str) -> None:
+    """Trigger LaTeX PDF compilation on a remote PaperOps server."""
+    base = url.rstrip("/")
+    hdrs = _remote_headers(token)
+    rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
+    resp = httpx.post(
+        f"{base}/api/repos/{rid}/compile",
+        json={"engine": "auto"},
+        headers=hdrs,
+        timeout=180.0,
+    )
     resp.raise_for_status()
     _emit_json(resp.json())
 
