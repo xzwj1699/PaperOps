@@ -514,23 +514,34 @@ def dispatch_tool_call(
 
     if name == "paperops_create_pr":
         repo = _resolve_repo_or_raise(store, str(args["repo"]))
+        linked_issue_id = args.get("issue_id")
+        if linked_issue_id:
+            linked_issue = store.get_issue(str(linked_issue_id))
+            if linked_issue is None or linked_issue.repo_id != repo.id:
+                raise ValueError(f"Linked issue not found in repo {repo.id}: {linked_issue_id}")
 
         def _normalize_mcp_hunks(raw_list: list[dict[str, Any]]) -> list[PREditHunk]:
             hunks_out: list[PREditHunk] = []
             for h in raw_list:
                 h_rel, h_lines = _read_safe_file_lines(repo, str(h["file"]))
                 h_ls = max(1, int(h["line_start"]))
-                h_le = max(
-                    h_ls,
-                    int(h["line_end"]) if h.get("line_end") is not None else h_ls,
-                )
                 h_orig = h.get("original_text")
                 if not h_orig:
-                    se = min(len(h_lines), h_le)
+                    raw_le = max(
+                        h_ls,
+                        int(h["line_end"]) if h.get("line_end") is not None else h_ls,
+                    )
+                    se = min(len(h_lines), raw_le)
                     ss = min(max(1, h_ls), max(1, len(h_lines)))
                     h_orig = "\n".join(h_lines[ss - 1 : se])
                 else:
                     h_orig = str(h_orig)
+                inferred_le = h_ls + h_orig.count("\n")
+                h_le = max(
+                    h_ls,
+                    int(h["line_end"]) if h.get("line_end") is not None else h_ls,
+                    inferred_le,
+                )
                 h_prop = str(h["proposed_text"])
                 hunks_out.append(
                     PREditHunk(
@@ -599,7 +610,7 @@ def dispatch_tool_call(
                     unified_diff=compute_unified_diff(rel_clean, original_text, plan_a_text),
                 )
             ]
-            if args.get("plan_b_text"):
+            if args.get("plan_b_text") is not None:
                 plan_b_text = str(args["plan_b_text"])
                 options.append(
                     PROption(
@@ -726,7 +737,8 @@ def handle_jsonrpc_message(
     """Process a single MCP JSON-RPC 2.0 request/notification and return a response dict (or None for notifications)."""
     method = message.get("method")
     msg_id = message.get("id")
-    params = message.get("params") or {}
+    raw_params = message.get("params")
+    params = raw_params if isinstance(raw_params, dict) else {}
 
     # Notifications (no id) require no response
     if msg_id is None and method in ("notifications/initialized", "notifications/cancelled"):
@@ -754,8 +766,9 @@ def handle_jsonrpc_message(
         }
 
     if method == "tools/call":
-        tool_name = params.get("name", "")
-        tool_args = params.get("arguments") or {}
+        tool_name = str(params.get("name") or "")
+        raw_args = params.get("arguments")
+        tool_args = raw_args if isinstance(raw_args, dict) else {}
         try:
             result = dispatch_tool_call(tool_name, tool_args, data_dir=data_dir)
             return {

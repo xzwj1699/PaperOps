@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
     --bg-canvas: var(--po-bg-canvas);
     --bg-subtle: var(--po-bg-surface);
     --bg-elevated: var(--po-bg-elevated);

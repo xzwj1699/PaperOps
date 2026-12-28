@@ -413,3 +413,162 @@ def test_collab_delete_eviction_and_multi_hunk_batch_apply(tmp_path: Path) -> No
         json={"pr_ids": [pr1["id"], pr2["id"]]},
     )
     assert r_conflict.status_code == 409
+
+
+def test_patcher_overlap_store_atomic_and_comment_spoofing(tmp_path: Path) -> None:
+    from paperops.store import discover_tex_sections
+
+    app, _, repo, admin, editor, commenter, _ = _setup_multiuser_env(tmp_path)
+    repo_id = repo["id"]
+    repo_dir = Path(repo["path"])
+
+    # 1. discover_tex_sections preserves escaped \% inside section title
+    (repo_dir / "sections" / "perf.tex").write_text(
+        "\\section{99\\% Faster Indexing}\nBody text % trailing comment\n",
+        encoding="utf-8",
+    )
+    sections = dict(discover_tex_sections(repo_dir))
+    assert "99\\% Faster Indexing" in sections["sections/perf.tex"]
+
+    # 2. Intra-PR overlapping hunks are rejected cleanly with 409
+    pr_overlap = admin.post(
+        f"/api/repos/{repo_id}/prs",
+        json={
+            "file": "sections/intro.tex",
+            "line_start": 1,
+            "line_end": 2,
+            "options": [
+                {
+                    "label": "A",
+                    "title": "Overlapping hunks",
+                    "edits": [
+                        {
+                            "file": "sections/intro.tex",
+                            "line_start": 1,
+                            "line_end": 2,
+                            "original_text": "Line 1\nLine 2",
+                            "proposed_text": "Line 1A\nLine 2A",
+                        },
+                        {
+                            "file": "sections/intro.tex",
+                            "line_start": 2,
+                            "line_end": 3,
+                            "original_text": "Line 2\nLine 3",
+                            "proposed_text": "Line 2B\nLine 3B",
+                        },
+                    ],
+                }
+            ],
+        },
+    ).json()
+    res_ov = admin.post(f"/api/prs/{pr_overlap['id']}/apply", json={"option": "A"})
+    assert res_ov.status_code == 409
+
+    # 3. Duplicate handle during invite registration must NOT burn single-use invite
+    inv_one = admin.post(
+        f"/api/repos/{repo_id}/invites",
+        json={"project_role": "commenter", "max_uses": 1},
+    ).json()["code"]
+    anon = TestClient(app)
+    dup = anon.post(
+        "/api/auth/register",
+        json={
+            "invite_code": inv_one,
+            "handle": "alice",
+            "display_name": "Fake Alice",
+            "password": "password123",
+        },
+    )
+    assert dup.status_code == 409
+    # Now register a fresh handle with the same single-use invite — must succeed!
+    ok_reg = anon.post(
+        "/api/auth/register",
+        json={
+            "invite_code": inv_one,
+            "handle": "dave",
+            "display_name": "Dave",
+            "password": "password123",
+        },
+    )
+    assert ok_reg.status_code == 200
+
+    # 4. Human session cookie cannot spoof author="advisor" or another human's author_id
+    iss = commenter.post(
+        f"/api/repos/{repo_id}/issues",
+        json={"file": "sections/intro.tex", "line_start": 1, "title": "Spoof test"},
+    ).json()
+    spoof = commenter.post(
+        f"/api/repos/{repo_id}/comments",
+        json={
+            "target_type": "issue",
+            "target_id": iss["id"],
+            "author": "advisor",
+            "author_id": "alice",
+            "author_name": "Alice",
+            "body": "Impersonation attempt",
+        },
+    )
+    assert spoof.status_code == 200
+    saved_c = spoof.json()["comment"]
+    assert saved_c["author"] == "user"
+    assert saved_c["author_id"] == "carol"
+
+    # 5. touch_working_watcher(repo_id) without handle does not clobber multiple named agents
+    store = app.state.ctx.store()
+    store.upsert_watcher_session(repo_id, "claude", state="listening", display_name="Claude")
+    store.upsert_watcher_session(repo_id, "codex", state="listening", display_name="Codex")
+    assert store.touch_working_watcher(repo_id) == 0
+    sessions = {s["handle"]: s["state"] for s in store.list_watcher_sessions(repo_id)}
+    assert sessions["claude"] == "listening"
+    assert sessions["codex"] == "listening"
+
+
+def test_mcp_cli_and_corrupt_pdf_hardening(tmp_path: Path) -> None:
+    from paperops.auditors.format_audit import check_pdf_format
+    from paperops.cli import _is_loopback_url, _should_bypass_proxy
+    from paperops.mcp_server import dispatch_tool_call, handle_jsonrpc_message
+    from paperops.models import PaperRepo
+    from paperops.store import PaperOpsStore
+
+    # 1. Proxy bypass & loopback detection
+    assert _is_loopback_url("http://127.0.0.1:8789") is True
+    assert _is_loopback_url("http://localhost:8789") is True
+    assert _is_loopback_url("http://[::1]:8789") is True
+    assert _is_loopback_url("http://10.0.0.5:8789") is False
+    assert _should_bypass_proxy("http://10.0.0.5:8789") is True
+    assert _should_bypass_proxy("https://paperops.example.com") is False
+
+    # 2. Corrupt PDF in format_audit returns clean available=False instead of crashing
+    bad_pdf = tmp_path / "broken.pdf"
+    bad_pdf.write_bytes(b"not a valid pdf")
+    rep = check_pdf_format(tmp_path, bad_pdf)
+    assert rep["available"] is False
+    assert "Failed to open PDF" in rep["error"]
+
+    # 3. MCP handles non-dict params safely and preserves empty-string Plan B
+    resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": "bad"})
+    assert resp is not None and "result" in resp
+
+    data_dir = tmp_path / "mcp_data"
+    repo_dir = tmp_path / "mcp_repo"
+    repo_dir.mkdir()
+    (repo_dir / "main.tex").write_text("Line 1\nLine 2\n", encoding="utf-8")
+    store = PaperOpsStore(data_dir=data_dir)
+    repo = store.create_repo(PaperRepo(name="McpPaper", path=str(repo_dir)))
+
+    pr_res = dispatch_tool_call(
+        "paperops_create_pr",
+        {
+            "repo": repo.id,
+            "file": "main.tex",
+            "line_start": 1,
+            "original_text": "Line 1",
+            "plan_a_title": "Edit",
+            "plan_a_text": "Line 1 edited",
+            "plan_b_title": "Delete line",
+            "plan_b_text": "",
+        },
+        data_dir=data_dir,
+    )
+    assert len(pr_res["pr"]["options"]) == 2
+    assert pr_res["pr"]["options"][1]["proposed_text"] == ""

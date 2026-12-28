@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+import ipaddress
 import json
 from pathlib import Path
 import signal
 import sys
 import time
 from typing import Any
+from urllib.parse import urlparse
 import uuid
 
 import click
@@ -821,12 +824,18 @@ def pr_create(
 @click.argument("pr_id")
 @click.option("--option", "option_label", type=click.Choice(["A", "B"]), default=None)
 @click.option("--override-text", default=None, help="Optional tweaked replacement text instead of the option's proposed_text.")
+@click.option(
+    "--override-edits",
+    default=None,
+    help="Optional JSON array (or @path/to/file.json) of per-hunk replacement texts for multi-hunk PRs.",
+)
 @click.option("--force", is_flag=True, help="Override Advisor Protected-Lines guard.")
 @click.option("--json", "as_json", is_flag=True, help="Output JSON.")
 def pr_apply(
     pr_id: str,
     option_label: str | None,
     override_text: str | None,
+    override_edits: str | None,
     force: bool,
     as_json: bool,
 ) -> None:
@@ -839,6 +848,19 @@ def pr_apply(
     if repo is None:
         raise click.ClickException(f"Repo not found: {proposal.repo_id}")
 
+    parsed_override_edits: list[str] | None = None
+    if override_edits is not None:
+        raw_oe = override_edits.strip()
+        if raw_oe.startswith("@"):
+            raw_oe = Path(raw_oe[1:]).read_text(encoding="utf-8")
+        try:
+            loaded = json.loads(raw_oe)
+        except ValueError as exc:
+            raise click.ClickException(f"Invalid --override-edits JSON: {exc}") from exc
+        if not isinstance(loaded, list) or not all(isinstance(x, str) for x in loaded):
+            raise click.ClickException("--override-edits must be a JSON array of strings.")
+        parsed_override_edits = loaded
+
     try:
         updated = apply_pr(
             store=store,
@@ -847,6 +869,7 @@ def pr_apply(
             option_label=option_label,  # type: ignore[arg-type]
             force=force,
             override_text=override_text,
+            override_edits=parsed_override_edits,
         )
     except (GuardBlockedError, PatchConflictError, PatchNotFoundError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -856,16 +879,30 @@ def pr_apply(
         updated.options[0] if updated.options else None,
     )
     pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
-    was_overridden = (
-        override_text is not None
-        and chosen_opt is not None
-        and override_text != chosen_opt.proposed_text
-    )
-    effective_diff = (
-        compute_unified_diff(updated.file, chosen_opt.original_text, override_text or "")
-        if was_overridden and chosen_opt is not None
-        else (chosen_opt.unified_diff if chosen_opt else None)
-    )
+    hunks = get_option_hunks(updated, chosen_opt) if chosen_opt else []
+    touched_files = list(dict.fromkeys(h.file for h in hunks)) or [updated.file]
+    if parsed_override_edits is not None and hunks:
+        was_overridden = any(
+            parsed_override_edits[i] != h.proposed_text
+            for i, h in enumerate(hunks)
+            if i < len(parsed_override_edits)
+        )
+        effective_diff: str | None = "\n".join(
+            compute_unified_diff(h.file, h.original_text, parsed_override_edits[i])
+            for i, h in enumerate(hunks)
+            if i < len(parsed_override_edits)
+        )
+    else:
+        was_overridden = (
+            override_text is not None
+            and chosen_opt is not None
+            and override_text != chosen_opt.proposed_text
+        )
+        effective_diff = (
+            compute_unified_diff(updated.file, chosen_opt.original_text, override_text or "")
+            if was_overridden and chosen_opt is not None
+            else (chosen_opt.unified_diff if chosen_opt else None)
+        )
     record_change_receipt(
         store=store,
         repo=repo,
@@ -874,7 +911,7 @@ def pr_apply(
             if was_overridden
             else f"已应用 Plan {updated.selected_option}: {pr_title}"
         ),
-        files_changed=[updated.file],
+        files_changed=touched_files,
         issue_id=updated.issue_id,
         pr_id=updated.id,
         author="user",
@@ -886,7 +923,7 @@ def pr_apply(
         _emit_json(updated)
         return
     console.print(
-        f"[green]Applied PR[/green] {updated.id} (option {updated.selected_option}) to {updated.file}"
+        f"[green]Applied PR[/green] {updated.id} (option {updated.selected_option}) to {', '.join(touched_files)}"
     )
 
 
@@ -1546,6 +1583,51 @@ def persona_import_cmd(
     )
 
 
+def _is_loopback_url(base_url: str) -> bool:
+    host = (urlparse(base_url).hostname or "").strip().lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _should_bypass_proxy(base_url: str) -> bool:
+    """Bypass HTTP(S)_PROXY env vars when talking to loopback, .local, or raw IP lab servers."""
+    host = (urlparse(base_url).hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _cli_http_client(
+    base_url: str, *, headers: dict[str, str] | None = None, timeout: float = 15.0
+) -> httpx.Client:
+    return httpx.Client(
+        headers=headers or {},
+        timeout=timeout,
+        trust_env=not _should_bypass_proxy(base_url),
+    )
+
+
+def _format_http_error(resp: httpx.Response) -> str:
+    detail = f"HTTP {resp.status_code}"
+    try:
+        data = resp.json()
+        if isinstance(data, dict) and data.get("detail"):
+            detail = f"HTTP {resp.status_code}: {data['detail']}"
+    except ValueError:
+        txt = (resp.text or "").strip()
+        if txt:
+            detail = f"HTTP {resp.status_code}: {txt[:200]}"
+    return detail
+
+
 @main.command("watch")
 @click.argument("repo_arg", required=False, default=None)
 @click.option("--repo", "repo_opt", default=None, help="Repository ID or name (omit to watch all repos).")
@@ -1577,20 +1659,35 @@ def watch_cmd(
         headers["Authorization"] = f"Bearer {token.strip()}"
 
     watch_key = "*"
+    is_remote = bool(headers) or not _is_loopback_url(base_url)
     if repo_ref:
-        is_remote = bool(headers) or not base_url.startswith("http://127.0.0.1")
-        resolved_remote: str | None = None
         if is_remote:
             try:
-                r = httpx.get(f"{base_url}/api/repos", headers=headers, timeout=10.0)
-                if r.status_code == 200:
-                    for item in r.json():
-                        if item.get("id") == repo_ref or str(item.get("name", "")).lower() == repo_ref.lower():
-                            resolved_remote = str(item["id"])
-                            break
-            except httpx.HTTPError:
-                pass
-        if resolved_remote:
+                with _cli_http_client(base_url, headers=headers, timeout=10.0) as c:
+                    r = c.get(f"{base_url}/api/repos")
+            except httpx.HTTPError as exc:
+                raise click.ClickException(
+                    f"Cannot reach remote PaperOps server at {base_url}: {exc}"
+                ) from exc
+            if r.status_code in (401, 403):
+                raise click.ClickException(
+                    f"Authentication failed on {base_url} ({_format_http_error(r)}). Check PAPEROPS_TOKEN."
+                )
+            if r.status_code != 200:
+                raise click.ClickException(
+                    f"Failed to list remote repos ({_format_http_error(r)})."
+                )
+            resolved_remote: str | None = None
+            try:
+                repo_items = r.json()
+            except ValueError as exc:
+                raise click.ClickException(f"Invalid JSON from {base_url}/api/repos") from exc
+            for item in repo_items:
+                if item.get("id") == repo_ref or str(item.get("name", "")).lower() == repo_ref.lower():
+                    resolved_remote = str(item["id"])
+                    break
+            if not resolved_remote:
+                raise click.ClickException(f"Remote repository not found: {repo_ref}")
             watch_key = resolved_remote
         else:
             store = PaperOpsStore()
@@ -1610,22 +1707,24 @@ def watch_cmd(
 
     def _send_offline() -> None:
         try:
-            httpx.post(
-                f"{base_url}/api/watch/heartbeat",
-                json={
-                    "repo_id": watch_key,
-                    "state": "offline",
-                    "agent_name": normalized_name,
-                },
-                headers=headers,
-                timeout=2.0,
-            )
+            with _cli_http_client(base_url, headers=headers, timeout=2.0) as c:
+                c.post(
+                    f"{base_url}/api/watch/heartbeat",
+                    json={
+                        "repo_id": watch_key,
+                        "state": "offline",
+                        "agent_name": normalized_name,
+                    },
+                )
         except Exception:
             pass
 
+    stop_requested = False
+
     def _handle_terminate(signum: int, _frame: Any) -> None:
-        _send_offline()
-        sys.exit(0)
+        nonlocal stop_requested
+        stop_requested = True
+        raise KeyboardInterrupt()
 
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     prev_sighup = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None
@@ -1637,8 +1736,8 @@ def watch_cmd(
         pass
 
     try:
-        with httpx.Client(timeout=poll_timeout + 10.0, headers=headers) as client:
-            while True:
+        with _cli_http_client(base_url, headers=headers, timeout=poll_timeout + 10.0) as client:
+            while not stop_requested:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     _send_offline()
@@ -1666,8 +1765,16 @@ def watch_cmd(
 
                 try:
                     resp = client.get(endpoint, params=params)
+                    if resp.status_code in (401, 403, 404):
+                        raise click.ClickException(
+                            f"PaperOps watch stopped ({_format_http_error(resp)})."
+                        )
                     if resp.status_code == 200:
-                        data = resp.json()
+                        try:
+                            data = resp.json()
+                        except ValueError:
+                            time.sleep(2.0)
+                            continue
                         ev = data.get("event")
                         has_comments = ev == "pending_comments" and bool(data.get("comments"))
                         has_reviews = ev == "review_request" and bool(data.get("review_requests"))
@@ -1692,6 +1799,8 @@ def watch_cmd(
                     else:
                         time.sleep(2.0)
                 except httpx.HTTPError:
+                    if stop_requested:
+                        break
                     if time.monotonic() + 2.0 >= deadline:
                         _send_offline()
                         _emit_json(
@@ -2079,10 +2188,31 @@ def _remote_headers(token: str | None) -> dict[str, str]:
     return {}
 
 
+def _remote_request(
+    method: str,
+    base_url: str,
+    path: str,
+    *,
+    headers: dict[str, str],
+    timeout: float = 20.0,
+    **kwargs: Any,
+) -> Any:
+    try:
+        with _cli_http_client(base_url, headers=headers, timeout=timeout) as client:
+            resp = client.request(method, f"{base_url}{path}", **kwargs)
+    except httpx.HTTPError as exc:
+        raise click.ClickException(f"Request to {base_url}{path} failed: {exc}") from exc
+    if resp.status_code >= 400:
+        raise click.ClickException(_format_http_error(resp))
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise click.ClickException(f"Invalid JSON response from {base_url}{path}") from exc
+
+
 def _remote_resolve_repo_id(base_url: str, repo_ref: str, headers: dict[str, str]) -> str:
-    resp = httpx.get(f"{base_url}/api/repos", headers=headers, timeout=15.0)
-    resp.raise_for_status()
-    for item in resp.json():
+    items = _remote_request("GET", base_url, "/api/repos", headers=headers, timeout=15.0)
+    for item in items:
         if item.get("id") == repo_ref or str(item.get("name", "")).lower() == repo_ref.lower():
             return str(item["id"])
     raise click.ClickException(f"Remote repository not found: {repo_ref}")
@@ -2093,9 +2223,8 @@ def _remote_resolve_repo_id(base_url: str, repo_ref: str, headers: dict[str, str
 @click.option("--token", envvar="PAPEROPS_TOKEN", default=None, help="Personal Access Token.")
 def remote_repos(url: str, token: str | None) -> None:
     """List repositories accessible on the remote PaperOps server."""
-    resp = httpx.get(f"{url.rstrip('/')}/api/repos", headers=_remote_headers(token), timeout=15.0)
-    resp.raise_for_status()
-    _emit_json(resp.json())
+    base = url.rstrip("/")
+    _emit_json(_remote_request("GET", base, "/api/repos", headers=_remote_headers(token), timeout=15.0))
 
 
 @remote_grp.command("read")
@@ -2108,9 +2237,10 @@ def remote_read(url: str, token: str | None, repo_ref: str, rel_path: str) -> No
     base = url.rstrip("/")
     hdrs = _remote_headers(token)
     rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
-    resp = httpx.get(f"{base}/api/repos/{rid}/file", params={"path": rel_path}, headers=hdrs, timeout=15.0)
-    resp.raise_for_status()
-    _emit_json(resp.json())
+    data = _remote_request(
+        "GET", base, f"/api/repos/{rid}/file", headers=hdrs, params={"path": rel_path}, timeout=15.0
+    )
+    _emit_json(data)
 
 
 @remote_grp.command("reply")
@@ -2153,14 +2283,15 @@ def remote_reply(
         md_lines: list[str] = []
         for img_path in attach_files:
             with img_path.open("rb") as fh:
-                up = httpx.post(
-                    f"{base}/api/repos/{rid}/attachments",
-                    files={"file": (img_path.name, fh)},
+                up = _remote_request(
+                    "POST",
+                    base,
+                    f"/api/repos/{rid}/attachments",
                     headers=hdrs,
+                    files={"file": (img_path.name, fh)},
                     timeout=30.0,
                 )
-            up.raise_for_status()
-            md_lines.append(str(up.json()["markdown"]))
+            md_lines.append(str(up["markdown"]))
         final_body = f"{final_body.rstrip()}\n\n" + "\n\n".join(md_lines)
     payload: dict[str, Any] = {
         "target_type": target_type,
@@ -2173,9 +2304,10 @@ def remote_reply(
         "resolve_comment_id": resolve_comment_id,
         "linked_pr_id": linked_pr_id,
     }
-    resp = httpx.post(f"{base}/api/repos/{rid}/comments", json=payload, headers=hdrs, timeout=20.0)
-    resp.raise_for_status()
-    _emit_json(resp.json())
+    data = _remote_request(
+        "POST", base, f"/api/repos/{rid}/comments", headers=hdrs, json=payload, timeout=20.0
+    )
+    _emit_json(data)
 
 
 @remote_grp.command("upload")
@@ -2210,23 +2342,27 @@ def remote_upload(
     base = url.rstrip("/")
     hdrs = _remote_headers(token)
     rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
-    files_param = [
-        ("files", (p.name, p.read_bytes()))
-        for p in local_files
-    ]
-    resp = httpx.post(
-        f"{base}/api/repos/{rid}/files/upload",
-        files=files_param,
-        data={"directory": target_dir, "overwrite": "true" if overwrite else "false"},
-        headers=hdrs,
-        timeout=60.0,
-    )
-    resp.raise_for_status()
-    out: dict[str, Any] = resp.json()
+    with ExitStack() as stack:
+        files_param = [
+            ("files", (p.name, stack.enter_context(p.open("rb"))))
+            for p in local_files
+        ]
+        out: dict[str, Any] = _remote_request(
+            "POST",
+            base,
+            f"/api/repos/{rid}/files/upload",
+            headers=hdrs,
+            files=files_param,
+            data={"directory": target_dir, "overwrite": "true" if overwrite else "false"},
+            timeout=60.0,
+        )
     uploaded_paths = [str(item["path"]) for item in out.get("uploaded", [])]
     if summary.strip() and uploaded_paths:
-        chg_resp = httpx.post(
-            f"{base}/api/repos/{rid}/changes",
+        out["change"] = _remote_request(
+            "POST",
+            base,
+            f"/api/repos/{rid}/changes",
+            headers=hdrs,
             json={
                 "summary": summary.strip(),
                 "files_changed": uploaded_paths,
@@ -2234,20 +2370,17 @@ def remote_upload(
                 "author": "agent",
                 "resolve_issue": False,
             },
-            headers=hdrs,
             timeout=20.0,
         )
-        if chg_resp.status_code == 200:
-            out["change"] = chg_resp.json()
     if compile_after:
-        comp = httpx.post(
-            f"{base}/api/repos/{rid}/compile",
-            json={"engine": "auto"},
+        out["compile"] = _remote_request(
+            "POST",
+            base,
+            f"/api/repos/{rid}/compile",
             headers=hdrs,
+            json={"engine": "auto"},
             timeout=180.0,
         )
-        comp.raise_for_status()
-        out["compile"] = comp.json()
     _emit_json(out)
 
 
@@ -2260,14 +2393,15 @@ def remote_compile(url: str, token: str | None, repo_ref: str) -> None:
     base = url.rstrip("/")
     hdrs = _remote_headers(token)
     rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
-    resp = httpx.post(
-        f"{base}/api/repos/{rid}/compile",
-        json={"engine": "auto"},
+    data = _remote_request(
+        "POST",
+        base,
+        f"/api/repos/{rid}/compile",
         headers=hdrs,
+        json={"engine": "auto"},
         timeout=180.0,
     )
-    resp.raise_for_status()
-    _emit_json(resp.json())
+    _emit_json(data)
 
 
 @remote_grp.command("pr")
@@ -2387,9 +2521,10 @@ def remote_pr(
             "selected_option": "A",
             "supersedes": list(supersedes),
         }
-    resp = httpx.post(f"{base}/api/repos/{rid}/prs", json=payload, headers=hdrs, timeout=20.0)
-    resp.raise_for_status()
-    _emit_json(resp.json())
+    data = _remote_request(
+        "POST", base, f"/api/repos/{rid}/prs", headers=hdrs, json=payload, timeout=20.0
+    )
+    _emit_json(data)
 
 
 if __name__ == "__main__":

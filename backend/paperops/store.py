@@ -194,9 +194,9 @@ def discover_tex_sections(repo_path: Path) -> list[tuple[str, str]]:
         title = path.stem.replace("_", " ").replace("-", " ").title()
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
-            # Strip % comments before searching for section heading
+            # Strip unescaped % comments (preserving \%) before searching for section heading
             uncommented = "\n".join(
-                line.split("%", 1)[0] for line in text.splitlines()[:120]
+                re.sub(r"(?<!\\)%.*$", "", line) for line in text.splitlines()[:120]
             )
             extracted = _extract_section_title(uncommented)
             if extracted:
@@ -225,24 +225,39 @@ class PaperOpsStore:
                 _INITIALIZED_DBS.add(resolved_key)
 
     @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+    def _conn(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=10.0,
+            isolation_level=None if immediate else "",
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000;")
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         try:
+            if immediate:
+                conn.execute("BEGIN IMMEDIATE;")
             yield conn
-            conn.commit()
+            if immediate:
+                conn.execute("COMMIT;")
+            else:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            try:
+                if immediate:
+                    conn.execute("ROLLBACK;")
+                else:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
             raise
         finally:
             conn.close()
 
     def _init_schema(self) -> None:
         with self._conn() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS repos (
@@ -434,6 +449,12 @@ class PaperOpsStore:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_invite_links_repo
+                    ON invite_links(repo_id);
+                CREATE INDEX IF NOT EXISTS idx_prs_repo_status
+                    ON prs(repo_id, status);
+                CREATE INDEX IF NOT EXISTS idx_prs_repo_issue
+                    ON prs(repo_id, issue_id);
 
                 CREATE TABLE IF NOT EXISTS repo_members (
                     repo_id TEXT NOT NULL,
@@ -1940,7 +1961,7 @@ class PaperOpsStore:
             if agent_handle and agent_handle.strip()
             else None
         )
-        with self._conn() as conn:
+        with self._conn(immediate=True) as conn:
             if handle:
                 cur = conn.execute(
                     """
@@ -1953,15 +1974,35 @@ class PaperOpsStore:
                     (now, repo_id, handle),
                 )
             else:
-                cur = conn.execute(
+                # Without an explicit handle, only refresh if there is a single active watcher
+                # or the default 'agent' handle (never clobber unrelated named agents!).
+                rows = conn.execute(
                     """
-                    UPDATE watcher_sessions
-                    SET state = 'working', last_seen = ?
-                    WHERE (watch_key = ? OR watch_key = '*')
-                      AND state != 'offline'
+                    SELECT watch_key, agent_handle FROM watcher_sessions
+                    WHERE (watch_key = ? OR watch_key = '*') AND state != 'offline'
                     """,
-                    (now, repo_id),
-                )
+                    (repo_id,),
+                ).fetchall()
+                if len(rows) == 1:
+                    cur = conn.execute(
+                        """
+                        UPDATE watcher_sessions
+                        SET state = 'working', last_seen = ?
+                        WHERE watch_key = ? AND agent_handle = ?
+                        """,
+                        (now, rows[0]["watch_key"], rows[0]["agent_handle"]),
+                    )
+                else:
+                    cur = conn.execute(
+                        """
+                        UPDATE watcher_sessions
+                        SET state = 'working', last_seen = ?
+                        WHERE (watch_key = ? OR watch_key = '*')
+                          AND agent_handle = 'agent'
+                          AND state != 'offline'
+                        """,
+                        (now, repo_id),
+                    )
             return int(cur.rowcount or 0)
 
     # --- Multiplayer Users, Tokens, Invites & Repo Members ---
@@ -2004,6 +2045,111 @@ class PaperOpsStore:
             )
             row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         return self._row_to_user(row)
+
+    def create_initial_admin_atomic(
+        self,
+        *,
+        handle: str,
+        display_name: str,
+        password_hash: str,
+        color: str,
+    ) -> dict[str, Any] | None:
+        """Atomically create the initial admin user iff zero users exist (prevents TOCTOU double-admin)."""
+        from .models import new_id
+
+        uid = new_id("usr")
+        now = utc_now_iso()
+        with self._conn(immediate=True) as conn:
+            cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            if cnt_row and int(cnt_row["cnt"]) > 0:
+                return None
+            conn.execute(
+                """
+                INSERT INTO users (id, handle, display_name, role, color, password_hash, created_at)
+                VALUES (?, ?, ?, 'admin', ?, ?, ?)
+                """,
+                (uid, handle, display_name, color, password_hash, now),
+            )
+            repo_rows = conn.execute("SELECT id FROM repos").fetchall()
+            for r in repo_rows:
+                conn.execute(
+                    """
+                    INSERT INTO repo_members (repo_id, user_id, role, added_at)
+                    VALUES (?, ?, 'owner', ?)
+                    ON CONFLICT(repo_id, user_id) DO UPDATE SET role = 'owner'
+                    """,
+                    (str(r["id"]), uid, now),
+                )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        return self._row_to_user(row)
+
+    def register_user_with_invite_atomic(
+        self,
+        *,
+        invite_code: str,
+        handle: str,
+        display_name: str,
+        password_hash: str,
+        color: str,
+    ) -> tuple[str, dict[str, Any] | None, str | None]:
+        """Atomically validate+consume invite and create user in ONE IMMEDIATE transaction.
+
+        Returns (status, user_or_None, joined_repo_id) where status is one of:
+        'ok', 'invalid', 'expired', 'exhausted', 'handle_taken'.
+        """
+        from .models import new_id
+
+        now = utc_now_iso()
+        uid = new_id("usr")
+        with self._conn(immediate=True) as conn:
+            inv = conn.execute(
+                "SELECT * FROM invite_links WHERE code = ?", (invite_code,)
+            ).fetchone()
+            if not inv or inv["revoked"]:
+                return "invalid", None, None
+            if inv["expires_at"] and str(inv["expires_at"]) < now:
+                return "expired", None, None
+            if int(inv["max_uses"]) > 0 and int(inv["uses_count"]) >= int(inv["max_uses"]):
+                return "exhausted", None, None
+            existing = conn.execute(
+                "SELECT id FROM users WHERE handle = ?", (handle,)
+            ).fetchone()
+            if existing is not None:
+                return "handle_taken", None, None
+
+            cur = conn.execute(
+                """
+                UPDATE invite_links
+                SET uses_count = uses_count + 1
+                WHERE code = ?
+                  AND revoked = 0
+                  AND (expires_at IS NULL OR expires_at >= ?)
+                  AND (max_uses = 0 OR uses_count < max_uses)
+                """,
+                (invite_code, now),
+            )
+            if not cur.rowcount:
+                return "exhausted", None, None
+
+            conn.execute(
+                """
+                INSERT INTO users (id, handle, display_name, role, color, password_hash, created_at)
+                VALUES (?, ?, ?, 'member', ?, ?, ?)
+                """,
+                (uid, handle, display_name, color, password_hash, now),
+            )
+            joined_repo_id = str(inv["repo_id"]) if inv["repo_id"] else None
+            if joined_repo_id:
+                conn.execute(
+                    """
+                    INSERT INTO repo_members (repo_id, user_id, role, added_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(repo_id, user_id) DO UPDATE SET role = excluded.role
+                    """,
+                    (joined_repo_id, uid, str(inv["project_role"]), now),
+                )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        return "ok", self._row_to_user(row), joined_repo_id
 
     def get_user_by_handle(self, handle: str, *, include_hash: bool = False) -> dict[str, Any] | None:
         with self._conn() as conn:

@@ -331,8 +331,11 @@ def build_router(ctx: AppContext) -> APIRouter:
                     h_rel, _ = resolve_safe_source_path(repo, raw_h.file)
                     ctx.assert_writable_path(request, repo_id, h_rel)
                     h_ls = max(1, raw_h.line_start)
-                    h_le = max(h_ls, raw_h.line_end)
-                    h_orig = raw_h.original_text or _extract_orig(h_rel, h_ls, h_le)
+                    h_orig = raw_h.original_text or _extract_orig(
+                        h_rel, h_ls, max(h_ls, raw_h.line_end)
+                    )
+                    inferred_end = h_ls + h_orig.count("\n")
+                    h_le = max(h_ls, raw_h.line_end, inferred_end)
                     h_diff = raw_h.unified_diff or compute_unified_diff(
                         h_rel, h_orig, raw_h.proposed_text
                     )
@@ -1207,9 +1210,20 @@ def build_router(ctx: AppContext) -> APIRouter:
             else ("answered" if body.kind == "reply" else "open")
         )
 
+        resolved_author = body.author
         resolved_author_id = body.author_id
         resolved_author_name = body.author_name
-        if user and body.author == "user":
+        if ctx.server_mode and user is not None:
+            # Allow PAT-authenticated agents to post as 'agent' while binding human session
+            # cookies strictly to the signed-in user (prevents human-to-human/advisor spoofing).
+            is_pat_auth = bool(
+                (request.headers.get("authorization") or "").lower().startswith("bearer ")
+            )
+            if not is_pat_auth or resolved_author != "agent":
+                resolved_author = "user"
+                resolved_author_id = str(user["handle"])
+                resolved_author_name = str(user["display_name"])
+        elif user and resolved_author == "user":
             if not resolved_author_id:
                 resolved_author_id = str(user["handle"])
             if not resolved_author_name:
@@ -1219,7 +1233,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             repo_id=repo_id,
             target_type=body.target_type,
             target_id=body.target_id,
-            author=body.author,
+            author=resolved_author,
             author_id=resolved_author_id,
             author_name=resolved_author_name,
             mentions=merged_mentions,

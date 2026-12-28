@@ -57,6 +57,8 @@ def pick_cursor_color(handle: str) -> str:
 def hash_password(password: str) -> str:
     if len(password) < 6:
         raise ValueError("Password must be at least 6 characters.")
+    if len(password) > 256:
+        raise ValueError("Password must be at most 256 characters.")
     salt = secrets.token_bytes(16)
     dk = hashlib.scrypt(
         password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32

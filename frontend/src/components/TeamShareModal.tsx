@@ -100,6 +100,15 @@ export function TeamShareModal({
     }
   }, [open, initialTab, loadData])
 
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
   if (!open) return null
 
   const serverOrigin = window.location.origin
@@ -222,6 +231,8 @@ export function TeamShareModal({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-[500] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
@@ -437,12 +448,20 @@ export function TeamShareModal({
                             size="xs"
                             value={m.repo_role}
                             onChange={async (nextRole) => {
-                              await api.updateRepoMember(repoId, m.id, nextRole)
-                              setMembers((prev) =>
-                                prev.map((x) =>
-                                  x.id === m.id ? { ...x, repo_role: nextRole } : x,
-                                ),
-                              )
+                              try {
+                                await api.updateRepoMember(repoId, m.id, nextRole)
+                                setMembers((prev) =>
+                                  prev.map((x) =>
+                                    x.id === m.id ? { ...x, repo_role: nextRole } : x,
+                                  ),
+                                )
+                              } catch (err) {
+                                onToast?.(
+                                  'error',
+                                  lang === 'en' ? 'Failed to update member role' : '更新成员权限失败',
+                                  err instanceof Error ? err.message : undefined,
+                                )
+                              }
                             }}
                             options={[
                               { value: 'owner', label: lang === 'en' ? 'Owner' : '所有者' },
@@ -454,8 +473,16 @@ export function TeamShareModal({
                           <button
                             type="button"
                             onClick={async () => {
-                              await api.removeRepoMember(repoId, m.id)
-                              setMembers((prev) => prev.filter((x) => x.id !== m.id))
+                              try {
+                                await api.removeRepoMember(repoId, m.id)
+                                setMembers((prev) => prev.filter((x) => x.id !== m.id))
+                              } catch (err) {
+                                onToast?.(
+                                  'error',
+                                  lang === 'en' ? 'Failed to remove member' : '移除成员失败',
+                                  err instanceof Error ? err.message : undefined,
+                                )
+                              }
                             }}
                             className="rounded p-1 text-[var(--po-text-muted)] hover:bg-red-500/15 hover:text-red-400"
                           >
@@ -514,7 +541,7 @@ export function TeamShareModal({
 
               {freshToken && (
                 <div className="space-y-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
-                  <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  <div className="font-semibold text-emerald-300">
                     {lang === 'en'
                       ? 'Copy now — this token is shown only once:'
                       : '请立即复制（关闭后不再显示明文）：'}
@@ -578,8 +605,16 @@ export function TeamShareModal({
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.deleteToken(tok.id)
-                        setTokens((prev) => prev.filter((x) => x.id !== tok.id))
+                        try {
+                          await api.deleteToken(tok.id)
+                          setTokens((prev) => prev.filter((x) => x.id !== tok.id))
+                        } catch (err) {
+                          onToast?.(
+                            'error',
+                            lang === 'en' ? 'Failed to revoke token' : '吊销令牌失败',
+                            err instanceof Error ? err.message : undefined,
+                          )
+                        }
                       }}
                       className="rounded p-1 text-[var(--po-text-muted)] hover:bg-red-500/15 hover:text-red-400"
                     >

@@ -7,7 +7,9 @@ import gzip
 from pathlib import Path
 import re
 import subprocess
+import threading
 from typing import Any
+import zlib
 
 from ..models import PaperRepo
 from .diagnostics import parse_pages_from_log
@@ -39,6 +41,11 @@ _SYNCTEX_NODE_RE = re.compile(
 
 # Cache parsed SyncTeX geometry keyed by (resolved_path, mtime_ns, size)
 _SYNCTEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_SYNCTEX_CACHE_LOCK = threading.Lock()
+
+
+def _strip_dot_slash(path_str: str) -> str:
+    return re.sub(r"^(?:\./)+", "", path_str)
 
 
 def _lookup_page_via_synctex(
@@ -83,7 +90,7 @@ def _lookup_page_via_synctex(
         except Exception:
             pass
 
-    target_norm = Path(rel_file).as_posix().lstrip("./")
+    target_norm = _strip_dot_slash(Path(rel_file).as_posix())
     target_name = Path(rel_file).name
     matching_tags: set[int] = set()
     basename_tags: set[int] = set()
@@ -252,7 +259,7 @@ def _estimate_page_proportional(
     if not total_pages or total_pages <= 0:
         return None
 
-    target_norm = Path(rel_file).as_posix().lstrip("./")
+    target_norm = _strip_dot_slash(Path(rel_file).as_posix())
     ordered_files: list[str] = []
     main_path = repo_dir / main_tex
     if main_path.is_file():
@@ -269,7 +276,7 @@ def _estimate_page_proportional(
                     if cand.suffix == "":
                         cand = Path(f"{inc}.tex")
                     if (repo_dir / cand).is_file():
-                        norm_inc = cand.as_posix().lstrip("./")
+                        norm_inc = _strip_dot_slash(cand.as_posix())
                         if norm_inc not in ordered_files:
                             ordered_files.append(norm_inc)
         except OSError:
@@ -403,7 +410,8 @@ def _parse_synctex_geometry(synctex_file: Path) -> dict[str, Any] | None:
         return None
 
     cache_key = (str(synctex_file.resolve()), st.st_mtime_ns, st.st_size)
-    cached = _SYNCTEX_CACHE.get(cache_key)
+    with _SYNCTEX_CACHE_LOCK:
+        cached = _SYNCTEX_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
@@ -550,7 +558,7 @@ def _parse_synctex_geometry(synctex_file: Path) -> dict[str, Any] | None:
                         tag_line_index.setdefault((tag, ln), []).append(
                             (current_page, enclosing_idx)
                         )
-    except OSError:
+    except (OSError, EOFError, zlib.error, gzip.BadGzipFile):
         return None
 
     parsed = {
@@ -558,9 +566,10 @@ def _parse_synctex_geometry(synctex_file: Path) -> dict[str, Any] | None:
         "pages": pages,
         "tag_line_index": tag_line_index,
     }
-    if len(_SYNCTEX_CACHE) >= 8:
-        _SYNCTEX_CACHE.clear()
-    _SYNCTEX_CACHE[cache_key] = parsed
+    with _SYNCTEX_CACHE_LOCK:
+        if len(_SYNCTEX_CACHE) >= 8:
+            _SYNCTEX_CACHE.clear()
+        _SYNCTEX_CACHE[cache_key] = parsed
     return parsed
 
 
@@ -595,11 +604,11 @@ def _resolve_repo_relative_tag_map(
                 parts = raw_path.split("/")
                 if repo_name in parts:
                     idx = len(parts) - 1 - parts[::-1].index(repo_name)
-                    tail = "/".join(parts[idx + 1 :]).lstrip("./")
+                    tail = _strip_dot_slash("/".join(parts[idx + 1 :]))
                     if tail and (repo_root / tail).is_file():
                         rel_candidate = Path(tail)
         else:
-            cleaned = raw_path.lstrip("./")
+            cleaned = _strip_dot_slash(raw_path)
             if cleaned and (repo_root / cleaned).is_file():
                 rel_candidate = Path(cleaned)
 
@@ -745,7 +754,7 @@ def tex_to_pdf_boxes(
         "tag_line_index"
     ]
 
-    target_norm = Path(rel_file).as_posix().lstrip("./")
+    target_norm = _strip_dot_slash(Path(rel_file).as_posix())
     target_name = Path(rel_file).name
     repo_tags = _resolve_repo_relative_tag_map(inputs, repo_dir)
 

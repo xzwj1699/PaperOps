@@ -88,7 +88,8 @@ if [ ! -d "${VENV_DIR}" ] || [ ! -x "${VENV_DIR}/bin/pip" ]; then
 fi
 
 if "${VENV_DIR}/bin/python" -c "import paperops" >/dev/null 2>&1; then
-  "${VENV_DIR}/bin/pip" install --quiet --no-deps --force-reinstall --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"
+  "${VENV_DIR}/bin/pip" install --quiet --upgrade --upgrade-strategy only-if-needed --force-reinstall --no-deps --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"
+  "${VENV_DIR}/bin/pip" install --quiet --upgrade-strategy only-if-needed "${BASE_DIR}/wheels/${WHEEL_NAME}"
 else
   "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
   "${VENV_DIR}/bin/pip" install --quiet --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"

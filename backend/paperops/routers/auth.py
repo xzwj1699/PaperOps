@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -74,8 +76,39 @@ def _set_session_cookie(response: Response, token: str) -> None:
     )
 
 
+_LOGIN_WINDOW_SECONDS = 300.0
+_LOGIN_MAX_FAILURES = 15
+
+
 def build_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
+    _login_failures: dict[str, list[float]] = {}
+    _login_lock = threading.Lock()
+
+    def _check_login_rate_limit(key: str) -> None:
+        now = time.monotonic()
+        with _login_lock:
+            recent = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW_SECONDS]
+            if recent:
+                _login_failures[key] = recent
+            else:
+                _login_failures.pop(key, None)
+            if len(recent) >= _LOGIN_MAX_FAILURES:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed sign-in attempts. Please wait a few minutes and try again.",
+                )
+
+    def _record_login_failure(key: str) -> None:
+        now = time.monotonic()
+        with _login_lock:
+            recent = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW_SECONDS]
+            recent.append(now)
+            _login_failures[key] = recent
+
+    def _clear_login_failures(key: str) -> None:
+        with _login_lock:
+            _login_failures.pop(key, None)
 
     @router.get("/api/auth/status")
     def auth_status(request: Request) -> dict[str, Any]:
@@ -105,11 +138,6 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/auth/setup")
     def setup_initial_admin(body: SetupAdminRequest, response: Response) -> dict[str, Any]:
         store = ctx.store()
-        if store.count_users() > 0:
-            raise HTTPException(
-                status_code=409,
-                detail="Admin account is already initialized. Please sign in or use an invite link.",
-            )
         try:
             handle = validate_handle(body.handle)
             pw_hash = hash_password(body.password)
@@ -117,16 +145,17 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         display_name = body.display_name.strip() or handle
-        user = store.create_user(
+        user = store.create_initial_admin_atomic(
             handle=handle,
             display_name=display_name,
             password_hash=pw_hash,
-            role="admin",
             color=pick_cursor_color(handle),
         )
-        # Grant initial admin ownership of any pre-existing repos
-        for repo in store.list_repos():
-            store.set_repo_member(repo.id, str(user["id"]), "owner")
+        if user is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Admin account is already initialized. Please sign in or use an invite link.",
+            )
 
         raw_tok, tok_hash = generate_token("po_sess")
         store.create_auth_token(
@@ -140,12 +169,21 @@ def build_router(ctx: AppContext) -> APIRouter:
         return {"user": user, "token": raw_tok}
 
     @router.post("/api/auth/login")
-    def login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    def login(body: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
         store = ctx.store()
         handle = normalize_handle(body.handle)
+        client_ip = request.client.host if request.client else "unknown"
+        rate_key = f"{client_ip}:{handle}"
+        _check_login_rate_limit(rate_key)
         rec = store.get_user_by_handle(handle, include_hash=True)
-        if not rec or not verify_password(body.password, str(rec.get("password_hash") or "")):
+        if (
+            not rec
+            or len(body.password) > 256
+            or not verify_password(body.password, str(rec.get("password_hash") or ""))
+        ):
+            _record_login_failure(rate_key)
             raise HTTPException(status_code=401, detail="Invalid handle or password.")
+        _clear_login_failures(rate_key)
         rec.pop("password_hash", None)
 
         raw_tok, tok_hash = generate_token("po_sess")
@@ -201,37 +239,28 @@ def build_router(ctx: AppContext) -> APIRouter:
         body: RegisterWithInviteRequest, response: Response
     ) -> dict[str, Any]:
         store = ctx.store()
-        inv = store.get_invite_link(body.invite_code.strip())
-        if not inv or inv["revoked"]:
-            raise HTTPException(status_code=404, detail="Invite link is invalid or revoked.")
-        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        if inv.get("expires_at") and str(inv["expires_at"]) < now_iso:
-            raise HTTPException(status_code=410, detail="Invite link has expired.")
-        if inv["max_uses"] > 0 and inv["uses_count"] >= inv["max_uses"]:
-            raise HTTPException(status_code=410, detail="Invite link has reached its use limit.")
-
         try:
             handle = validate_handle(body.handle)
             pw_hash = hash_password(body.password)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if store.get_user_by_handle(handle) is not None:
-            raise HTTPException(status_code=409, detail=f"Handle @{handle} is already taken.")
-
-        if not store.consume_invite_link(str(inv["code"])):
-            raise HTTPException(status_code=410, detail="Invite link could not be redeemed.")
-
         display_name = body.display_name.strip() or handle
-        user = store.create_user(
+        status, user, joined_repo_id = store.register_user_with_invite_atomic(
+            invite_code=body.invite_code.strip(),
             handle=handle,
             display_name=display_name,
             password_hash=pw_hash,
-            role="member",
             color=pick_cursor_color(handle),
         )
-        if inv.get("repo_id"):
-            store.set_repo_member(str(inv["repo_id"]), str(user["id"]), str(inv["project_role"]))
+        if status == "invalid":
+            raise HTTPException(status_code=404, detail="Invite link is invalid or revoked.")
+        if status == "expired":
+            raise HTTPException(status_code=410, detail="Invite link has expired.")
+        if status == "exhausted":
+            raise HTTPException(status_code=410, detail="Invite link has reached its use limit.")
+        if status == "handle_taken" or user is None:
+            raise HTTPException(status_code=409, detail=f"Handle @{handle} is already taken.")
 
         raw_tok, tok_hash = generate_token("po_sess")
         store.create_auth_token(
@@ -242,7 +271,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             expires_at=_iso_after_hours(24 * 30),
         )
         _set_session_cookie(response, raw_tok)
-        return {"user": user, "token": raw_tok, "joined_repo_id": inv.get("repo_id")}
+        return {"user": user, "token": raw_tok, "joined_repo_id": joined_repo_id}
 
     @router.post("/api/auth/invites/{code}/accept")
     def accept_invite_logged_in(code: str, request: Request) -> dict[str, Any]:

@@ -335,25 +335,6 @@ def apply_pr(
             any_overridden = True
         effective_proposed_list.append(prop)
 
-    # Re-evaluate protection across all hunks before touching disk
-    hit, ratio, blocked = evaluate_multi_hunk_protection(
-        repo=repo,
-        hunks=hunks,
-        override_proposed=effective_proposed_list,
-    )
-    effective_hit = max(pr.protected_lines_hit, hit)
-    effective_ratio = max(pr.protected_ratio, ratio)
-    effective_blocked = pr.guard_blocked or blocked
-
-    if effective_blocked and not force:
-        raise GuardBlockedError(
-            f"Advisor Protected-Lines guard blocked PR {pr.id}: "
-            f"{effective_hit} protected line(s) touched with {effective_ratio:.0%} rewrite ratio. "
-            "Pass force=true to override.",
-            protected_lines_hit=effective_hit,
-            protected_ratio=effective_ratio,
-        )
-
     # Stage all target files in memory first (all-or-nothing atomicity across multi-file hunks)
     staged_targets: dict[str, Path] = {}
     staged_contents: dict[str, str] = {}
@@ -365,22 +346,55 @@ def apply_pr(
             staged_targets[h.file] = target
             staged_contents[h.file] = target.read_text(encoding="utf-8")
 
-    # Group hunks by file and apply in descending hint_line order within each file so line shifts don't disturb earlier hunks
+    # Resolve exact occurrences against the original disk snapshot first so:
+    # 1. Overlapping intra-PR hunks are caught cleanly before mutating anything.
+    # 2. Advisor git-blame protection runs on the ACTUAL resolved line numbers (not stale hints).
     indexed_by_file: dict[str, list[tuple[int, PREditHunk, str]]] = {}
     for idx, h in enumerate(hunks):
         indexed_by_file.setdefault(h.file, []).append(
             (idx, h, effective_proposed_list[idx])
         )
 
+    resolved_hunks_for_guard: list[PREditHunk] = []
+    resolved_props_for_guard: list[str] = []
     applied_hunk_metas: list[dict[str, Any]] = []
+
     for rel_file, items in indexed_by_file.items():
+        # Check intra-PR resolved byte-span overlaps against the pre-edit file
+        initial_text = staged_contents[rel_file]
+        pre_spans: list[tuple[int, int, int, int]] = []
+        for orig_idx, h, _eff_prop in items:
+            _, actual_ln, offset = _replace_nearest_occurrence(
+                content=initial_text,
+                original_text=h.original_text,
+                proposed_text="",
+                hint_line=h.line_start,
+            )
+            span_end = offset + len(h.original_text)
+            for prev_start, prev_end, prev_ln, prev_idx in pre_spans:
+                if offset < prev_end and prev_start < span_end:
+                    raise PatchConflictError(
+                        f"Overlapping hunks inside PR {pr.id} on {rel_file} "
+                        f"(hunk #{prev_idx + 1} at L{prev_ln} overlaps hunk #{orig_idx + 1} at L{actual_ln})."
+                    )
+            pre_spans.append((offset, span_end, actual_ln, orig_idx))
+            resolved_hunks_for_guard.append(
+                h.model_copy(
+                    update={
+                        "line_start": actual_ln,
+                        "line_end": actual_ln + h.original_text.count("\n"),
+                    }
+                )
+            )
+            resolved_props_for_guard.append(effective_proposed_list[orig_idx])
+
         # Descending by line_start keeps earlier line hints stable within the same file
         ordered = sorted(
             items,
             key=lambda it: (it[1].line_start, max(it[1].line_start, it[1].line_end), it[0]),
             reverse=True,
         )
-        content = staged_contents[rel_file]
+        content = initial_text
         for _orig_idx, h, eff_prop in ordered:
             before_step = content
             content, actual_line_start, chosen_offset = _replace_nearest_occurrence(
@@ -406,6 +420,27 @@ def apply_pr(
                 entry["context_after"] = context_after
             applied_hunk_metas.append(entry)
         staged_contents[rel_file] = content
+
+    # Evaluate advisor protection on the chosen option's ACTUAL resolved lines & proposed text
+    # (so a blocked Plan A never falsely blocks a safe Plan B or safe user override!)
+    hit, ratio, blocked = evaluate_multi_hunk_protection(
+        repo=repo,
+        hunks=resolved_hunks_for_guard,
+        override_proposed=resolved_props_for_guard,
+    )
+    same_unmodified_option = (chosen.label == pr.selected_option) and not any_overridden
+    effective_hit = max(pr.protected_lines_hit, hit) if same_unmodified_option else hit
+    effective_ratio = max(pr.protected_ratio, ratio) if same_unmodified_option else ratio
+    effective_blocked = (pr.guard_blocked or blocked) if same_unmodified_option else blocked
+
+    if effective_blocked and not force:
+        raise GuardBlockedError(
+            f"Advisor Protected-Lines guard blocked PR {pr.id}: "
+            f"{effective_hit} protected line(s) touched with {effective_ratio:.0%} rewrite ratio. "
+            "Pass force=true to override.",
+            protected_lines_hit=effective_hit,
+            protected_ratio=effective_ratio,
+        )
 
     # Persist minimal reverse-hunk metadata (single-hunk keeps legacy JSON schema for compatibility)
     if len(applied_hunk_metas) == 1 and applied_hunk_metas[0]["file"] == pr.file:
@@ -471,26 +506,31 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
             raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
         staged_targets: dict[str, Path] = {}
         staged_contents: dict[str, str] = {}
-        for item in raw_hunks:
-            rel_file = str(item["file"])
-            if rel_file not in staged_targets:
-                target = _resolve_repo_file(repo, rel_file)
-                if not target.exists():
-                    raise PatchNotFoundError(f"Target file does not exist: {rel_file}")
-                staged_targets[rel_file] = target
-                staged_contents[rel_file] = target.read_text(encoding="utf-8")
+        try:
+            for item in raw_hunks:
+                if not isinstance(item, dict) or "file" not in item:
+                    raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+                rel_file = str(item["file"])
+                if rel_file not in staged_targets:
+                    target = _resolve_repo_file(repo, rel_file)
+                    if not target.exists():
+                        raise PatchNotFoundError(f"Target file does not exist: {rel_file}")
+                    staged_targets[rel_file] = target
+                    staged_contents[rel_file] = target.read_text(encoding="utf-8")
 
-        # Undo in strict LIFO reverse order in memory (all-or-nothing)
-        for item in reversed(raw_hunks):
-            rel_file = str(item["file"])
-            staged_contents[rel_file] = _reverse_replace_hunk(
-                content=staged_contents[rel_file],
-                new_text=str(item["new_text"]),
-                original_text=str(item["original_text"]),
-                expected_line_start=int(item.get("line_start") or 1),
-                context_before=str(item.get("context_before") or ""),
-                context_after=str(item.get("context_after") or ""),
-            )
+            # Undo in strict LIFO reverse order in memory (all-or-nothing)
+            for item in reversed(raw_hunks):
+                rel_file = str(item["file"])
+                staged_contents[rel_file] = _reverse_replace_hunk(
+                    content=staged_contents[rel_file],
+                    new_text=str(item["new_text"]),
+                    original_text=str(item["original_text"]),
+                    expected_line_start=int(item.get("line_start") or 1),
+                    context_before=str(item.get("context_before") or ""),
+                    context_after=str(item.get("context_after") or ""),
+                )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG) from exc
 
         for rel_file, target in staged_targets.items():
             _atomic_write_text(target, staged_contents[rel_file])

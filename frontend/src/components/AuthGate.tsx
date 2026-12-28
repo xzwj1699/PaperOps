@@ -87,8 +87,14 @@ export function AuthGate({
           try {
             const acc = await api.acceptInvite(inviteCode.trim())
             joined = acc.repo_id ?? null
-          } catch {
-            // ignore expired invite on login
+          } catch (invErr) {
+            setError(
+              invErr instanceof Error
+                ? invErr.message
+                : lang === 'en'
+                  ? 'Invite link is invalid or expired.'
+                  : '邀请链接无效或已过期，已直接登录你的账号。',
+            )
           }
         }
         onAuthenticated(res.user, joined)

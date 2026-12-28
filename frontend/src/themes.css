@@ -448,7 +448,10 @@
 [data-color-scheme="light"] .text-zinc-300 { color: #334155; }
 [data-color-scheme="light"] .text-zinc-400 { color: #52525b; }
 [data-color-scheme="light"] .bg-zinc-800 { background-color: var(--po-bg-elevated); }
+[data-color-scheme="light"] .bg-zinc-700 { background-color: #cbd5e1; }
 [data-color-scheme="light"] .border-zinc-700 { border-color: var(--po-border-strong); }
+[data-color-scheme="light"] .border-zinc-400 { border-color: #94a3b8; }
+[data-color-scheme="light"] .bg-\[\#6e7681\] { background-color: #94a3b8; }
 
 /* Dark translucent cards / banners that would look muddy in light mode */
 [data-color-scheme="light"] .bg-\[\#24161c\] { background-color: #fef2f2; }
@@ -461,7 +464,9 @@
   color: var(--po-text-primary);
 }
 [data-color-scheme="light"] .bg-black\/75,
-[data-color-scheme="light"] .bg-black\/70 { background-color: rgba(15, 23, 42, 0.42); }
+[data-color-scheme="light"] .bg-black\/70,
+[data-color-scheme="light"] .bg-black\/60,
+[data-color-scheme="light"] .bg-black\/55 { background-color: rgba(15, 23, 42, 0.42); }
 
 /* Light-mode KaTeX ink */
 [data-color-scheme="light"] .paperops-katex .katex,

@@ -358,7 +358,15 @@ def check_pdf_format(
         body_page_limit_override if body_page_limit_override is not None else spec.body_page_limit
     )
 
-    doc = pymupdf.open(str(pdf_file))
+    try:
+        doc = pymupdf.open(str(pdf_file))
+    except Exception as exc:
+        return {
+            "available": False,
+            "error": f"Failed to open PDF ({pdf_file.name}): {exc}",
+            "presets": list_venue_format_presets(),
+            "checks": [],
+        }
     try:
         total_pages = len(doc)
         file_bytes = pdf_file.stat().st_size
@@ -965,11 +973,14 @@ def check_pdf_format(
     warn_count = sum(1 for c in checks if c["status"] == "warn")
     pass_count = sum(1 for c in checks if c["status"] == "pass")
 
+    try:
+        display_pdf_file = pdf_file.relative_to(repo_root).as_posix()
+    except ValueError:
+        display_pdf_file = pdf_file.name
+
     return {
         "available": True,
-        "pdf_file": pdf_file.relative_to(repo_root).as_posix()
-        if str(pdf_file).startswith(str(repo_root))
-        else pdf_file.name,
+        "pdf_file": display_pdf_file,
         "preset": spec.to_dict(),
         "presets": list_venue_format_presets(),
         "summary": {

@@ -1870,7 +1870,7 @@ export function IssuesView({
                     type="button"
                     disabled={isCancelling}
                     onClick={() => void handleCancelReq(req.id)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/30 bg-black/20 px-2.5 py-1 text-[11px] font-medium hover:bg-black/35 disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-current/30 bg-[var(--po-bg-surface)]/60 px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--po-bg-surface)] disabled:opacity-50"
                   >
                     {isCancelling ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
