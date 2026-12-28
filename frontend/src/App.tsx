@@ -4,9 +4,11 @@ import { api, setUnauthorizedHandler } from './api/client'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
+import { AdminOpsModal } from './components/AdminOpsModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
 import { AuthGate } from './components/AuthGate'
 import { ExportModal } from './components/ExportModal'
+import { GitSyncModal } from './components/GitSyncModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { SummonReviewModal } from './components/SummonReviewModal'
@@ -166,6 +168,8 @@ export default function App() {
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([])
   const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [teamModalTab, setTeamModalTab] = useState<'members' | 'tokens'>('members')
+  const [adminModalOpen, setAdminModalOpen] = useState(false)
+  const [gitSyncModalOpen, setGitSyncModalOpen] = useState(false)
   const activeWriteFileRef = useRef<string | null>(null)
   const activeWriteLineRef = useRef<number | null>(null)
   const activeTabRef = useRef<NavTab>(activeTab)
@@ -1451,6 +1455,11 @@ export default function App() {
           setTeamModalTab('members')
           setTeamModalOpen(true)
         }}
+        onOpenAdminPanel={
+          isServerMode && authStatus?.user?.role === 'admin'
+            ? () => setAdminModalOpen(true)
+            : undefined
+        }
         onSignOut={async () => {
           try {
             await api.logout()
@@ -1522,6 +1531,7 @@ export default function App() {
           onOpenTexSetup={() => setTexSetupOpen(true)}
           onTogglePdfPane={handleTogglePdfPane}
           onRunAudit={() => void handleRunAudit(false)}
+          onOpenGitSync={() => setGitSyncModalOpen(true)}
           onOpenHistory={() => setHistoryModalOpen(true)}
           onOpenExport={() => setExportModalOpen(true)}
           onOpenSummonReview={() => setSummonModalState({ open: true })}
@@ -1798,6 +1808,20 @@ export default function App() {
         />
       )}
 
+      {isServerMode && authStatus?.user?.role === 'admin' && (
+        <AdminOpsModal
+          open={adminModalOpen}
+          currentUser={authStatus.user}
+          onClose={() => setAdminModalOpen(false)}
+          onSelectRepo={(rid) => {
+            setActiveRepoId(rid)
+            setActiveTab('overview')
+          }}
+          onReposChanged={() => void loadRepos()}
+          onToast={pushToast}
+        />
+      )}
+
       <SummonReviewModal
         open={summonModalState.open}
         repoId={activeRepoId}
@@ -1860,6 +1884,21 @@ export default function App() {
 
       {activeRepoId && (
         <>
+          <GitSyncModal
+            open={gitSyncModalOpen}
+            repoId={activeRepoId}
+            repoName={activeRepo?.name}
+            canEdit={canEditActiveRepo}
+            canManageRemote={canDeleteActiveRepo}
+            onClose={() => setGitSyncModalOpen(false)}
+            onSynced={() => {
+              setWorkspaceMutatedNonce((n) => n + 1)
+              void loadRepoWorkspace(activeRepoId)
+              setPdfNonce((n) => n + 1)
+            }}
+            onToast={pushToast}
+          />
+
           <HistoryModal
             open={historyModalOpen}
             repoId={activeRepoId}

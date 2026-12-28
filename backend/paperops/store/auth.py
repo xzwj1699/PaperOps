@@ -390,3 +390,139 @@ class AuthStoreMixin:
             self._row_to_repo(r).model_copy(update={"repo_role": str(r["member_role"])})
             for r in rows
         ]
+
+    # --- Server Admin Operations ---
+
+    def count_admins(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'"
+            ).fetchone()
+            return int(row["cnt"] or 0)
+
+    def update_user_role(self, user_id: str, role: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE users SET role = ? WHERE id = ?", (role, user_id)
+            )
+            if not cur.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def update_user_password_hash(
+        self, user_id: str, password_hash: str, *, revoke_sessions: bool = True
+    ) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
+            if not cur.rowcount:
+                return False
+            if revoke_sessions:
+                conn.execute(
+                    "DELETE FROM auth_tokens WHERE user_id = ? AND kind = 'session'",
+                    (user_id,),
+                )
+            return True
+
+    def delete_user(self, user_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            return bool(cur.rowcount)
+
+    def list_admin_users_summary(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    u.id,
+                    u.handle,
+                    u.display_name,
+                    u.role,
+                    u.color,
+                    u.created_at,
+                    (SELECT COUNT(*) FROM repo_members rm WHERE rm.user_id = u.id) AS repo_count,
+                    (SELECT COUNT(*) FROM auth_tokens t WHERE t.user_id = u.id AND t.kind = 'session') AS session_count,
+                    (SELECT COUNT(*) FROM auth_tokens t WHERE t.user_id = u.id AND t.kind = 'pat') AS pat_count,
+                    (SELECT MAX(t.last_used_at) FROM auth_tokens t WHERE t.user_id = u.id) AS last_active_at
+                FROM users u
+                ORDER BY
+                    CASE u.role WHEN 'admin' THEN 0 ELSE 1 END,
+                    u.created_at ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "handle": str(r["handle"]),
+                "display_name": str(r["display_name"]),
+                "role": str(r["role"]),
+                "color": str(r["color"]),
+                "created_at": str(r["created_at"]),
+                "repo_count": int(r["repo_count"] or 0),
+                "session_count": int(r["session_count"] or 0),
+                "pat_count": int(r["pat_count"] or 0),
+                "last_active_at": str(r["last_active_at"]) if r["last_active_at"] else None,
+            }
+            for r in rows
+        ]
+
+    def list_admin_repos_summary(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    r.id,
+                    r.name,
+                    r.path,
+                    r.venue,
+                    r.created_at,
+                    (SELECT COUNT(*) FROM repo_members rm WHERE rm.repo_id = r.id) AS member_count,
+                    (SELECT COUNT(*) FROM issues i WHERE i.repo_id = r.id AND i.status IN ('open', 'pr_ready')) AS open_issues,
+                    (SELECT COUNT(*) FROM prs p WHERE p.repo_id = r.id AND p.status = 'open') AS open_prs,
+                    rr.provider AS remote_provider,
+                    rr.remote_url AS remote_url,
+                    rr.last_sync_at AS last_sync_at,
+                    rr.last_sync_status AS last_sync_status
+                FROM repos r
+                LEFT JOIN repo_remotes rr ON rr.repo_id = r.id
+                ORDER BY r.created_at DESC
+                """
+            ).fetchall()
+            members_rows = conn.execute(
+                """
+                SELECT rm.repo_id, u.handle, rm.role
+                FROM repo_members rm
+                JOIN users u ON u.id = rm.user_id
+                ORDER BY CASE rm.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.handle ASC
+                """
+            ).fetchall()
+        members_by_repo: dict[str, list[dict[str, str]]] = {}
+        for mr in members_rows:
+            members_by_repo.setdefault(str(mr["repo_id"]), []).append(
+                {"handle": str(mr["handle"]), "role": str(mr["role"])}
+            )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            rid = str(r["id"])
+            out.append(
+                {
+                    "id": rid,
+                    "name": str(r["name"]),
+                    "path": str(r["path"]),
+                    "venue": str(r["venue"]),
+                    "created_at": str(r["created_at"]),
+                    "member_count": int(r["member_count"] or 0),
+                    "members": members_by_repo.get(rid, []),
+                    "open_issues": int(r["open_issues"] or 0),
+                    "open_prs": int(r["open_prs"] or 0),
+                    "remote_provider": str(r["remote_provider"]) if r["remote_provider"] else None,
+                    "remote_url": str(r["remote_url"]) if r["remote_url"] else None,
+                    "last_sync_at": str(r["last_sync_at"]) if r["last_sync_at"] else None,
+                    "last_sync_status": str(r["last_sync_status"]) if r["last_sync_status"] else None,
+                }
+            )
+        return out
+

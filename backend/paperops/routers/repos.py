@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 from pathlib import Path
-import ipaddress
-import os
 import shutil
-import socket
-import stat
-import subprocess
 import tempfile
 from typing import Any
-from urllib.parse import urlparse
 import zipfile
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..git_sync import (
+    assert_safe_git_url,
+    encrypt_secret,
+    normalize_remote_url,
+    run_git_with_auth,
+)
 from ..llm_runner import is_llm_configured
 from ..models import (
     OverviewStats,
@@ -49,6 +49,7 @@ class RepoCloneRequest(BaseModel):
     venue: str = "generic"
     branch: str | None = None
     git_token: str | None = None
+    directory: str | None = None
 
 
 MAX_IMPORT_ZIP_BYTES = 100 * 1024 * 1024
@@ -59,47 +60,7 @@ _STREAM_CHUNK_BYTES = 256 * 1024
 
 
 def _assert_safe_clone_url(url: str, *, server_mode: bool) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        raise HTTPException(
-            status_code=400,
-            detail="Only valid https:// or http:// Git URLs are allowed for server clone.",
-        )
-    if parsed.username or parsed.password:
-        raise HTTPException(
-            status_code=400,
-            detail="Pass credentials via git_token rather than embedding them in git_url.",
-        )
-    if not server_mode:
-        return
-    host = parsed.hostname.strip().lower()
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
-        raise HTTPException(
-            status_code=403,
-            detail="Cloning from loopback or local hostnames is blocked in server mode.",
-        )
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise HTTPException(status_code=400, detail=f"Cannot resolve Git host: {host}") from exc
-    for _, _, _, _, sockaddr in infos:
-        ip_str = sockaddr[0]
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            continue
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise HTTPException(
-                status_code=403,
-                detail="Cloning from private, loopback, or metadata IP addresses is blocked in server mode.",
-            )
+    assert_safe_git_url(url, server_mode=server_mode)
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -253,8 +214,14 @@ def build_router(ctx: AppContext) -> APIRouter:
             if total_upload == 0:
                 raise HTTPException(status_code=400, detail="ZIP file is empty.")
 
+            fallback_dir = (
+                str(Path.home() / "PaperOps-Papers" / (clean_name.replace("/", "-")[:48] or "paper"))
+                if ctx.workspace_root is None
+                else None
+            )
             target_dir = ctx.allocate_workspace_dir(
                 clean_name,
+                fallback_dir,
                 owner_handle=str(user["handle"]) if user else None,
                 is_admin=bool(user and user.get("role") == "admin"),
             )
@@ -363,58 +330,35 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/repos/clone")
     def clone_repo_endpoint(body: RepoCloneRequest, request: Request) -> dict[str, Any]:
-        url = body.git_url.strip()
+        raw_url = body.git_url.strip()
+        url, provider, default_user = normalize_remote_url(raw_url)
         _assert_safe_clone_url(url, server_mode=ctx.server_mode)
 
         user = ctx.get_request_user(request)
+        requested_dir = (body.directory or "").strip() or None
+        if ctx.workspace_root is None and not requested_dir:
+            slug = body.name.strip().replace("/", "-")[:48] or "paper"
+            requested_dir = str(Path.home() / "PaperOps-Papers" / slug)
         target_dir = ctx.allocate_workspace_dir(
             body.name,
+            requested_dir,
             owner_handle=str(user["handle"]) if user else None,
             is_admin=bool(user and user.get("role") == "admin"),
         )
-        cmd = [
-            "git",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "protocol.file.allow=never",
-            "clone",
-            "--depth",
-            "20",
-        ]
+        clone_args = ["clone", "--depth", "50"]
         if body.branch and body.branch.strip():
-            cmd.extend(["--branch", body.branch.strip()])
-        cmd.extend(["--", url, str(target_dir)])
+            clone_args.extend(["--branch", body.branch.strip()])
+        clone_args.extend(["--", url, str(target_dir)])
 
-        env = dict(os.environ)
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        askpass_path: Path | None = None
         tok = (body.git_token or "").strip()
-        try:
-            if tok:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    prefix=".paperops_askpass_",
-                    suffix=".sh",
-                    delete=False,
-                ) as fh:
-                    askpass_path = Path(fh.name)
-                    fh.write(
-                        "#!/bin/sh\n"
-                        "case \"$1\" in\n"
-                        "  *Username*|*username*) printf '%s\\n' 'x-access-token' ;;\n"
-                        "  *) printf '%s\\n' \"$PAPEROPS_GIT_CLONE_TOKEN\" ;;\n"
-                        "esac\n"
-                    )
-                os.chmod(askpass_path, stat.S_IRWXU)
-                env["GIT_ASKPASS"] = str(askpass_path)
-                env["PAPEROPS_GIT_CLONE_TOKEN"] = tok
-
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
-        finally:
-            if askpass_path is not None:
-                askpass_path.unlink(missing_ok=True)
+        allow_file = not ctx.server_mode and Path(url).exists()
+        res = run_git_with_auth(
+            clone_args,
+            token=tok,
+            username=default_user,
+            timeout=120,
+            allow_file_protocol=allow_file,
+        )
 
         if res.returncode != 0:
             shutil.rmtree(target_dir, ignore_errors=True)
@@ -438,7 +382,21 @@ def build_router(ctx: AppContext) -> APIRouter:
         if user:
             store.set_repo_member(saved.id, str(user["id"]), "owner")
             saved = saved.model_copy(update={"repo_role": "owner"})
-        return {"repo": saved.model_dump(mode="json")}
+
+        # Persist remote sync config (encrypted token, never in .git/config) so 1-click Pull/Push works right away
+        resolved_branch = (body.branch or "").strip() or ("master" if provider == "overleaf" else "")
+        store.upsert_repo_remote(
+            repo_id=saved.id,
+            provider=provider,
+            remote_url=url,
+            branch=resolved_branch,
+            username=default_user,
+            token_enc=encrypt_secret(tok, ctx.current_data_dir()) if tok else "",
+        )
+        store.update_repo_remote_sync_result(
+            saved.id, status="cloned", message=f"Imported from {provider}"
+        )
+        return {"repo": saved.model_dump(mode="json"), "provider": provider}
 
     @router.delete("/api/repos/{repo_id}")
     def remove_repo(repo_id: str, request: Request) -> dict[str, Any]:

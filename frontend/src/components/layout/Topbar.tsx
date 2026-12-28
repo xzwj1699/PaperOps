@@ -5,6 +5,7 @@ import {
   Eye,
   ExternalLink,
   FileArchive,
+  GitBranch,
   Hammer,
   History,
   Loader2,
@@ -58,6 +59,7 @@ interface TopbarProps {
   onOpenTexSetup: () => void
   onTogglePdfPane: () => void
   onRunAudit: () => void
+  onOpenGitSync: () => void
   onOpenHistory: () => void
   onOpenExport: () => void
   onOpenSummonReview: () => void
@@ -93,6 +95,7 @@ export function Topbar({
   onOpenTexSetup,
   onTogglePdfPane,
   onRunAudit,
+  onOpenGitSync,
   onOpenHistory,
   onOpenExport,
   onOpenSummonReview,
@@ -515,8 +518,20 @@ export function Topbar({
           {moreMenuOpen && (
             <div
               role="menu"
-              className="absolute top-full right-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-1 shadow-xl"
+              className="absolute top-full right-0 z-50 mt-1.5 w-52 overflow-hidden rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-1 shadow-xl"
             >
+              <button
+                type="button"
+                data-topbar-gitsync-btn="true"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  onOpenGitSync()
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
+              >
+                <GitBranch className="h-3.5 w-3.5 text-[#47A141]" />
+                <span>{lang === 'en' ? 'Overleaf / Git Sync' : 'Overleaf / Git 同步'}</span>
+              </button>
               <button
                 type="button"
                 disabled={runningAudit}

@@ -297,3 +297,104 @@ class ReposStoreMixin:
                 compiled_at=row["compiled_at"],
             )
 
+    # --- Git / Overleaf Remote Sync Config ---
+
+    def get_repo_remote(self, repo_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM repo_remotes WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_repo_remote(
+        self,
+        *,
+        repo_id: str,
+        provider: str,
+        remote_url: str,
+        branch: str = "",
+        username: str = "",
+        token_enc: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT * FROM repo_remotes WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+            resolved_token_enc = (
+                token_enc
+                if token_enc is not None
+                else (str(existing["token_enc"]) if existing else "")
+            )
+            conn.execute(
+                """
+                INSERT INTO repo_remotes (
+                    repo_id, provider, remote_url, branch, username, token_enc,
+                    last_sync_at, last_sync_status, last_sync_message, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id) DO UPDATE SET
+                    provider = excluded.provider,
+                    remote_url = excluded.remote_url,
+                    branch = excluded.branch,
+                    username = excluded.username,
+                    token_enc = excluded.token_enc,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    repo_id,
+                    provider,
+                    remote_url,
+                    branch,
+                    username,
+                    resolved_token_enc,
+                    existing["last_sync_at"] if existing else None,
+                    existing["last_sync_status"] if existing else None,
+                    existing["last_sync_message"] if existing else None,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM repo_remotes WHERE repo_id = ?", (repo_id,)
+            ).fetchone()
+        return dict(row)
+
+    def update_repo_remote_sync_result(
+        self,
+        repo_id: str,
+        *,
+        status: str,
+        message: str,
+        branch: str | None = None,
+    ) -> None:
+        now = utc_now_iso()
+        with self._conn() as conn:
+            if branch is not None:
+                conn.execute(
+                    """
+                    UPDATE repo_remotes
+                    SET last_sync_at = ?, last_sync_status = ?, last_sync_message = ?,
+                        branch = ?, updated_at = ?
+                    WHERE repo_id = ?
+                    """,
+                    (now, status, message[:500], branch, now, repo_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE repo_remotes
+                    SET last_sync_at = ?, last_sync_status = ?, last_sync_message = ?,
+                        updated_at = ?
+                    WHERE repo_id = ?
+                    """,
+                    (now, status, message[:500], now, repo_id),
+                )
+
+    def delete_repo_remote(self, repo_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM repo_remotes WHERE repo_id = ?", (repo_id,)
+            )
+            return bool(cur.rowcount)
+
+

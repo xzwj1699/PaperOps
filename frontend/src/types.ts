@@ -911,3 +911,101 @@ export interface PdfFormatCheckResponse {
   summary?: PdfFormatCheckSummary
   checks: PdfFormatCheckItem[]
 }
+
+export interface GitSyncStatusResponse {
+  is_git_repo: boolean
+  configured: boolean
+  provider: 'overleaf' | 'github' | 'gitlab' | 'git' | null
+  remote_url: string
+  has_token: boolean
+  branch: string
+  remote_branch: string
+  ahead: number
+  behind: number
+  dirty_files: string[]
+  dirty_count?: number
+  last_sync_at?: string | null
+  last_sync_status?: string | null
+  last_sync_message?: string | null
+  fetch_error?: string | null
+}
+
+export interface GitSyncPullResponse {
+  ok: boolean
+  status: 'pulled' | 'up_to_date' | 'conflict'
+  branch: string
+  incoming_commits: number
+  changed_files: string[]
+  conflict_files: string[]
+  auto_committed: boolean
+  message: string
+}
+
+export interface GitSyncPushResponse {
+  ok: boolean
+  status: 'pushed' | 'remote_ahead'
+  committed: boolean
+  commit_hash?: string | null
+  pushed_branch: string
+  message: string
+}
+
+export interface AdminUserSummary {
+  id: string
+  handle: string
+  display_name: string
+  role: 'admin' | 'member'
+  color: string
+  created_at: string
+  repo_count: number
+  session_count: number
+  pat_count: number
+  last_active_at: string | null
+}
+
+export interface AdminRepoSummary {
+  id: string
+  name: string
+  path: string
+  venue: string
+  created_at: string
+  member_count: number
+  members: Array<{ handle: string; role: string }>
+  open_issues: number
+  open_prs: number
+  disk_mb: number
+  remote_provider: string | null
+  remote_url: string | null
+  last_sync_at: string | null
+  last_sync_status: string | null
+}
+
+export interface AdminOverviewResponse {
+  server: {
+    version: string
+    server_mode: boolean
+    allow_makefile: boolean
+    workspace_root: string | null
+    uptime_seconds: number
+    disk_total_gb: number
+    disk_used_gb: number
+    disk_free_gb: number
+  }
+  runtime: {
+    active_yjs_rooms: number
+    yjs_connections: number
+    workspace_ws_connections: number
+    online_users_count: number
+    online_handles: string[]
+    active_watchers: Array<{
+      repo_id: string
+      handle: string
+      display_name: string
+      state: string
+    }>
+  }
+  users: AdminUserSummary[]
+  repos: AdminRepoSummary[]
+  server_invites: InviteInfo[]
+}
+

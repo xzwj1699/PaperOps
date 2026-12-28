@@ -465,6 +465,20 @@ class BaseStore:
                     FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS repo_remotes (
+                    repo_id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL DEFAULT 'git',
+                    remote_url TEXT NOT NULL,
+                    branch TEXT NOT NULL DEFAULT '',
+                    username TEXT NOT NULL DEFAULT '',
+                    token_enc TEXT NOT NULL DEFAULT '',
+                    last_sync_at TEXT,
+                    last_sync_status TEXT,
+                    last_sync_message TEXT,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
                 """
             )
             # Idempotent migration for compile_reports extra columns

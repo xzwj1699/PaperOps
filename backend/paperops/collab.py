@@ -789,3 +789,40 @@ class CollabHub:
             fut.result(timeout=3.0)
         except Exception:
             pass
+
+    def flush_repo_sync(self, repo_id: str) -> int:
+        """Synchronously flush all dirty Yjs rooms belonging to ``repo_id`` to disk."""
+        with self._lock:
+            rooms = [
+                room
+                for (rid, _), room in self._rooms.items()
+                if rid == repo_id and not room.evicted
+            ]
+        flushed = 0
+        for room in rooms:
+            try:
+                if room.flush_to_disk_sync():
+                    flushed += 1
+            except Exception:
+                pass
+        return flushed
+
+    def get_runtime_stats(self) -> dict[str, Any]:
+        with self._lock:
+            active_rooms = len(self._rooms)
+            yjs_connections = sum(len(r.clients) for r in self._rooms.values())
+            ws_connections = sum(len(conns) for conns in self._workspace_clients.values())
+            online_handles: set[str] = set()
+            for conns in self._workspace_clients.values():
+                for info in conns.values():
+                    h = str(info.get("handle") or "").strip()
+                    if h:
+                        online_handles.add(h)
+        return {
+            "active_yjs_rooms": active_rooms,
+            "yjs_connections": yjs_connections,
+            "workspace_ws_connections": ws_connections,
+            "online_users_count": len(online_handles),
+            "online_handles": sorted(online_handles),
+        }
+

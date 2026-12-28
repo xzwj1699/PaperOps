@@ -77,15 +77,21 @@ export function AddRepoModal({
 }: AddRepoModalProps) {
   const { lang, t } = useI18n()
 
-  const [mode, setMode] = useState<'import' | 'template' | 'zip' | 'clone'>(() =>
-    workspaceRootLocked ? 'zip' : 'import',
+  const [mode, setMode] = useState<'import' | 'overleaf' | 'template' | 'zip' | 'clone'>(() =>
+    workspaceRootLocked ? 'overleaf' : 'import',
   )
 
   useEffect(() => {
     if (open && workspaceRootLocked && mode === 'import') {
-      setMode('zip')
+      setMode('overleaf')
     }
   }, [open, workspaceRootLocked, mode])
+
+  // Overleaf Git Bridge state
+  const [olName, setOlName] = useState('')
+  const [olUrl, setOlUrl] = useState('')
+  const [olToken, setOlToken] = useState('')
+  const [olVenue, setOlVenue] = useState('OSDI / SOSP')
 
   // ZIP upload & Git clone state (server-safe workspace import)
   const [zipName, setZipName] = useState('')
@@ -253,6 +259,38 @@ export function AddRepoModal({
     }
   }
 
+  const handleOverleafSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!olName.trim() || !olUrl.trim() || !olToken.trim()) {
+      setError(
+        lang === 'en'
+          ? 'Enter paper name, Overleaf project URL, and Overleaf Git Token'
+          : '请填写论文简称、Overleaf 项目链接和 Overleaf Git Token',
+      )
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await api.cloneRepo({
+        name: olName.trim(),
+        git_url: olUrl.trim(),
+        venue: olVenue.trim() || 'generic',
+        branch: 'master',
+        git_token: olToken.trim(),
+      })
+      onRepoImported?.(res.repo)
+      setOlName('')
+      setOlUrl('')
+      setOlToken('')
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Overleaf import failed')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const handleCloneSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!cloneName.trim() || !cloneUrl.trim()) {
@@ -332,6 +370,23 @@ export function AddRepoModal({
 
           <button
             type="button"
+            data-add-repo-tab="overleaf"
+            onClick={() => {
+              setMode('overleaf')
+              setError(null)
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              mode === 'overleaf'
+                ? 'bg-emerald-500/15 text-emerald-200 ring-1 ring-emerald-500/45'
+                : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
+            }`}
+          >
+            <GitBranch className="h-3.5 w-3.5 text-[#47A141]" />
+            {lang === 'en' ? 'Overleaf' : 'Overleaf 导入'}
+          </button>
+
+          <button
+            type="button"
             data-add-repo-tab="zip"
             onClick={() => {
               setMode('zip')
@@ -390,7 +445,117 @@ export function AddRepoModal({
             </div>
           )}
 
-          {mode === 'zip' ? (
+          {mode === 'overleaf' ? (
+            <form onSubmit={(e) => void handleOverleafSubmit(e)} className="space-y-4">
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-emerald-200">
+                <div className="font-semibold">
+                  {lang === 'en'
+                    ? 'Overleaf Pro / Campus Git Bridge (2-Way Pull & Push Sync)'
+                    : 'Overleaf 机构版 / Pro 双向同步（支持随时拉取导师修改 & 推回 Overleaf）'}
+                </div>
+                <p className="mt-1 text-[11px] opacity-85">
+                  {lang === 'en'
+                    ? 'Paste your Overleaf project link and Git Authentication Token (Overleaf → Account Settings → Git Integration). Using Overleaf Free?'
+                    : '直接粘贴 Overleaf 浏览器项目链接和 Git Token（Overleaf → Account Settings → Git Integration 生成）。如果使用免费版 Overleaf？'}{' '}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('zip')
+                      setError(null)
+                    }}
+                    className="font-semibold underline hover:text-white"
+                  >
+                    {lang === 'en' ? 'Import via Download Source (.zip) →' : '改用 Download Source (.zip) 导入 →'}
+                  </button>
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.nameLabel')} <span className="text-red-400">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={olName}
+                    onChange={(e) => setOlName(e.target.value)}
+                    placeholder="MyPaper"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-[#47A141] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                    {t('repoModal.venueLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    value={olVenue}
+                    onChange={(e) => setOlVenue(e.target.value)}
+                    placeholder="OSDI / ICML"
+                    className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-[#e6edf3] focus:border-[#47A141] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                  {lang === 'en' ? 'Overleaf Project URL' : 'Overleaf 项目链接'}{' '}
+                  <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={olUrl}
+                  onChange={(e) => setOlUrl(e.target.value)}
+                  placeholder="https://www.overleaf.com/project/65f1a2b3c4d5e6f7a8b9c0d1"
+                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-[#47A141] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[#c9d1d9]">
+                  {lang === 'en' ? 'Overleaf Git Token' : 'Overleaf Git Token'}{' '}
+                  <span className="text-red-400">*</span>
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={olToken}
+                  onChange={(e) => setOlToken(e.target.value)}
+                  placeholder="olp_..."
+                  className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-1.5 font-mono text-xs text-[#e6edf3] focus:border-[#47A141] focus:outline-none"
+                />
+                <p className="mt-1 text-[10.5px] text-[#8b949e]">
+                  {lang === 'en'
+                    ? 'Encrypted on disk (never written into .git/config) and reused for 1-click Pull & Push.'
+                    : 'Token 将加密保存在服务端（不写入 .git/config），导入后即可一键 Pull / Push。'}
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-[#262c36] pt-4">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-md border border-[#30363d] bg-[#21262d] px-3.5 py-1.5 text-xs font-medium text-[#c9d1d9]"
+                >
+                  {t('repoModal.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !olName.trim() || !olUrl.trim() || !olToken.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#47A141] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
+                >
+                  {submitting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <GitBranch className="h-3.5 w-3.5" />
+                  )}
+                  {lang === 'en' ? 'Import & Link Sync' : '导入并绑定双向同步'}
+                </button>
+              </div>
+            </form>
+          ) : mode === 'zip' ? (
             <form onSubmit={(e) => void handleZipSubmit(e)} className="space-y-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

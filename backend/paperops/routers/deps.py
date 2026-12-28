@@ -261,6 +261,7 @@ class AppContext:
         ] = {}
         self.background_tasks: set[asyncio.Task[Any]] = set()
         self.collab_hub: Any = None
+        self.started_at: float = time.time()
 
     @property
     def workspace_root(self) -> Path | None:
@@ -423,6 +424,24 @@ class AppContext:
         hub = self.collab_hub
         if hub is not None:
             hub.evict_repo_threadsafe(repo_id)
+
+    def flush_collab_repo(self, repo_id: str) -> int:
+        hub = self.collab_hub
+        if hub is not None:
+            return int(hub.flush_repo_sync(repo_id))
+        return 0
+
+    def get_collab_runtime_stats(self) -> dict[str, Any]:
+        hub = self.collab_hub
+        if hub is not None:
+            return dict(hub.get_runtime_stats())
+        return {
+            "active_yjs_rooms": 0,
+            "yjs_connections": 0,
+            "workspace_ws_connections": 0,
+            "online_users_count": 0,
+            "online_handles": [],
+        }
 
     def disconnect_collab_sessions(
         self,

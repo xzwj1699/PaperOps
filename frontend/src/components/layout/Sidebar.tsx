@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   PenLine,
   Plus,
+  Shield,
   ShieldCheck,
   Sliders,
   Trash2,
@@ -50,6 +51,7 @@ interface SidebarProps {
   onOpenAddRepo: () => void
   onDeleteRepo: () => void
   onOpenTeamModal: () => void
+  onOpenAdminPanel?: () => void
   onSignOut: () => void
 }
 
@@ -75,6 +77,7 @@ export function Sidebar({
   onOpenAddRepo,
   onDeleteRepo,
   onOpenTeamModal,
+  onOpenAdminPanel,
   onSignOut,
 }: SidebarProps) {
   const { lang, t } = useI18n()
@@ -143,7 +146,18 @@ export function Sidebar({
               })}
             </nav>
 
-            <div className="flex flex-col items-center border-t border-[#262c36] py-2.5">
+            <div className="flex flex-col items-center gap-1 border-t border-[#262c36] py-2.5">
+              {isServerMode && authStatus?.user?.role === 'admin' && onOpenAdminPanel && (
+                <button
+                  type="button"
+                  data-sidebar-admin-btn="true"
+                  onClick={onOpenAdminPanel}
+                  title={lang === 'en' ? 'Server Admin Panel' : '服务端运维面板'}
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-[#8b949e] transition hover:bg-[#161b22] hover:text-[#47A141]"
+                >
+                  <Shield className="h-4 w-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenAddRepo}
@@ -295,14 +309,27 @@ export function Sidebar({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  title={lang === 'en' ? 'Sign out' : '退出登录'}
-                  onClick={onSignOut}
-                  className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-red-300"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {authStatus.user.role === 'admin' && onOpenAdminPanel && (
+                    <button
+                      type="button"
+                      data-sidebar-admin-btn="true"
+                      title={lang === 'en' ? 'Server Admin Panel' : '服务端运维面板'}
+                      onClick={onOpenAdminPanel}
+                      className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-[#47A141]"
+                    >
+                      <Shield className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title={lang === 'en' ? 'Sign out' : '退出登录'}
+                    onClick={onSignOut}
+                    className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-red-300"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </>

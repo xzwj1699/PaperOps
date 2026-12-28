@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from ..exporter import build_submission_zip, preview_submission_export
 from ..git_history import (
@@ -21,6 +22,13 @@ from ..git_history import (
     init_git_repo,
     restore_git_file,
 )
+from ..git_sync import (
+    GitSyncError,
+    configure_remote,
+    get_sync_status,
+    pull_from_remote,
+    push_to_remote,
+)
 from ..models import (
     ExportZipRequest,
     GitInitRequest,
@@ -28,6 +36,17 @@ from ..models import (
     GitRestoreRequest,
 )
 from .deps import AppContext, resolve_safe_source_path
+
+
+class GitSyncRemoteRequest(BaseModel):
+    remote_url: str = Field(..., min_length=1)
+    branch: str = ""
+    git_token: str | None = None
+    username: str | None = None
+
+
+class GitSyncPushRequest(BaseModel):
+    commit_message: str = ""
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -148,6 +167,171 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except GitHistoryError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Overleaf / GitHub Bidirectional Git Sync ---
+
+    @router.get("/api/repos/{repo_id}/git/sync/status")
+    def repo_git_sync_status(
+        repo_id: str,
+        request: Request,
+        fetch: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        store, repo = ctx.require_repo(repo_id)
+        remote_cfg = store.get_repo_remote(repo_id)
+        return get_sync_status(
+            repo_root=Path(repo.path).expanduser().resolve(),
+            remote_cfg=remote_cfg,
+            server_mode=ctx.server_mode,
+            data_dir=ctx.current_data_dir(),
+            fetch=fetch,
+        )
+
+    @router.put("/api/repos/{repo_id}/git/sync/remote")
+    def repo_git_sync_configure_remote(
+        repo_id: str, body: GitSyncRemoteRequest, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
+        store, repo = ctx.require_repo(repo_id)
+        repo_root = Path(repo.path).expanduser().resolve()
+        try:
+            cfg = configure_remote(
+                repo_root=repo_root,
+                raw_url=body.remote_url,
+                branch=body.branch,
+                token=body.git_token,
+                username=body.username,
+                server_mode=ctx.server_mode,
+                data_dir=ctx.current_data_dir(),
+            )
+        except GitSyncError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        saved = store.upsert_repo_remote(
+            repo_id=repo_id,
+            provider=cfg["provider"],
+            remote_url=cfg["remote_url"],
+            branch=cfg["branch"],
+            username=cfg["username"],
+            token_enc=cfg["token_enc"],
+        )
+        return get_sync_status(
+            repo_root=repo_root,
+            remote_cfg=saved,
+            server_mode=ctx.server_mode,
+            data_dir=ctx.current_data_dir(),
+            fetch=False,
+        )
+
+    @router.delete("/api/repos/{repo_id}/git/sync/remote")
+    def repo_git_sync_clear_remote(
+        repo_id: str, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "owner")
+        store, _ = ctx.require_repo(repo_id)
+        deleted = store.delete_repo_remote(repo_id)
+        return {"deleted": deleted, "repo_id": repo_id}
+
+    @router.post("/api/repos/{repo_id}/git/sync/pull")
+    def repo_git_sync_pull(
+        repo_id: str, request: Request
+    ) -> dict[str, Any]:
+        user = ctx.assert_repo_role(request, repo_id, "editor")
+        store, repo = ctx.require_repo(repo_id)
+        repo_root = Path(repo.path).expanduser().resolve()
+        remote_cfg = store.get_repo_remote(repo_id)
+        author_name = str(user.get("display_name") or user.get("handle")) if user else None
+        author_email = f"{user['handle']}@paperops.local" if user and user.get("handle") else None
+        try:
+            res = pull_from_remote(
+                repo_root=repo_root,
+                remote_cfg=remote_cfg,
+                server_mode=ctx.server_mode,
+                data_dir=ctx.current_data_dir(),
+                author_name=author_name,
+                author_email=author_email,
+                flush_cb=lambda: ctx.flush_collab_repo(repo_id),
+            )
+        except GitSyncError as exc:
+            if remote_cfg:
+                store.update_repo_remote_sync_result(
+                    repo_id, status="error", message=str(exc)
+                )
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if remote_cfg:
+            store.update_repo_remote_sync_result(
+                repo_id,
+                status=res["status"],
+                message=res["message"],
+                branch=res.get("branch"),
+            )
+
+        changed_files = res.get("changed_files") or []
+        if res.get("ok") and changed_files:
+            tex_changed = False
+            for rel in changed_files:
+                rel_posix = Path(rel).as_posix()
+                target = (repo_root / rel_posix).resolve()
+                if rel_posix.lower().endswith(".tex"):
+                    tex_changed = True
+                if target.is_file():
+                    try:
+                        text = target.read_text(encoding="utf-8")
+                        ctx.sync_file_to_collab(repo_id, rel_posix, text)
+                    except (OSError, UnicodeDecodeError):
+                        ctx.evict_collab_path(repo_id, rel_posix)
+                else:
+                    ctx.evict_collab_path(repo_id, rel_posix)
+            if tex_changed:
+                store.sync_sections(repo)
+            ctx.broadcast_workspace_event(
+                repo_id,
+                "workspace_mutated",
+                {"reason": "git_pulled", "files": changed_files[:30]},
+            )
+
+        return res
+
+    @router.post("/api/repos/{repo_id}/git/sync/push")
+    def repo_git_sync_push(
+        repo_id: str,
+        request: Request,
+        body: GitSyncPushRequest | None = None,
+    ) -> dict[str, Any]:
+        user = ctx.assert_repo_role(request, repo_id, "editor")
+        store, repo = ctx.require_repo(repo_id)
+        repo_root = Path(repo.path).expanduser().resolve()
+        remote_cfg = store.get_repo_remote(repo_id)
+        req = body or GitSyncPushRequest()
+        author_name = str(user.get("display_name") or user.get("handle")) if user else None
+        author_email = f"{user['handle']}@paperops.local" if user and user.get("handle") else None
+        try:
+            res = push_to_remote(
+                repo_root=repo_root,
+                remote_cfg=remote_cfg,
+                server_mode=ctx.server_mode,
+                data_dir=ctx.current_data_dir(),
+                commit_message=req.commit_message,
+                author_name=author_name,
+                author_email=author_email,
+                flush_cb=lambda: ctx.flush_collab_repo(repo_id),
+            )
+        except GitSyncError as exc:
+            if remote_cfg:
+                store.update_repo_remote_sync_result(
+                    repo_id, status="error", message=str(exc)
+                )
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if remote_cfg:
+            store.update_repo_remote_sync_result(
+                repo_id,
+                status=res["status"],
+                message=res["message"],
+                branch=res.get("pushed_branch"),
+            )
+        return res
 
     # --- Clean Submission / arXiv Export ---
 

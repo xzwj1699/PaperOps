@@ -774,10 +774,88 @@ export const api = {
     venue: string
     branch?: string
     git_token?: string
-  }): Promise<{ repo: PaperRepo }> {
+    directory?: string
+  }): Promise<{ repo: PaperRepo; provider?: string }> {
     return request('/api/repos/clone', {
       method: 'POST',
       body: JSON.stringify(payload),
+    })
+  },
+
+  // Overleaf / GitHub Bidirectional Git Sync
+  getGitSyncStatus(
+    repoId: string,
+    fetch = false,
+  ): Promise<import('../types').GitSyncStatusResponse> {
+    const qs = fetch ? '?fetch=true' : ''
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/sync/status${qs}`)
+  },
+
+  configureGitSyncRemote(
+    repoId: string,
+    payload: {
+      remote_url: string
+      branch?: string
+      git_token?: string
+      username?: string
+    },
+  ): Promise<import('../types').GitSyncStatusResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/sync/remote`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  clearGitSyncRemote(repoId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/sync/remote`, {
+      method: 'DELETE',
+    })
+  },
+
+  pullGitSync(repoId: string): Promise<import('../types').GitSyncPullResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/sync/pull`, {
+      method: 'POST',
+    })
+  },
+
+  pushGitSync(
+    repoId: string,
+    commitMessage = '',
+  ): Promise<import('../types').GitSyncPushResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/sync/push`, {
+      method: 'POST',
+      body: JSON.stringify({ commit_message: commitMessage }),
+    })
+  },
+
+  // Server Admin Operations Panel
+  getAdminOverview(): Promise<import('../types').AdminOverviewResponse> {
+    return request('/api/admin/overview')
+  },
+
+  adminUpdateUser(
+    userId: string,
+    payload: { role?: 'admin' | 'member'; reset_password?: string },
+  ): Promise<{ user: import('../types').AuthUser; password_reset: boolean }> {
+    return request(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  adminDeleteUser(userId: string): Promise<{ deleted: boolean; user_id: string }> {
+    return request(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+    })
+  },
+
+  adminCreateServerInvite(payload?: {
+    max_uses?: number
+    expires_hours?: number
+  }): Promise<import('../types').InviteInfo> {
+    return request('/api/admin/invites', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? { max_uses: 10, expires_hours: 168 }),
     })
   },
 
