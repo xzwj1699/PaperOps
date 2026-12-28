@@ -1,0 +1,30 @@
+id: quantitative-claims
+name: Quantitative Rigor
+name_zh: 量化严谨表述
+description: Flags vague, unquantified comparative or effectiveness claims across academic disciplines.
+description_zh: 标出缺少具体数值支撑的模糊对比与效果表述，适用于各学科论文。
+rules:
+  - id: pack_unquantified_significant
+    category: claim
+    pattern: '\bsignificant(ly)?\s+(faster|better|higher|lower|improvement|speedup)\b'
+    description: "Unquantified comparative claim; quantify the exact measured delta or effect size."
+    severity: minor
+    enabled: true
+  - id: pack_gracefully_degrades
+    category: claim
+    pattern: '\bgracefully degrades\b'
+    description: "Vague claim 'gracefully degrades'; quantify the exact measured delta or effect size."
+    severity: minor
+    enabled: true
+  - id: pack_dramatically_improves
+    category: claim
+    pattern: '\bdramatic(ally)?\s+(improves?|increases?|reduces?|outperforms?)\b'
+    description: "Subjective intensifier 'dramatically'; quantify the exact measured delta or effect size."
+    severity: minor
+    enabled: true
+  - id: pack_vastly_outperforms
+    category: claim
+    pattern: '\bvastly\s+(outperforms?|exceeds?|improves?)\b'
+    description: "Unquantified superlative 'vastly'; quantify the exact measured delta or effect size."
+    severity: minor
+    enabled: true

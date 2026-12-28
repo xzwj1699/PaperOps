@@ -46,6 +46,7 @@ include-package-data = true
 paperops = [
     "demo_assets/*",
     "demo_assets/**/*",
+    "_presets_rules/*",
     "_web_dist/*",
     "_web_dist/**/*",
 ]

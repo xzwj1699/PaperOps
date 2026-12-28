@@ -188,11 +188,11 @@ class AppContext:
     """Per-app isolated state container: data_dir, SQLite store factory, and live watcher hub."""
 
     WATCHER_TTL_SECONDS = 180.0
+    WATCHER_WORKING_TTL_SECONDS = 900.0
 
     def __init__(self, data_dir: Path | str | None = None) -> None:
         self._data_dir_arg = data_dir
         self._watcher_lock = threading.Lock()
-        self._watchers: dict[tuple[str, str], dict[str, Any]] = {}
         self._watch_waiters: dict[
             str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event, str]]
         ] = {}
@@ -237,26 +237,11 @@ class AppContext:
     def _active_watcher_entries_locked(
         self, repo_id: str | None = None
     ) -> list[dict[str, Any]]:
-        now = time.time()
-        allowed_keys: set[str] | None = None
-        if repo_id and repo_id != "*":
-            allowed_keys = {repo_id, "*"}
-        elif repo_id == "*":
-            allowed_keys = None
-
-        entries: list[dict[str, Any]] = []
-        expired: list[tuple[str, str]] = []
-        for (wkey, handle), info in list(self._watchers.items()):
-            ts = float(info.get("last_seen", 0.0))
-            state = info.get("state", "offline")
-            if state == "offline" or (now - ts) > self.WATCHER_TTL_SECONDS:
-                expired.append((wkey, handle))
-                continue
-            if allowed_keys is None or wkey in allowed_keys:
-                entries.append(info)
-        for k in expired:
-            self._watchers.pop(k, None)
-        return entries
+        return self.store().list_watcher_sessions(
+            repo_id=repo_id,
+            listening_ttl=self.WATCHER_TTL_SECONDS,
+            working_ttl=self.WATCHER_WORKING_TTL_SECONDS,
+        )
 
     def list_active_agents(
         self, repo_id: str | None = None
@@ -285,7 +270,8 @@ class AppContext:
                 name=str(item["name"]),
                 kind="agent",
                 role=str(item.get("role") or ""),
-                status="working" if item.get("state") == "working" else "online",
+                state="working" if item.get("state") == "working" else "listening",
+                repo_id=str(item.get("repo_id") or "*"),
             )
             for item in ordered
         ]
@@ -334,25 +320,13 @@ class AppContext:
         role: str = "",
     ) -> str:
         handle = normalize_agent_handle(agent_name)
-        key = (watch_key, handle)
-        if state == "offline":
-            self._watchers.pop(key, None)
-            return handle
-        prev = self._watchers.get(key, {})
-        resolved_name = (
-            (display_name or "").strip()
-            or str(prev.get("name") or "").strip()
-            or ("PaperOps Agent" if handle == "agent" else handle)
+        self.store().upsert_watcher_session(
+            watch_key,
+            handle,
+            state=state,
+            display_name=display_name,
+            role=role,
         )
-        resolved_role = role.strip() if role.strip() else str(prev.get("role") or "")
-        self._watchers[key] = {
-            "handle": handle,
-            "name": resolved_name,
-            "role": resolved_role,
-            "repo_id": watch_key,
-            "state": state,
-            "last_seen": time.time(),
-        }
         return handle
 
     def record_heartbeat(

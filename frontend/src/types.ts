@@ -359,7 +359,8 @@ export interface ParticipantInfo {
   name: string
   kind: 'human' | 'agent'
   role?: string
-  status: 'online' | 'working' | 'offline'
+  state: WatcherState
+  repo_id?: string
 }
 
 export interface ReviewComment {

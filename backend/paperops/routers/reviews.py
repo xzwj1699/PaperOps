@@ -720,7 +720,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             name="Me",
             kind="human",
             role="Author",
-            status="online",
+            state="listening",
+            repo_id=repo_id,
         )
         return [local_me, *ctx.list_active_agents(repo_id)]
 

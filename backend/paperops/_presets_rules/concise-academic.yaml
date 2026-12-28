@@ -1,0 +1,36 @@
+id: concise-academic
+name: Concise Academic Prose
+name_zh: 精炼学术表达
+description: Flags wordy academic filler phrases that can be tightened for clarity and precision.
+description_zh: 标出可精简的冗长学术套语，使行文更加紧凑清晰。
+rules:
+  - id: pack_in_order_to
+    category: banned_term
+    pattern: '\bin order to\b'
+    description: "Wordy phrase 'in order to'; prefer the concise 'to'."
+    severity: style
+    enabled: true
+  - id: pack_worth_noting
+    category: banned_term
+    pattern: '\bit is worth noting that\b'
+    description: "Filler lead-in 'it is worth noting that'; state the observation directly."
+    severity: style
+    enabled: true
+  - id: pack_as_a_matter_of_fact
+    category: banned_term
+    pattern: '\bas a matter of fact\b'
+    description: "Conversational filler 'as a matter of fact'; remove and state the evidence directly."
+    severity: style
+    enabled: true
+  - id: pack_large_number_of
+    category: banned_term
+    pattern: '\ba large number of\b'
+    description: "Wordy quantifier 'a large number of'; use 'many' or report the exact count."
+    severity: style
+    enabled: true
+  - id: pack_due_to_the_fact
+    category: banned_term
+    pattern: '\bdue to the fact that\b'
+    description: "Wordy connector 'due to the fact that'; prefer 'because'."
+    severity: style
+    enabled: true

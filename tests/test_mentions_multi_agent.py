@@ -245,3 +245,50 @@ def test_multi_agent_status_participants_and_selective_routing(tmp_path: Path) -
     st_after = client.get(f"/api/agent/status?repo_id={repo_id}").json()
     assert st_after["watcher_connected"] is True
     assert [a["handle"] for a in st_after["active_agents"]] == ["gemini"]
+
+
+def test_working_watcher_survives_server_restart_and_long_turn(tmp_path: Path) -> None:
+    import time
+    from paperops.store import PaperOpsStore
+
+    data_dir = tmp_path / "data"
+    repo_dir = _make_repo(tmp_path)
+
+    app1 = create_app(data_dir=data_dir)
+    c1 = TestClient(app1)
+    repo_id = c1.post(
+        "/api/repos",
+        json={
+            "name": "DemoPaper",
+            "path": str(repo_dir),
+            "main_tex": "main.tex",
+            "bib_file": "",
+            "venue": "USENIX",
+            "advisor_authors": [],
+        },
+    ).json()["id"]
+
+    # Register a working watcher (as happens when watch exits and Agent starts working)
+    store = PaperOpsStore(data_dir=data_dir)
+    store.upsert_watcher_session(
+        repo_id,
+        "agent",
+        state="working",
+        display_name="PaperOps Agent",
+        # 5 minutes ago: exceeds 180s listening TTL, but within 900s working TTL
+        last_seen=time.time() - 300.0,
+    )
+
+    # Simulate a daemon restart (fresh create_app with empty in-memory state)
+    app2 = create_app(data_dir=data_dir)
+    c2 = TestClient(app2)
+    st = c2.get(f"/api/agent/status?repo_id={repo_id}").json()
+    assert st["watcher_connected"] is True
+    assert st["watcher_state"] == "working"
+    assert len(st["active_agents"]) == 1
+    assert st["active_agents"][0]["state"] == "working"
+
+    # CLI activity touches and refreshes the working watcher
+    touched = store.touch_working_watcher(repo_id)
+    assert touched == 1
+

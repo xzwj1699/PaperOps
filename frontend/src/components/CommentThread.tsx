@@ -169,7 +169,7 @@ export function CommentThread({
   const isWatcherLive = Boolean(agentStatus?.watcher_connected || lastDispatched)
 
   const onlineAgents: ParticipantInfo[] = useMemo(() => {
-    const listed = (agentStatus?.active_agents ?? []).filter((a) => a.status !== 'offline')
+    const listed = (agentStatus?.active_agents ?? []).filter((a) => a.state !== 'offline')
     if (listed.length > 0) return listed
     if (isWatcherLive) {
       return [
@@ -179,7 +179,7 @@ export function CommentThread({
           name: 'PaperOps Agent',
           kind: 'agent',
           role: '',
-          status: agentStatus?.watcher_state === 'working' ? 'working' : 'online',
+          state: agentStatus?.watcher_state === 'working' ? 'working' : 'listening',
         },
       ]
     }
@@ -229,7 +229,7 @@ export function CommentThread({
           icon: (
             <span
               className={`inline-block h-1.5 w-1.5 rounded-full ${
-                a.status === 'working' ? 'animate-pulse bg-amber-400' : 'bg-emerald-400'
+                a.state === 'working' ? 'animate-pulse bg-amber-400' : 'bg-emerald-400'
               }`}
             />
           ),
@@ -264,21 +264,21 @@ export function CommentThread({
       handle: string
       name: string
       role: string
-      status: 'online' | 'working' | 'offline'
+      state: 'listening' | 'working' | 'offline'
     }> =
       onlineAgents.length > 0
         ? onlineAgents.map((a) => ({
             handle: a.handle,
             name: a.name,
             role: a.role ?? '',
-            status: a.status,
+            state: a.state,
           }))
         : [
             {
               handle: 'agent',
               name: 'PaperOps Agent',
               role: lang === 'en' ? 'Offline' : '离线',
-              status: 'offline',
+              state: 'offline',
             },
           ]
 
@@ -287,7 +287,7 @@ export function CommentThread({
         handle: 'all',
         name: t('comment.notifyAll'),
         role: t('comment.mentionAllDesc'),
-        status: 'online',
+        state: 'listening',
       })
     }
 
@@ -756,9 +756,9 @@ export function CommentThread({
                     <div className="flex min-w-0 items-center gap-2">
                       <span
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          cand.status === 'online'
+                          cand.state === 'listening'
                             ? 'bg-emerald-400'
-                            : cand.status === 'working'
+                            : cand.state === 'working'
                               ? 'animate-pulse bg-amber-400'
                               : 'bg-amber-400/60'
                         }`}

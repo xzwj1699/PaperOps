@@ -484,6 +484,8 @@ def issue_add(
     """Create a structured review issue."""
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_ref)
+    if source != "user":
+        store.touch_working_watcher(repo.id)
     created = store.create_issue(
         Issue(
             repo_id=repo.id,
@@ -656,6 +658,7 @@ def pr_create(
         proposed_text=chosen.proposed_text,
     )
 
+    store.touch_working_watcher(repo.id)
     created = store.create_pr(
         PRProposal(
             repo_id=repo.id,
@@ -897,6 +900,7 @@ def change_record(
                 files_list.append(cleaned)
 
     try:
+        store.touch_working_watcher(repo.id)
         receipt = record_change_receipt(
             store=store,
             repo=repo,
@@ -1114,6 +1118,8 @@ def comment_add(
         if author == "user" and (kind in ("request_pr", "request_changes") or has_agent_mention)
         else ("answered" if kind == "reply" else "open")
     )
+    if author == "agent":
+        store.touch_working_watcher(repo.id, agent_handle=resolved_author_id)
     created = store.create_comment(
         ReviewComment(
             repo_id=repo.id,
@@ -1147,6 +1153,7 @@ def inbox_cmd(repo_arg: str | None, repo_opt: str | None, as_json: bool) -> None
     """Show all pending user comments enriched with target Issue/PR metadata."""
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_opt or repo_arg)
+    store.touch_working_watcher(repo.id)
     pending = store.list_comments(repo_id=repo.id, status="pending")
     pending_reviews = store.list_review_requests(repo_id=repo.id, status="pending")
     settings = load_settings()
@@ -1313,6 +1320,8 @@ def review_complete(req_id: str, issues_created: int, as_json: bool) -> None:
     updated = store.update_review_request(
         req_id, status="completed", issues_created=issues_created
     )
+    if updated is not None:
+        store.touch_working_watcher(updated.repo_id)
     if updated is None:
         raise click.ClickException(f"Review request not found: {req_id}")
     if as_json:

@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Iterator
 
 from .models import (
@@ -386,6 +387,16 @@ class PaperOpsStore:
                     ON review_requests(repo_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_revreq_status
                     ON review_requests(repo_id, status);
+
+                CREATE TABLE IF NOT EXISTS watcher_sessions (
+                    watch_key TEXT NOT NULL,
+                    agent_handle TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL,
+                    last_seen REAL NOT NULL,
+                    PRIMARY KEY (watch_key, agent_handle)
+                );
                 """
             )
             # Idempotent migration for compile_reports extra columns
@@ -1753,3 +1764,139 @@ class PaperOpsStore:
         ]
         raw = "|".join(parts)
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+    # --- Persistent Watcher Sessions (survives daemon restarts & long Agent turns) ---
+
+    def upsert_watcher_session(
+        self,
+        watch_key: str,
+        agent_handle: str,
+        *,
+        state: str,
+        display_name: str | None = None,
+        role: str = "",
+        last_seen: float | None = None,
+    ) -> dict[str, Any] | None:
+        key = (watch_key or "*").strip() or "*"
+        handle = (agent_handle or "agent").strip().lstrip("@").lower() or "agent"
+        now = time.time() if last_seen is None else float(last_seen)
+        with self._conn() as conn:
+            if state == "offline":
+                conn.execute(
+                    "DELETE FROM watcher_sessions WHERE watch_key = ? AND agent_handle = ?",
+                    (key, handle),
+                )
+                return None
+            prev = conn.execute(
+                "SELECT display_name, role FROM watcher_sessions WHERE watch_key = ? AND agent_handle = ?",
+                (key, handle),
+            ).fetchone()
+            resolved_name = (
+                (display_name or "").strip()
+                or (str(prev["display_name"]).strip() if prev else "")
+                or ("PaperOps Agent" if handle == "agent" else handle)
+            )
+            resolved_role = (
+                role.strip()
+                if role.strip()
+                else (str(prev["role"]).strip() if prev else "")
+            )
+            conn.execute(
+                """
+                INSERT INTO watcher_sessions (watch_key, agent_handle, display_name, role, state, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(watch_key, agent_handle) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    role = excluded.role,
+                    state = excluded.state,
+                    last_seen = excluded.last_seen
+                """,
+                (key, handle, resolved_name, resolved_role, state, now),
+            )
+        return {
+            "handle": handle,
+            "name": resolved_name,
+            "role": resolved_role,
+            "repo_id": key,
+            "state": state,
+            "last_seen": now,
+        }
+
+    def list_watcher_sessions(
+        self,
+        repo_id: str | None = None,
+        *,
+        listening_ttl: float = 180.0,
+        working_ttl: float = 900.0,
+    ) -> list[dict[str, Any]]:
+        now = time.time()
+        allowed_keys: set[str] | None = None
+        if repo_id and repo_id != "*":
+            allowed_keys = {repo_id, "*"}
+
+        active: list[dict[str, Any]] = []
+        expired: list[tuple[str, str]] = []
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT watch_key, agent_handle, display_name, role, state, last_seen FROM watcher_sessions"
+            ).fetchall()
+            for row in rows:
+                wkey = str(row["watch_key"])
+                handle = str(row["agent_handle"])
+                state = str(row["state"])
+                ts = float(row["last_seen"])
+                ttl = working_ttl if state == "working" else listening_ttl
+                if state == "offline" or (now - ts) > ttl:
+                    expired.append((wkey, handle))
+                    continue
+                if allowed_keys is None or wkey in allowed_keys:
+                    active.append(
+                        {
+                            "handle": handle,
+                            "name": str(row["display_name"]),
+                            "role": str(row["role"] or ""),
+                            "repo_id": wkey,
+                            "state": state,
+                            "last_seen": ts,
+                        }
+                    )
+            if expired:
+                conn.executemany(
+                    "DELETE FROM watcher_sessions WHERE watch_key = ? AND agent_handle = ?",
+                    expired,
+                )
+        return active
+
+    def touch_working_watcher(
+        self, repo_id: str, agent_handle: str | None = None
+    ) -> int:
+        """Refresh active watcher heartbeat while the Agent is actively executing CLI actions."""
+        now = time.time()
+        handle = (
+            agent_handle.strip().lstrip("@").lower()
+            if agent_handle and agent_handle.strip()
+            else None
+        )
+        with self._conn() as conn:
+            if handle:
+                cur = conn.execute(
+                    """
+                    UPDATE watcher_sessions
+                    SET state = 'working', last_seen = ?
+                    WHERE (watch_key = ? OR watch_key = '*')
+                      AND agent_handle = ?
+                      AND state != 'offline'
+                    """,
+                    (now, repo_id, handle),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE watcher_sessions
+                    SET state = 'working', last_seen = ?
+                    WHERE (watch_key = ? OR watch_key = '*')
+                      AND state != 'offline'
+                    """,
+                    (now, repo_id),
+                )
+            return int(cur.rowcount or 0)

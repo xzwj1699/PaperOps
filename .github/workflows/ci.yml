@@ -60,6 +60,7 @@ jobs:
           ), "Missing bundled pdf.worker*.mjs in wheel"
           assert "paperops/demo_assets/main.pdf" in names, "Missing demo_assets/main.pdf in wheel"
           assert "paperops/demo_assets/main.synctex.gz" in names, "Missing demo_assets/main.synctex.gz in wheel"
+          assert "paperops/_presets_rules/de-ai-writing.yaml" in names, "Missing _presets_rules in wheel"
           print(f"Wheel verified cleanly: {wheels[0]} ({len(names)} files)")
           PY
 
