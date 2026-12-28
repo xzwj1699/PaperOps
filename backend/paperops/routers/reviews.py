@@ -38,6 +38,7 @@ from ..models import (
     PRCreateRequest,
     PRProposal,
     PRRejectRequest,
+    ParticipantInfo,
     ReviewComment,
     ReviewRequest,
     ReviewRequestCreate,
@@ -61,6 +62,7 @@ from ..rules import load_all_rules, load_settings, patch_rule
 from .deps import (
     AppContext,
     distill_rejection_safe,
+    parse_mentions,
     resolve_safe_source_path,
 )
 
@@ -684,6 +686,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         return AgentStatusResponse(
             watcher_connected=connected,
             watcher_state=state,
+            active_agents=ctx.list_active_agents(repo_id),
             antigravity_connected=is_antigravity_connected(),
             llm_configured=is_llm_configured(),
             mode=get_agent_mode(watcher_connected=connected),
@@ -705,30 +708,70 @@ def build_router(ctx: AppContext) -> APIRouter:
         ctx.require_repo(repo_id)
         return _build_agent_status(repo_id)
 
+    @router.get(
+        "/api/repos/{repo_id}/participants",
+        response_model=list[ParticipantInfo],
+    )
+    def list_participants(repo_id: str) -> list[ParticipantInfo]:
+        ctx.require_repo(repo_id)
+        local_me = ParticipantInfo(
+            id="me",
+            handle="me",
+            name="Me",
+            kind="human",
+            role="Author",
+            status="online",
+        )
+        return [local_me, *ctx.list_active_agents(repo_id)]
+
     @router.get("/api/repos/{repo_id}/watch/wait")
     async def watch_repo_wait(
         repo_id: str,
         timeout: float = Query(default=25.0, ge=0.05, le=60.0),
         client_id: str | None = Query(default=None),
+        agent_name: str = Query(default="agent"),
+        display_name: str | None = Query(default=None),
+        role: str = Query(default=""),
     ) -> dict[str, Any]:
         del client_id
         ctx.require_repo(repo_id)
-        return await ctx.wait_for_pending(repo_id, timeout=timeout)
+        return await ctx.wait_for_pending(
+            repo_id,
+            timeout=timeout,
+            agent_name=agent_name,
+            display_name=display_name,
+            role=role,
+        )
 
     @router.get("/api/watch/wait")
     async def watch_global_wait(
         repo_id: str = Query(default="*"),
         timeout: float = Query(default=25.0, ge=0.05, le=60.0),
         client_id: str | None = Query(default=None),
+        agent_name: str = Query(default="agent"),
+        display_name: str | None = Query(default=None),
+        role: str = Query(default=""),
     ) -> dict[str, Any]:
         del client_id
         if repo_id != "*":
             ctx.require_repo(repo_id)
-        return await ctx.wait_for_pending(repo_id or "*", timeout=timeout)
+        return await ctx.wait_for_pending(
+            repo_id or "*",
+            timeout=timeout,
+            agent_name=agent_name,
+            display_name=display_name,
+            role=role,
+        )
 
     @router.post("/api/watch/heartbeat")
     def watch_heartbeat(body: WatcherHeartbeatRequest) -> dict[str, Any]:
-        return ctx.record_heartbeat(body.repo_id, body.state)
+        return ctx.record_heartbeat(
+            body.repo_id,
+            body.state,
+            agent_name=body.agent_name,
+            display_name=body.display_name,
+            role=body.role,
+        )
 
     @router.post("/api/agent/prompt")
     def generate_agent_prompt(body: AgentPromptRequest) -> dict[str, str]:
@@ -810,8 +853,12 @@ def build_router(ctx: AppContext) -> APIRouter:
                 detail=f"Target {body.target_type} not found: {body.target_id}",
             )
 
+        merged_mentions = parse_mentions(body.body, body.mentions)
+        has_agent_mention = any(m != "me" for m in merged_mentions)
         should_trigger = body.author == "user" and (
-            body.trigger_agent or body.kind in ("request_pr", "request_changes")
+            body.trigger_agent
+            or has_agent_mention
+            or body.kind in ("request_pr", "request_changes")
         )
         initial_status = (
             "pending"
@@ -824,6 +871,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             target_type=body.target_type,
             target_id=body.target_id,
             author=body.author,
+            author_id=body.author_id,
+            author_name=body.author_name,
+            mentions=merged_mentions,
             kind=body.kind,
             body=body.body.strip(),
             status=initial_status,
@@ -844,7 +894,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 fallback_prompt=None,
             )
 
-        ctx.notify_watchers(repo_id)
+        ctx.notify_watchers(repo_id, mentions=merged_mentions)
 
         return CommentCreateResponse(
             comment=saved,

@@ -493,6 +493,9 @@ class ReviewComment(BaseModel):
     target_type: CommentTargetType
     target_id: str
     author: CommentAuthor = "user"
+    author_id: str | None = None
+    author_name: str | None = None
+    mentions: list[str] = Field(default_factory=list)
     kind: CommentKind = "comment"
     body: str
     status: CommentStatus = "open"
@@ -600,12 +603,25 @@ class PersonaPatchRequest(BaseModel):
     repo_id: str | None = None
 
 
+class ParticipantInfo(BaseModel):
+    id: str
+    handle: str
+    name: str
+    kind: Literal["human", "agent"] = "agent"
+    role: str = ""
+    state: WatcherState = "listening"
+    repo_id: str = "*"
+
+
 class CommentCreateRequest(BaseModel):
     target_type: CommentTargetType
     target_id: str
     body: str
     kind: CommentKind = "comment"
     author: CommentAuthor = "user"
+    author_id: str | None = None
+    author_name: str | None = None
+    mentions: list[str] = Field(default_factory=list)
     trigger_agent: bool = False
     model: str = "pro"
     linked_pr_id: str | None = None
@@ -640,11 +656,15 @@ class DispatchPendingRequest(BaseModel):
 class WatcherHeartbeatRequest(BaseModel):
     repo_id: str = "*"
     state: WatcherState = "listening"
+    agent_name: str = "agent"
+    display_name: str | None = None
+    role: str = ""
 
 
 class AgentStatusResponse(BaseModel):
     watcher_connected: bool = False
     watcher_state: WatcherState = "offline"
+    active_agents: list[ParticipantInfo] = Field(default_factory=list)
     antigravity_connected: bool
     llm_configured: bool
     mode: AgentMode

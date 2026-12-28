@@ -583,10 +583,16 @@ export const api = {
     })
   },
 
-  // Agent Status & Comment Threads
+  // Agent Status, Participants & Comment Threads
   getAgentStatus(repoId?: string | null): Promise<AgentStatus> {
     const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : ''
     return request<AgentStatus>(`/api/agent/status${qs}`)
+  },
+
+  listParticipants(repoId: string): Promise<import('../types').ParticipantInfo[]> {
+    return request<import('../types').ParticipantInfo[]>(
+      `/api/repos/${encodeURIComponent(repoId)}/participants`,
+    )
   },
 
   listComments(

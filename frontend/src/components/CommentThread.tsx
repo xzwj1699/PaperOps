@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Bot,
@@ -10,18 +10,19 @@ import {
   MessageSquare,
   Send,
   Shield,
-  Sparkles,
   Trash2,
   User,
 } from 'lucide-react'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
+import { CustomSelect, type CustomSelectOption } from './CustomSelect'
 import { MarkdownBody } from './MarkdownBody'
 import type {
   AgentStatus,
   CommentAuthor,
   CommentKind,
   CommentTargetType,
+  ParticipantInfo,
   ReviewComment,
 } from '../types'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from '../utils/clipboard'
@@ -82,6 +83,35 @@ const KIND_BADGE: Partial<Record<CommentKind, { labelKey: string; cls: string }>
   },
 }
 
+const MENTION_EXTRACT_RE = /(?:^|[^A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]{0,31})/g
+
+function extractMentionsFromText(text: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  MENTION_EXTRACT_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = MENTION_EXTRACT_RE.exec(text)) !== null) {
+    const handle = m[1].toLowerCase()
+    if (handle && !seen.has(handle)) {
+      seen.add(handle)
+      out.push(handle)
+    }
+  }
+  return out
+}
+
+function findActiveMentionQuery(
+  text: string,
+  caret: number,
+): { start: number; query: string } | null {
+  const before = text.slice(0, caret)
+  const match = before.match(/(?:^|[\s(\[（，：:])@([A-Za-z0-9._-]{0,32})$/)
+  if (!match) return null
+  const query = match[1]
+  const start = caret - query.length - 1
+  return { start, query }
+}
+
 function formatTime(iso: string): string {
   if (!iso) return ''
   try {
@@ -118,15 +148,157 @@ export function CommentThread({
   const [comments, setComments] = useState<ReviewComment[]>([])
   const [loading, setLoading] = useState(true)
   const [body, setBody] = useState('')
-  const [submittingAction, setSubmittingAction] = useState<string | null>(null)
+  const [requestProposal, setRequestProposal] = useState(false)
+  const [recipient, setRecipient] = useState<string>('none')
+  const [submitting, setSubmitting] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [copiedWatchCmd, setCopiedWatchCmd] = useState(false)
   const [lastDispatched, setLastDispatched] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(
+    null,
+  )
+  const [mentionIdx, setMentionIdx] = useState(0)
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const userPickedRecipientRef = useRef(false)
   const hadPendingRef = useRef(false)
   const prevCountRef = useRef(0)
   const onLinkedPrSeenRef = useRef(onLinkedPrSeen)
   onLinkedPrSeenRef.current = onLinkedPrSeen
+
+  const isWatcherLive = Boolean(agentStatus?.watcher_connected || lastDispatched)
+
+  const onlineAgents: ParticipantInfo[] = useMemo(() => {
+    const listed = (agentStatus?.active_agents ?? []).filter((a) => a.status !== 'offline')
+    if (listed.length > 0) return listed
+    if (isWatcherLive) {
+      return [
+        {
+          id: 'agent',
+          handle: 'agent',
+          name: 'PaperOps Agent',
+          kind: 'agent',
+          role: '',
+          status: agentStatus?.watcher_state === 'working' ? 'working' : 'online',
+        },
+      ]
+    }
+    return []
+  }, [agentStatus?.active_agents, agentStatus?.watcher_state, isWatcherLive])
+
+  const defaultRecipient = useMemo(() => {
+    if (onlineAgents.length === 0) return 'none'
+    const onlineSet = new Set(onlineAgents.map((a) => a.handle))
+    for (let i = comments.length - 1; i >= 0; i -= 1) {
+      const c = comments[i]
+      if (c.author === 'agent' && c.author_id && onlineSet.has(c.author_id.toLowerCase())) {
+        return c.author_id.toLowerCase()
+      }
+    }
+    return onlineAgents[0].handle
+  }, [comments, onlineAgents])
+
+  useEffect(() => {
+    if (!userPickedRecipientRef.current) {
+      setRecipient(defaultRecipient)
+      return
+    }
+    // If the user previously picked a named agent that went offline, fall back gracefully
+    if (
+      recipient !== 'none' &&
+      recipient !== 'all' &&
+      recipient !== 'agent' &&
+      !onlineAgents.some((a) => a.handle === recipient)
+    ) {
+      setRecipient(defaultRecipient)
+      userPickedRecipientRef.current = false
+    }
+  }, [defaultRecipient, onlineAgents, recipient])
+
+  const recipientOptions: Array<CustomSelectOption<string>> = useMemo(() => {
+    const opts: Array<CustomSelectOption<string>> = []
+    if (onlineAgents.length > 0) {
+      for (const a of onlineAgents) {
+        const subParts: string[] = []
+        if (a.name && a.name.toLowerCase() !== a.handle.toLowerCase()) subParts.push(a.name)
+        if (a.role) subParts.push(a.role)
+        opts.push({
+          value: a.handle,
+          label: `@${a.handle}`,
+          sublabel: subParts.length > 0 ? subParts.join(' · ') : undefined,
+          icon: (
+            <span
+              className={`inline-block h-1.5 w-1.5 rounded-full ${
+                a.status === 'working' ? 'animate-pulse bg-amber-400' : 'bg-emerald-400'
+              }`}
+            />
+          ),
+        })
+      }
+      if (onlineAgents.length >= 2) {
+        opts.push({
+          value: 'all',
+          label: '@all',
+          sublabel: t('comment.notifyAll'),
+          icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-sky-400" />,
+        })
+      }
+    } else {
+      opts.push({
+        value: 'agent',
+        label: '@agent',
+        sublabel: lang === 'en' ? 'Offline (queue)' : '离线（入队等待）',
+        icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400/70" />,
+      })
+    }
+    opts.push({
+      value: 'none',
+      label: t('comment.notifyNone'),
+      icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#6e7681]" />,
+    })
+    return opts
+  }, [lang, onlineAgents, t])
+
+  const mentionCandidates = useMemo(() => {
+    const list: Array<{
+      handle: string
+      name: string
+      role: string
+      status: 'online' | 'working' | 'offline'
+    }> =
+      onlineAgents.length > 0
+        ? onlineAgents.map((a) => ({
+            handle: a.handle,
+            name: a.name,
+            role: a.role ?? '',
+            status: a.status,
+          }))
+        : [
+            {
+              handle: 'agent',
+              name: 'PaperOps Agent',
+              role: lang === 'en' ? 'Offline (will queue)' : '离线（发送后入队）',
+              status: 'offline',
+            },
+          ]
+
+    if (onlineAgents.length >= 2) {
+      list.push({
+        handle: 'all',
+        name: t('comment.notifyAll'),
+        role: t('comment.mentionAllDesc'),
+        status: 'online',
+      })
+    }
+
+    if (!mentionQuery) return []
+    const q = mentionQuery.query.toLowerCase()
+    if (!q) return list
+    return list.filter(
+      (item) =>
+        item.handle.toLowerCase().includes(q) || item.name.toLowerCase().includes(q),
+    )
+  }, [lang, mentionQuery, onlineAgents, t])
 
   const fetchComments = useCallback(
     async (silent = false) => {
@@ -171,20 +343,22 @@ export function CommentThread({
         if (!silent) setLoading(false)
       }
     },
-    [onAgentAnswered, onCommentsMutated, onToast, repoId, targetId, targetType],
+    [lang, onAgentAnswered, onCommentsMutated, onToast, repoId, targetId, targetType],
   )
 
   useEffect(() => {
     hadPendingRef.current = false
     prevCountRef.current = 0
+    userPickedRecipientRef.current = false
     setLastDispatched(false)
+    setRequestProposal(false)
+    setMentionQuery(null)
     void fetchComments(false)
   }, [fetchComments])
 
   const pendingComments = comments.filter((c) => c.status === 'pending')
   const hasPending = pendingComments.length > 0
 
-  // Poll every 2s while any comment in this thread is pending
   useEffect(() => {
     if (!hasPending) return
     const timer = window.setInterval(() => {
@@ -193,12 +367,43 @@ export function CommentThread({
     return () => window.clearInterval(timer)
   }, [fetchComments, hasPending])
 
-  const submitComment = async (
-    kind: CommentKind,
-    triggerAgent: boolean,
-    actionKey: string,
-  ) => {
+  const insertMention = (handle: string) => {
+    if (!mentionQuery) return
+    const el = textareaRef.current
+    const caret = el ? el.selectionStart : body.length
+    const before = body.slice(0, mentionQuery.start)
+    const after = body.slice(caret)
+    const inserted = `@${handle} `
+    const next = `${before}${inserted}${after}`
+    setBody(next)
+    setMentionQuery(null)
+    setMentionIdx(0)
+    requestAnimationFrame(() => {
+      if (el) {
+        const pos = before.length + inserted.length
+        el.focus()
+        el.setSelectionRange(pos, pos)
+      }
+    })
+  }
+
+  const handleToggleProposal = () => {
+    setRequestProposal((prev) => {
+      const next = !prev
+      if (next && recipient === 'none' && onlineAgents.length > 0) {
+        setRecipient(defaultRecipient)
+      }
+      return next
+    })
+  }
+
+  const handleSubmit = async () => {
     const trimmed = body.trim()
+    const kind: CommentKind = requestProposal
+      ? targetType === 'issue'
+        ? 'request_pr'
+        : 'request_changes'
+      : 'comment'
     const effectiveBody =
       trimmed ||
       (kind === 'request_pr'
@@ -206,8 +411,18 @@ export function CommentThread({
         : kind === 'request_changes'
           ? t('comment.defaultPrChangesPrompt')
           : '')
-    if (!effectiveBody) return
-    setSubmittingAction(actionKey)
+    if (!effectiveBody || submitting) return
+
+    const inlineMentions = extractMentionsFromText(effectiveBody)
+    const mergedMentions = Array.from(
+      new Set([
+        ...(recipient !== 'none' ? [recipient] : []),
+        ...inlineMentions,
+      ]),
+    )
+    const triggerAgent = mergedMentions.length > 0 || requestProposal
+
+    setSubmitting(true)
     try {
       const res = await api.createComment(repoId, {
         target_type: targetType,
@@ -215,9 +430,12 @@ export function CommentThread({
         body: effectiveBody,
         kind,
         author: 'user',
+        mentions: mergedMentions,
         trigger_agent: triggerAgent,
       })
       setBody('')
+      setRequestProposal(false)
+      setMentionQuery(null)
       setComments((prev) => [...prev, res.comment])
       prevCountRef.current += 1
       if (res.comment.status === 'pending') {
@@ -228,16 +446,20 @@ export function CommentThread({
       onCommentsMutated?.()
 
       if (triggerAgent) {
+        const targetLabel =
+          mergedMentions.length > 0
+            ? mergedMentions.map((m) => `@${m}`).join(' ')
+            : '@agent'
         if (wokeWatcher) {
           onToast?.(
             'success',
-            kind === 'request_pr' || kind === 'request_changes'
+            requestProposal
               ? lang === 'en'
-                ? 'Sent PR request to active AI chat'
-                : '已发送生成/修改 PR 请求'
+                ? `Requested proposal from ${targetLabel}`
+                : `已向 ${targetLabel} 发送提案请求`
               : lang === 'en'
-                ? 'Sent reply request to active AI chat'
-                : '已发送回复请求',
+                ? `Notified ${targetLabel}`
+                : `已通知 ${targetLabel}`,
             lang === 'en'
               ? 'Reply and linked PR will appear automatically.'
               : '回复与关联 PR 将自动显示。',
@@ -252,7 +474,7 @@ export function CommentThread({
           )
         }
       } else {
-        onToast?.('info', lang === 'en' ? 'Comment added' : '留言已添加')
+        onToast?.('info', lang === 'en' ? 'Note saved' : '已记录')
       }
     } catch (err) {
       onToast?.(
@@ -261,7 +483,7 @@ export function CommentThread({
         err instanceof Error ? err.message : undefined,
       )
     } finally {
-      setSubmittingAction(null)
+      setSubmitting(false)
     }
   }
 
@@ -294,7 +516,7 @@ export function CommentThread({
     setTimeout(() => setCopiedWatchCmd(false), 2000)
   }
 
-  const isWatcherLive = Boolean(agentStatus?.watcher_connected || lastDispatched)
+  const canSend = (Boolean(body.trim()) || requestProposal) && !submitting
 
   return (
     <div className="rounded-lg border border-[#262c36] bg-[#11161f]">
@@ -342,6 +564,14 @@ export function CommentThread({
               const AuthorIcon = meta.icon
               const kindBadge = KIND_BADGE[c.kind]
               const isAgent = c.author === 'agent'
+              const authorLabel = c.author_name?.trim() || t(meta.labelKey)
+              const showHandleTag =
+                Boolean(c.author_id) &&
+                c.author_id !== 'agent' &&
+                c.author_id !== 'me' &&
+                authorLabel.toLowerCase() !== c.author_id!.toLowerCase() &&
+                authorLabel.toLowerCase() !== `@${c.author_id!.toLowerCase()}`
+              const visibleMentions = (c.mentions ?? []).filter(Boolean)
 
               return (
                 <div key={c.id} className="relative flex gap-2.5">
@@ -370,8 +600,22 @@ export function CommentThread({
                         <span
                           className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeCls}`}
                         >
-                          {t(meta.labelKey)}
+                          {authorLabel}
                         </span>
+                        {showHandleTag && (
+                          <span className="font-mono text-[10px] text-[#6e7681]">
+                            @{c.author_id}
+                          </span>
+                        )}
+                        {visibleMentions.map((handle) => (
+                          <span
+                            key={handle}
+                            data-comment-mention-pill={handle}
+                            className="inline-flex items-center rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300"
+                          >
+                            @{handle}
+                          </span>
+                        ))}
                         {kindBadge && (
                           <span
                             className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${kindBadge.cls}`}
@@ -436,7 +680,7 @@ export function CommentThread({
           </div>
         )}
 
-        {/* Live Single-Conversation Watcher Status Banner */}
+        {/* Live Watcher Status Banner */}
         {hasPending && (
           <div
             className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -487,21 +731,98 @@ export function CommentThread({
           </div>
         )}
 
-        {/* Comment Composer */}
-        <div className="rounded-lg border border-[#30363d] bg-[#0d1117] focus-within:border-sky-500/70">
+        {/* Unified Single-Send Comment Composer with @mention Autocomplete */}
+        <div className="relative rounded-lg border border-[#30363d] bg-[#0d1117] focus-within:border-sky-500/70">
+          {/* Inline @mention Autocomplete Popover */}
+          {mentionQuery && mentionCandidates.length > 0 && (
+            <div
+              data-mention-popover="true"
+              className="absolute bottom-full left-2 z-[450] mb-1.5 w-64 overflow-hidden rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] py-1 shadow-xl"
+            >
+              {mentionCandidates.map((cand, idx) => {
+                const active = idx === mentionIdx % mentionCandidates.length
+                return (
+                  <button
+                    key={cand.handle}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      insertMention(cand.handle)
+                    }}
+                    onMouseEnter={() => setMentionIdx(idx)}
+                    className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition ${
+                      active
+                        ? 'bg-[var(--po-accent-soft)] text-[var(--po-accent-text)]'
+                        : 'text-[var(--po-text-primary)] hover:bg-[var(--po-bg-hover)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          cand.status === 'online'
+                            ? 'bg-emerald-400'
+                            : cand.status === 'working'
+                              ? 'animate-pulse bg-amber-400'
+                              : 'bg-amber-400/60'
+                        }`}
+                      />
+                      <span className="truncate font-mono font-medium">@{cand.handle}</span>
+                    </div>
+                    <span className="truncate text-[10px] text-[var(--po-text-muted)]">
+                      {cand.role || (cand.name !== cand.handle ? cand.name : '')}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
           <textarea
+            ref={textareaRef}
             rows={2}
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value
+              setBody(val)
+              const q = findActiveMentionQuery(val, e.target.selectionStart ?? val.length)
+              setMentionQuery(q)
+              setMentionIdx(0)
+            }}
+            onClick={(e) => {
+              const el = e.currentTarget
+              const q = findActiveMentionQuery(el.value, el.selectionStart ?? el.value.length)
+              setMentionQuery(q)
+            }}
             onKeyDown={(e) => {
-              if (
-                (e.metaKey || e.ctrlKey) &&
-                e.key === 'Enter' &&
-                body.trim() &&
-                !submittingAction
-              ) {
+              if (mentionQuery && mentionCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setMentionIdx((i) => (i + 1) % mentionCandidates.length)
+                  return
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setMentionIdx(
+                    (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length,
+                  )
+                  return
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  const chosen = mentionCandidates[mentionIdx % mentionCandidates.length]
+                  if (chosen) insertMention(chosen.handle)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setMentionQuery(null)
+                  return
+                }
+              }
+
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSend) {
                 e.preventDefault()
-                void submitComment('comment', isWatcherLive, 'quick')
+                void handleSubmit()
               }
             }}
             placeholder={t('comment.placeholder')}
@@ -509,85 +830,90 @@ export function CommentThread({
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#21262d] bg-[#161b22]/70 px-3 py-2">
-            {!isWatcherLive ? (
-              <button
-                type="button"
-                data-comment-offline-watch="true"
-                onClick={() => void handleCopyWatchCmd()}
-                title={t('comment.needWatcher')}
-                className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[11px] text-[#8b949e] transition hover:bg-[#21262d] hover:text-[#c9d1d9]"
-              >
-                {copiedWatchCmd ? (
-                  <>
-                    <Check className="h-3 w-3 text-emerald-400" />
-                    <span className="text-emerald-300">{t('comment.offlineFooterCopied')}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3 text-[#6e7681]" />
-                    <span>{t('comment.offlineFooterBtn')}</span>
-                  </>
-                )}
-              </button>
-            ) : (
-              <span className="font-mono text-[10px] text-[#6e7681]">⌘↵</span>
-            )}
+            {/* Bottom-Left: Recipient Selector + Offline Watch Copy Link */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[#8b949e]">{t('comment.notifyLabel')}:</span>
+                <CustomSelect
+                  size="xs"
+                  value={recipient}
+                  onChange={(val) => {
+                    userPickedRecipientRef.current = true
+                    setRecipient(val)
+                  }}
+                  options={recipientOptions}
+                  menuMinWidth={180}
+                  dataTestId="comment-recipient-select"
+                  ariaLabel={t('comment.notifyLabel')}
+                />
+              </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Plain Comment */}
+              {!isWatcherLive && (
+                <button
+                  type="button"
+                  data-comment-offline-watch="true"
+                  onClick={() => void handleCopyWatchCmd()}
+                  title={t('comment.needWatcher')}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#8b949e] transition hover:bg-[#21262d] hover:text-[#c9d1d9]"
+                >
+                  {copiedWatchCmd ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      <span className="text-emerald-300">{t('comment.offlineFooterCopied')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3 text-[#6e7681]" />
+                      <span>{t('comment.offlineFooterBtn')}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {/* Bottom-Right: Optional Propose PR Toggle + Single Send Button */}
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                data-comment-action="plain"
-                disabled={!body.trim() || submittingAction !== null}
-                onClick={() => void submitComment('comment', false, 'plain')}
-                className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] font-medium text-[#c9d1d9] enabled:hover:bg-[var(--po-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                role="checkbox"
+                aria-checked={requestProposal}
+                data-comment-propose-toggle="true"
+                onClick={handleToggleProposal}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                  requestProposal
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                    : 'border-[#30363d] bg-transparent text-[#8b949e] hover:border-[#484f58] hover:text-[#c9d1d9]'
+                }`}
               >
-                {submittingAction === 'plain' ? (
+                <span
+                  className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                    requestProposal
+                      ? 'border-emerald-400 bg-emerald-500 text-white'
+                      : 'border-[#484f58]'
+                  }`}
+                >
+                  {requestProposal && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                </span>
+                <GitPullRequest className="h-3 w-3" />
+                <span>
+                  {targetType === 'issue' ? t('comment.proposeToggle') : t('comment.reviseToggle')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-comment-send-btn="true"
+                disabled={!canSend}
+                onClick={() => void handleSubmit()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition enabled:hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {submitting ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
-                  <Send className="h-3 w-3 text-[#8b949e]" />
+                  <Send className="h-3 w-3" />
                 )}
-                {t('comment.onlyComment')}
-              </button>
-
-              {/* Comment & @Agent Reply */}
-              <button
-                type="button"
-                data-comment-action="reply"
-                disabled={!isWatcherLive || !body.trim() || submittingAction !== null}
-                title={!isWatcherLive ? t('comment.needWatcher') : undefined}
-                onClick={() => void submitComment('comment', true, 'reply')}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 enabled:hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {submittingAction === 'reply' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Sparkles className="h-3 w-3 text-sky-300" />
-                )}
-                {targetType === 'issue' ? t('comment.issueReply') : t('comment.prReply')}
-              </button>
-
-              {/* Request PR / Request Changes (clickable even with empty textarea when watcher is live) */}
-              <button
-                type="button"
-                data-comment-action="pr_action"
-                disabled={!isWatcherLive || submittingAction !== null}
-                title={!isWatcherLive ? t('comment.needWatcher') : undefined}
-                onClick={() =>
-                  void submitComment(
-                    targetType === 'issue' ? 'request_pr' : 'request_changes',
-                    true,
-                    'pr_action',
-                  )
-                }
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white enabled:hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {submittingAction === 'pr_action' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <GitPullRequest className="h-3 w-3" />
-                )}
-                {targetType === 'issue' ? t('comment.issuePr') : t('comment.prChanges')}
+                <span>{t('comment.send')}</span>
+                <span className="font-mono text-[10px] opacity-75">⌘↵</span>
               </button>
             </div>
           </div>

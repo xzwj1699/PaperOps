@@ -278,7 +278,11 @@ multiple papers:
    - While `paperops watch` is long-polling (`GET /api/repos/{id}/watch/wait`),
      the Web Workbench top bar displays **`● 单会话实时监听中`**.
    - CLI options:
-     `paperops watch [REPO] [--repo ID_OR_NAME] [--url http://127.0.0.1:8789] [--max-wait 3600] [--timeout 25] [--json]`
+     `paperops watch [REPO] [--repo ID_OR_NAME] [--name agent] [--display-name NAME] [--role ROLE] [--url http://127.0.0.1:8789] [--token TOKEN] [--max-wait 3600] [--timeout 25] [--json]`
+   - **Named Multi-Agent Routing (`--name` & `@mention`)**:
+     - Run multiple local agents side-by-side by giving each a handle, e.g. `paperops watch --repo "<Name>" --name claude --display-name "Claude Code" --role "Math & Proofs" --json` and `paperops watch --repo "<Name>" --name gemini --display-name "Gemini" --role "Systems Writing" --json`.
+     - Every connected agent automatically appears in the Web Workbench composer's **`通知:`** selector and inline **`@`** autocomplete popover.
+     - Comments mentioning `@claude` wake **only** `claude`; `@all` wakes all connected agents; legacy comments without `@mentions` wake any listening agent. When replying as a named agent, pass `--author-id <handle> --author-name "<Display Name>"` to `paperops comment add`.
 2. **Wake up & handle pending events** the instant `paperops watch` exits:
    - Parse the JSON stdout: read top-level `event` (`"pending_comments"` or
      `"review_request"`), `review_language` (`"zh"` or `"en"`, default `"zh"`),
@@ -319,8 +323,8 @@ multiple papers:
        - If `kind == "comment"` (`intent: "discuss_only"`): answer the question
          or discuss trade-offs concisely in the thread ONLY — **do NOT create an
          unsolicited PR proposal**! When inviting the user to request a formal
-         diff in Chinese replies, refer to the UI button as **`生成提案`** (in
-         English: **`Propose`**), never legacy `Request PR`.
+         diff in Chinese replies, refer to the UI checkbox as **`要求提案`** (in
+         English: **`Propose PR`**), never legacy `Request PR`.
        - If `kind` is `request_pr` or `request_changes` (`intent: "propose_pr"`):
          draft a Plan A / Plan B minimal-diff PR via `paperops pr create`
          (passing `--supersedes <old_pr_id>` when revising an existing open PR)
@@ -380,6 +384,8 @@ paperops comment list "<paper-name>" --target-type issue --target-id "<ISSUE_ID>
 Comment flags reference (`paperops comment add`):
 - `--target-type`: `issue | pr`
 - `--author`: `user | agent | advisor`
+- `--author-id <HANDLE>` / `--author-name <NAME>`: optional participant identity shown in the comment header (e.g. `--author-id claude --author-name "Claude Code"`)
+- `--mention <HANDLE>` (repeatable): explicit `@mention` handle(s) in addition to inline `@handle` tags parsed from `--body`
 - `--kind`: `comment | reply | request_pr | request_changes | decision`
 - `--resolve-comment-id <COMMENT_ID>`: atomically marks the pending comment as
   `answered` (and attaches `--linked-pr-id` if provided)

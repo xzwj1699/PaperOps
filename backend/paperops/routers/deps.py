@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -13,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from ..models import PaperRepo, StyleRule, WatcherState, new_id
+from ..models import PaperRepo, ParticipantInfo, StyleRule, WatcherState, new_id
 from ..personas import resolve_persona_prompts
 from ..rules import (
     IMAGE_MEDIA_TYPES,
@@ -32,6 +33,55 @@ ASSET_MEDIA_TYPES: dict[str, str] = {
     **IMAGE_MEDIA_TYPES,
     ".pdf": "application/pdf",
 }
+
+_MENTION_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]{0,31})")
+
+
+def normalize_agent_handle(raw: str | None) -> str:
+    cleaned = (raw or "").strip().lstrip("@").lower()
+    return cleaned or "agent"
+
+
+def parse_mentions(body: str, explicit: list[str] | None = None) -> list[str]:
+    """Extract normalized, deduplicated @mention handles from explicit list + body text."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in explicit or []:
+        handle = (item or "").strip().lstrip("@").lower()
+        if handle and handle not in seen:
+            seen.add(handle)
+            result.append(handle)
+    for match in _MENTION_RE.finditer(body or ""):
+        handle = match.group(1).lower()
+        if handle and handle not in seen:
+            seen.add(handle)
+            result.append(handle)
+    return result
+
+
+def mentions_match_agent(
+    mentions: list[str] | None,
+    agent_handle: str,
+    active_handles: set[str],
+) -> bool:
+    """Return True if a pending comment with ``mentions`` should wake ``agent_handle``."""
+    handle = normalize_agent_handle(agent_handle)
+    normalized = [
+        (m or "").strip().lstrip("@").lower()
+        for m in (mentions or [])
+        if (m or "").strip().lstrip("@")
+    ]
+    # Legacy / untargeted comments wake any connected watcher
+    if not normalized:
+        return True
+    if "all" in normalized:
+        return True
+    if handle in normalized:
+        return True
+    # Convenience fallback: `@agent` matches any online named agent if no literal `agent` watcher exists
+    if "agent" in normalized and "agent" not in active_handles:
+        return True
+    return False
 
 
 def is_within_root(target: Path, root: Path) -> bool:
@@ -142,10 +192,9 @@ class AppContext:
     def __init__(self, data_dir: Path | str | None = None) -> None:
         self._data_dir_arg = data_dir
         self._watcher_lock = threading.Lock()
-        self._watcher_last_seen: dict[str, float] = {}
-        self._watcher_state: dict[str, WatcherState] = {}
+        self._watchers: dict[tuple[str, str], dict[str, Any]] = {}
         self._watch_waiters: dict[
-            str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+            str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event, str]]
         ] = {}
         self.background_tasks: set[asyncio.Task[Any]] = set()
 
@@ -185,68 +234,158 @@ class AppContext:
             )
         return resolved_pdf
 
+    def _active_watcher_entries_locked(
+        self, repo_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        now = time.time()
+        allowed_keys: set[str] | None = None
+        if repo_id and repo_id != "*":
+            allowed_keys = {repo_id, "*"}
+        elif repo_id == "*":
+            allowed_keys = None
+
+        entries: list[dict[str, Any]] = []
+        expired: list[tuple[str, str]] = []
+        for (wkey, handle), info in list(self._watchers.items()):
+            ts = float(info.get("last_seen", 0.0))
+            state = info.get("state", "offline")
+            if state == "offline" or (now - ts) > self.WATCHER_TTL_SECONDS:
+                expired.append((wkey, handle))
+                continue
+            if allowed_keys is None or wkey in allowed_keys:
+                entries.append(info)
+        for k in expired:
+            self._watchers.pop(k, None)
+        return entries
+
+    def list_active_agents(
+        self, repo_id: str | None = None
+    ) -> list[ParticipantInfo]:
+        with self._watcher_lock:
+            entries = self._active_watcher_entries_locked(repo_id)
+
+        # Deduplicate by handle, preferring repo-specific watcher over global "*"
+        by_handle: dict[str, dict[str, Any]] = {}
+        for info in entries:
+            handle = str(info["handle"])
+            existing = by_handle.get(handle)
+            if existing is None or (
+                repo_id and info.get("repo_id") == repo_id and existing.get("repo_id") != repo_id
+            ):
+                by_handle[handle] = info
+
+        ordered = sorted(
+            by_handle.values(),
+            key=lambda x: (0 if x["handle"] == "agent" else 1, x["handle"]),
+        )
+        return [
+            ParticipantInfo(
+                id=str(item["handle"]),
+                handle=str(item["handle"]),
+                name=str(item["name"]),
+                kind="agent",
+                role=str(item.get("role") or ""),
+                status="working" if item.get("state") == "working" else "online",
+            )
+            for item in ordered
+        ]
+
+    def _active_handles_for_repo(self, repo_id: str | None) -> set[str]:
+        with self._watcher_lock:
+            entries = self._active_watcher_entries_locked(repo_id)
+        return {str(e["handle"]) for e in entries}
+
     def is_watcher_connected(
         self, repo_id: str | None = None
     ) -> tuple[bool, WatcherState]:
-        now = time.time()
-        keys_to_check: list[str] = []
-        if repo_id and repo_id != "*":
-            keys_to_check.append(repo_id)
-        keys_to_check.append("*")
-
         with self._watcher_lock:
-            for key in keys_to_check:
-                ts = self._watcher_last_seen.get(key)
-                state = self._watcher_state.get(key, "offline")
-                if (
-                    ts is not None
-                    and state != "offline"
-                    and (now - ts) <= self.WATCHER_TTL_SECONDS
-                ):
-                    return True, state
+            entries = self._active_watcher_entries_locked(repo_id)
+        if not entries:
+            return False, "offline"
+        if any(e.get("state") == "working" for e in entries):
+            return True, "working"
+        return True, "listening"
 
-            if not repo_id:
-                for _key, ts in list(self._watcher_last_seen.items()):
-                    state = self._watcher_state.get(_key, "offline")
-                    if state != "offline" and (now - ts) <= self.WATCHER_TTL_SECONDS:
-                        return True, state
-
-        return False, "offline"
-
-    def notify_watchers(self, repo_id: str) -> None:
+    def notify_watchers(
+        self, repo_id: str, mentions: list[str] | None = None
+    ) -> None:
         with self._watcher_lock:
-            snapshot: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+            entries = self._active_watcher_entries_locked(repo_id)
+            active_handles = {str(e["handle"]) for e in entries}
+            snapshot: list[tuple[asyncio.AbstractEventLoop, asyncio.Event, str]] = []
             for key in (repo_id, "*"):
                 snapshot.extend(self._watch_waiters.get(key, ()))
-        for loop, ev in snapshot:
+        for loop, ev, handle in snapshot:
+            if mentions is not None and not mentions_match_agent(
+                mentions, handle, active_handles
+            ):
+                continue
             try:
                 loop.call_soon_threadsafe(ev.set)
             except RuntimeError:
                 pass
 
+    def _upsert_watcher_locked(
+        self,
+        watch_key: str,
+        state: WatcherState,
+        agent_name: str = "agent",
+        display_name: str | None = None,
+        role: str = "",
+    ) -> str:
+        handle = normalize_agent_handle(agent_name)
+        key = (watch_key, handle)
+        if state == "offline":
+            self._watchers.pop(key, None)
+            return handle
+        prev = self._watchers.get(key, {})
+        resolved_name = (
+            (display_name or "").strip()
+            or str(prev.get("name") or "").strip()
+            or ("PaperOps Agent" if handle == "agent" else handle)
+        )
+        resolved_role = role.strip() if role.strip() else str(prev.get("role") or "")
+        self._watchers[key] = {
+            "handle": handle,
+            "name": resolved_name,
+            "role": resolved_role,
+            "repo_id": watch_key,
+            "state": state,
+            "last_seen": time.time(),
+        }
+        return handle
+
     def record_heartbeat(
-        self, repo_id: str, state: WatcherState
+        self,
+        repo_id: str,
+        state: WatcherState,
+        agent_name: str = "agent",
+        display_name: str | None = None,
+        role: str = "",
     ) -> dict[str, Any]:
         key = repo_id.strip() or "*"
         with self._watcher_lock:
-            if state == "offline":
-                self._watcher_last_seen.pop(key, None)
-                self._watcher_state.pop(key, None)
-                return {
-                    "repo_id": key,
-                    "watcher_connected": False,
-                    "watcher_state": "offline",
-                }
-            self._watcher_last_seen[key] = time.time()
-            self._watcher_state[key] = state
-            return {
-                "repo_id": key,
-                "watcher_connected": True,
-                "watcher_state": state,
-            }
+            handle = self._upsert_watcher_locked(
+                key,
+                state,
+                agent_name=agent_name,
+                display_name=display_name,
+                role=role,
+            )
+        connected, agg_state = self.is_watcher_connected(None if key == "*" else key)
+        return {
+            "repo_id": key,
+            "agent_name": handle,
+            "watcher_connected": connected if state != "offline" else False,
+            "watcher_state": state if state != "offline" else "offline",
+            "aggregate_state": agg_state,
+        }
 
     def _enrich_pending_comments(
-        self, store: PaperOpsStore, repo_id: str
+        self,
+        store: PaperOpsStore,
+        repo_id: str,
+        agent_handle: str = "agent",
     ) -> list[dict[str, Any]]:
         if repo_id == "*":
             repos = store.list_repos()
@@ -257,8 +396,12 @@ class AppContext:
         settings = load_settings(self.current_data_dir())
         enriched: list[dict[str, Any]] = []
         for r in repos:
+            active_handles = self._active_handles_for_repo(r.id)
+            active_handles.add(normalize_agent_handle(agent_handle))
             pending = store.list_comments(repo_id=r.id, status="pending")
             for c in pending:
+                if not mentions_match_agent(c.mentions, agent_handle, active_handles):
+                    continue
                 item = c.model_dump(mode="json")
                 intent_meta = get_comment_intent_guidance(
                     c.kind, settings.agent_edit_policy
@@ -326,6 +469,7 @@ class AppContext:
         watch_key: str,
         comments: list[dict[str, Any]],
         review_requests: list[dict[str, Any]],
+        agent_handle: str = "agent",
     ) -> dict[str, Any]:
         settings = load_settings(self.current_data_dir())
         if comments:
@@ -342,6 +486,7 @@ class AppContext:
         return {
             "event": event,
             "repo_id": resolved_repo,
+            "agent_name": agent_handle,
             "review_language": settings.review_language,
             "agent_edit_policy": settings.agent_edit_policy,
             "policy_guidance": get_edit_policy_guidance(settings.agent_edit_policy),
@@ -350,63 +495,106 @@ class AppContext:
         }
 
     async def wait_for_pending(
-        self, watch_key: str, timeout: float
+        self,
+        watch_key: str,
+        timeout: float,
+        agent_name: str = "agent",
+        display_name: str | None = None,
+        role: str = "",
     ) -> dict[str, Any]:
         clamped = max(0.05, min(60.0, float(timeout)))
         with self._watcher_lock:
-            self._watcher_last_seen[watch_key] = time.time()
-            self._watcher_state[watch_key] = "listening"
+            handle = self._upsert_watcher_locked(
+                watch_key,
+                "listening",
+                agent_name=agent_name,
+                display_name=display_name,
+                role=role,
+            )
 
         store = self.store()
-        immediate_comments = self._enrich_pending_comments(store, watch_key)
+        immediate_comments = self._enrich_pending_comments(
+            store, watch_key, agent_handle=handle
+        )
         immediate_reviews = self._enrich_pending_review_requests(store, watch_key)
         if immediate_comments or immediate_reviews:
             with self._watcher_lock:
-                self._watcher_last_seen[watch_key] = time.time()
-                self._watcher_state[watch_key] = "working"
+                self._upsert_watcher_locked(
+                    watch_key,
+                    "working",
+                    agent_name=handle,
+                    display_name=display_name,
+                    role=role,
+                )
             return self._build_watch_payload(
-                watch_key, immediate_comments, immediate_reviews
+                watch_key, immediate_comments, immediate_reviews, agent_handle=handle
             )
 
         loop = asyncio.get_running_loop()
         ev = asyncio.Event()
-        entry = (loop, ev)
+        entry = (loop, ev, handle)
         with self._watcher_lock:
             self._watch_waiters.setdefault(watch_key, set()).add(entry)
         try:
             s2 = self.store()
-            after_comments = self._enrich_pending_comments(s2, watch_key)
+            after_comments = self._enrich_pending_comments(
+                s2, watch_key, agent_handle=handle
+            )
             after_reviews = self._enrich_pending_review_requests(s2, watch_key)
             if after_comments or after_reviews:
                 with self._watcher_lock:
-                    self._watcher_last_seen[watch_key] = time.time()
-                    self._watcher_state[watch_key] = "working"
+                    self._upsert_watcher_locked(
+                        watch_key,
+                        "working",
+                        agent_name=handle,
+                        display_name=display_name,
+                        role=role,
+                    )
                 return self._build_watch_payload(
-                    watch_key, after_comments, after_reviews
+                    watch_key, after_comments, after_reviews, agent_handle=handle
                 )
 
             try:
                 await asyncio.wait_for(ev.wait(), timeout=clamped)
             except asyncio.TimeoutError:
                 with self._watcher_lock:
-                    self._watcher_last_seen[watch_key] = time.time()
-                    self._watcher_state[watch_key] = "listening"
-                return self._build_watch_payload(watch_key, [], [])
+                    self._upsert_watcher_locked(
+                        watch_key,
+                        "listening",
+                        agent_name=handle,
+                        display_name=display_name,
+                        role=role,
+                    )
+                return self._build_watch_payload(
+                    watch_key, [], [], agent_handle=handle
+                )
 
             s3 = self.store()
-            woken_comments = self._enrich_pending_comments(s3, watch_key)
+            woken_comments = self._enrich_pending_comments(
+                s3, watch_key, agent_handle=handle
+            )
             woken_reviews = self._enrich_pending_review_requests(s3, watch_key)
             if woken_comments or woken_reviews:
                 with self._watcher_lock:
-                    self._watcher_last_seen[watch_key] = time.time()
-                    self._watcher_state[watch_key] = "working"
+                    self._upsert_watcher_locked(
+                        watch_key,
+                        "working",
+                        agent_name=handle,
+                        display_name=display_name,
+                        role=role,
+                    )
                 return self._build_watch_payload(
-                    watch_key, woken_comments, woken_reviews
+                    watch_key, woken_comments, woken_reviews, agent_handle=handle
                 )
             with self._watcher_lock:
-                self._watcher_last_seen[watch_key] = time.time()
-                self._watcher_state[watch_key] = "listening"
-            return self._build_watch_payload(watch_key, [], [])
+                self._upsert_watcher_locked(
+                    watch_key,
+                    "listening",
+                    agent_name=handle,
+                    display_name=display_name,
+                    role=role,
+                )
+            return self._build_watch_payload(watch_key, [], [], agent_handle=handle)
         finally:
             with self._watcher_lock:
                 waiter_set = self._watch_waiters.get(watch_key)

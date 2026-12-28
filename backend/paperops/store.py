@@ -405,6 +405,18 @@ class PaperOpsStore:
                 conn.execute(
                     "ALTER TABLE compile_reports ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            comment_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(comments)").fetchall()
+            }
+            if "author_id" not in comment_cols:
+                conn.execute("ALTER TABLE comments ADD COLUMN author_id TEXT")
+            if "author_name" not in comment_cols:
+                conn.execute("ALTER TABLE comments ADD COLUMN author_name TEXT")
+            if "mentions_json" not in comment_cols:
+                conn.execute(
+                    "ALTER TABLE comments ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     # --- Repos ---
 
@@ -1155,12 +1167,23 @@ class PaperOpsStore:
 
     @staticmethod
     def _row_to_comment(row: sqlite3.Row) -> ReviewComment:
+        keys = set(row.keys())
+        raw_mentions = row["mentions_json"] if "mentions_json" in keys else "[]"
+        try:
+            parsed_mentions = json.loads(raw_mentions or "[]")
+            if not isinstance(parsed_mentions, list):
+                parsed_mentions = []
+        except Exception:
+            parsed_mentions = []
         return ReviewComment(
             id=row["id"],
             repo_id=row["repo_id"],
             target_type=row["target_type"],
             target_id=row["target_id"],
             author=row["author"],
+            author_id=row["author_id"] if "author_id" in keys else None,
+            author_name=row["author_name"] if "author_name" in keys else None,
+            mentions=[str(m).strip().lower() for m in parsed_mentions if str(m).strip()],
             kind=row["kind"],
             body=row["body"],
             status=row["status"],
@@ -1235,10 +1258,10 @@ class PaperOpsStore:
             conn.execute(
                 """
                 INSERT INTO comments (
-                    id, repo_id, target_type, target_id, author, kind, body,
-                    status, linked_pr_id, conversation_id, created_at
+                    id, repo_id, target_type, target_id, author, author_id, author_name,
+                    mentions_json, kind, body, status, linked_pr_id, conversation_id, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     comment.id,
@@ -1246,6 +1269,9 @@ class PaperOpsStore:
                     comment.target_type,
                     comment.target_id,
                     comment.author,
+                    comment.author_id,
+                    comment.author_name,
+                    json.dumps(comment.mentions, ensure_ascii=False),
                     comment.kind,
                     comment.body,
                     comment.status,

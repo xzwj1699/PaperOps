@@ -1050,6 +1050,9 @@ def comment_list(
     default="comment",
     show_default=True,
 )
+@click.option("--author-id", default=None, help="Optional participant handle (e.g. claude, gemini, advisor-zhang).")
+@click.option("--author-name", default=None, help="Optional display name shown in the comment header.")
+@click.option("--mention", "mentions", multiple=True, help="Explicit @mention handle(s) to notify (repeatable).")
 @click.option("--linked-pr-id", default=None, help="Optional PR ID created in response to this comment.")
 @click.option("--resolve-comment-id", default=None, help="Mark an existing pending comment ID as answered.")
 @click.option(
@@ -1068,12 +1071,17 @@ def comment_add(
     body: str,
     author: str,
     kind: str,
+    author_id: str | None,
+    author_name: str | None,
+    mentions: tuple[str, ...],
     linked_pr_id: str | None,
     resolve_comment_id: str | None,
     attachments: tuple[Path, ...],
     as_json: bool,
 ) -> None:
     """Add a comment or Agent reply to an Issue or PR."""
+    from .routers.deps import parse_mentions
+
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_opt or repo_arg)
 
@@ -1092,9 +1100,18 @@ def comment_add(
             raise click.ClickException(str(exc)) from exc
         final_body += f"\n\n![{attach_path.stem}]({url})"
 
+    merged_mentions = parse_mentions(final_body, list(mentions))
+    resolved_author_id = author_id.strip().lstrip("@").lower() if author_id else None
+    resolved_author_name = (
+        author_name.strip()
+        if author_name and author_name.strip()
+        else (resolved_author_id if resolved_author_id else None)
+    )
+
+    has_agent_mention = any(m != "me" for m in merged_mentions)
     status = (
         "pending"
-        if author == "user" and kind in ("request_pr", "request_changes")
+        if author == "user" and (kind in ("request_pr", "request_changes") or has_agent_mention)
         else ("answered" if kind == "reply" else "open")
     )
     created = store.create_comment(
@@ -1103,6 +1120,9 @@ def comment_add(
             target_type=target_type,  # type: ignore[arg-type]
             target_id=target_id,
             author=author,  # type: ignore[arg-type]
+            author_id=resolved_author_id,
+            author_name=resolved_author_name,
+            mentions=merged_mentions,
             kind=kind,  # type: ignore[arg-type]
             body=final_body,
             status=status,  # type: ignore[arg-type]
@@ -1393,6 +1413,10 @@ def persona_import_cmd(
 @click.argument("repo_arg", required=False, default=None)
 @click.option("--repo", "repo_opt", default=None, help="Repository ID or name (omit to watch all repos).")
 @click.option("--url", default="http://127.0.0.1:8789", show_default=True, help="PaperOps server base URL.")
+@click.option("--name", "agent_name", default="agent", show_default=True, help="Handle for this agent watcher (e.g. claude, gemini, reviewer) for @mention routing.")
+@click.option("--display-name", default=None, help="Human-readable display name shown in the UI (defaults to --name).")
+@click.option("--role", default="", help="Optional role subtitle (e.g. 'Math Proofs', 'De-AI Editor').")
+@click.option("--token", default=None, envvar="PAPEROPS_TOKEN", help="Optional bearer token for remote/authenticated servers.")
 @click.option("--max-wait", type=int, default=3600, show_default=True, help="Maximum total seconds to listen before exiting cleanly.")
 @click.option("--timeout", type=int, default=25, show_default=True, help="Per-request long-poll timeout in seconds (1-60).")
 @click.option("--json", "as_json", is_flag=True, help="Emit pure JSON output.")
@@ -1400,6 +1424,10 @@ def watch_cmd(
     repo_arg: str | None,
     repo_opt: str | None,
     url: str,
+    agent_name: str,
+    display_name: str | None,
+    role: str,
+    token: str | None,
     max_wait: int,
     timeout: int,
     as_json: bool,
@@ -1413,9 +1441,13 @@ def watch_cmd(
         found = store.get_repo_by_name_or_id(repo_ref)
         watch_key = found.id if found is not None else repo_ref
 
+    normalized_name = (agent_name or "agent").strip().lstrip("@").lower() or "agent"
     client_id = f"cli_{uuid.uuid4().hex[:8]}"
     poll_timeout = max(1, min(60, timeout))
     deadline = time.monotonic() + max(1, max_wait)
+    headers: dict[str, str] = {}
+    if token and token.strip():
+        headers["Authorization"] = f"Bearer {token.strip()}"
 
     endpoint = (
         f"{base_url}/api/watch/wait"
@@ -1424,11 +1456,16 @@ def watch_cmd(
     )
 
     try:
-        with httpx.Client(timeout=poll_timeout + 10.0) as client:
+        with httpx.Client(timeout=poll_timeout + 10.0, headers=headers) as client:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    payload = {"event": "timeout", "repo_id": watch_key, "comments": []}
+                    payload = {
+                        "event": "timeout",
+                        "repo_id": watch_key,
+                        "agent_name": normalized_name,
+                        "comments": [],
+                    }
                     _emit_json(payload)
                     return
 
@@ -1436,7 +1473,12 @@ def watch_cmd(
                 params: dict[str, Any] = {
                     "timeout": int(round(req_timeout)),
                     "client_id": client_id,
+                    "agent_name": normalized_name,
                 }
+                if display_name and display_name.strip():
+                    params["display_name"] = display_name.strip()
+                if role and role.strip():
+                    params["role"] = role.strip()
                 if watch_key == "*":
                     params["repo_id"] = "*"
 
@@ -1452,15 +1494,16 @@ def watch_cmd(
                                 _emit_json(data)
                             else:
                                 policy_tag = data.get("agent_edit_policy", "review_first")
+                                agent_tag = f" @{normalized_name}" if normalized_name != "agent" else ""
                                 if has_comments:
                                     count = len(data["comments"])
                                     click.echo(
-                                        f"[PaperOps Watch] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}, policy={policy_tag}):"
+                                        f"[PaperOps Watch{agent_tag}] 收到 {count} 条待处理评论 (repo={data.get('repo_id')}, policy={policy_tag}):"
                                     )
                                 else:
                                     count = len(data["review_requests"])
                                     click.echo(
-                                        f"[PaperOps Watch] 收到 {count} 条深度审稿请求 (repo={data.get('repo_id')}, policy={policy_tag}):"
+                                        f"[PaperOps Watch{agent_tag}] 收到 {count} 条深度审稿请求 (repo={data.get('repo_id')}, policy={policy_tag}):"
                                     )
                                 _emit_json(data)
                             return
@@ -1468,14 +1511,26 @@ def watch_cmd(
                         time.sleep(2.0)
                 except httpx.HTTPError:
                     if time.monotonic() + 2.0 >= deadline:
-                        _emit_json({"event": "timeout", "repo_id": watch_key, "comments": []})
+                        _emit_json(
+                            {
+                                "event": "timeout",
+                                "repo_id": watch_key,
+                                "agent_name": normalized_name,
+                                "comments": [],
+                            }
+                        )
                         return
                     time.sleep(2.0)
     except KeyboardInterrupt:
         try:
             httpx.post(
                 f"{base_url}/api/watch/heartbeat",
-                json={"repo_id": watch_key, "state": "offline"},
+                json={
+                    "repo_id": watch_key,
+                    "state": "offline",
+                    "agent_name": normalized_name,
+                },
+                headers=headers,
                 timeout=2.0,
             )
         except Exception:

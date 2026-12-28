@@ -353,12 +353,24 @@ export type CommentAuthor = 'user' | 'agent' | 'advisor'
 export type CommentKind = 'comment' | 'reply' | 'request_pr' | 'request_changes' | 'decision'
 export type CommentStatus = 'open' | 'pending' | 'answered'
 
+export interface ParticipantInfo {
+  id: string
+  handle: string
+  name: string
+  kind: 'human' | 'agent'
+  role?: string
+  status: 'online' | 'working' | 'offline'
+}
+
 export interface ReviewComment {
   id: string
   repo_id: string
   target_type: CommentTargetType
   target_id: string
   author: CommentAuthor
+  author_id?: string | null
+  author_name?: string | null
+  mentions?: string[]
   kind: CommentKind
   body: string
   status: CommentStatus
@@ -372,6 +384,7 @@ export type WatcherState = 'listening' | 'working' | 'offline'
 export interface AgentStatus {
   watcher_connected: boolean
   watcher_state: WatcherState
+  active_agents?: ParticipantInfo[]
   antigravity_connected: boolean
   llm_configured: boolean
   mode: 'watcher' | 'llm' | 'manual' | 'antigravity'
@@ -386,6 +399,9 @@ export interface CreateCommentPayload {
   body: string
   kind?: CommentKind
   author?: CommentAuthor
+  author_id?: string | null
+  author_name?: string | null
+  mentions?: string[]
   trigger_agent?: boolean
   model?: string
 }
