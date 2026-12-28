@@ -33,7 +33,6 @@ import {
   Bold,
   ChevronDown,
   Code2,
-  FileSearch,
   FolderOpen,
   Hammer,
   Italic,
@@ -182,6 +181,8 @@ interface WriteViewProps {
   pdfPaneOpen?: boolean
   jumpTarget?: WriteJumpTarget | null
   externalReloadSignal?: { file: string; nonce: number } | null
+  locatePdfSignal?: number
+  onLocatingPdfChange?: (locating: boolean) => void
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
   onJumpToPdf: (
@@ -206,6 +207,8 @@ export function WriteView({
   pdfPaneOpen = false,
   jumpTarget,
   externalReloadSignal,
+  locatePdfSignal = 0,
+  onLocatingPdfChange,
   onClearJumpTarget,
   onCompiled,
   onJumpToPdf,
@@ -237,7 +240,6 @@ export function WriteView({
   const [inlineAiSelection, setInlineAiSelection] = useState<WriteInlineAiSelection | null>(null)
   const [selectionBubble, setSelectionBubble] = useState<{ top: number; left: number } | null>(null)
   const [saving, setSaving] = useState<'save' | 'compile' | null>(null)
-  const [locatingPdf, setLocatingPdf] = useState(false)
   const [softWrap, setSoftWrap] = useState(true)
 
   // Left pane tabs: Files | Outline | Search
@@ -345,9 +347,12 @@ export function WriteView({
   const figureFilesRef = useRef<string[]>([])
   const activeFileRef = useRef<string | null>(null)
   activeFileRef.current = activeFile
+  const cursorLineRef = useRef<number>(1)
+  cursorLineRef.current = cursorLine
   figureFilesRef.current = files.figure_files ?? []
 
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
+  const locateLineHandlerRef = useRef<(targetLine?: number) => Promise<void>>(async () => {})
   const openInlineAiRef = useRef<() => void>(() => {})
   const mouseDownInEditorRef = useRef(false)
   const selectionBubbleTimerRef = useRef<number | null>(null)
@@ -757,6 +762,32 @@ export function WriteView({
           ...foldKeymap,
           indentWithTab,
         ]),
+        EditorView.domEventHandlers({
+          mousedown(event, view) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+            if (pos === null) return false
+            event.preventDefault()
+            const lineNo = view.state.doc.lineAt(pos).number
+            view.dispatch({ selection: { anchor: pos } })
+            void locateLineHandlerRef.current(lineNo)
+            return true
+          },
+          dblclick(event, view) {
+            const target = event.target as HTMLElement | null
+            const gutterEl = target?.closest('.cm-lineNumbers .cm-gutterElement')
+            if (!gutterEl) return false
+            const parsed = parseInt((gutterEl.textContent || '').trim(), 10)
+            if (!Number.isFinite(parsed) || parsed < 1 || parsed > view.state.doc.lines) {
+              return false
+            }
+            event.preventDefault()
+            const lineInfo = view.state.doc.line(parsed)
+            view.dispatch({ selection: { anchor: lineInfo.from } })
+            void locateLineHandlerRef.current(parsed)
+            return true
+          },
+        }),
         EditorView.updateListener.of((update) => {
           const docStr = update.state.doc.toString()
           if (update.docChanged) {
@@ -1223,27 +1254,40 @@ export function WriteView({
 
   saveHandlerRef.current = handleSave
 
-  const handleLocateCursorInPdf = async () => {
-    if (!activeFile) return
-    setLocatingPdf(true)
-    try {
-      const ctx = await api.getFileContext(repoId, activeFile, cursorLine, cursorLine, 4)
-      const boxes = ctx.highlight_boxes ?? []
-      onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? null, {
-        openPane: true,
-        label: `${activeFile}:${cursorLine}`,
-        highlightBoxes: boxes,
-      })
-    } catch (err) {
-      onToast(
-        'error',
-        lang === 'en' ? 'Could not locate line in PDF' : '无法在 PDF 中定位该行',
-        err instanceof Error ? err.message : undefined,
-      )
-    } finally {
-      setLocatingPdf(false)
+  const handleLocateLineInPdf = useCallback(
+    async (targetLine?: number) => {
+      const file = activeFileRef.current
+      if (!file) return
+      const line = targetLine ?? cursorLineRef.current
+      onLocatingPdfChange?.(true)
+      try {
+        const ctx = await api.getFileContext(repoId, file, line, line, 4)
+        const boxes = ctx.highlight_boxes ?? []
+        onJumpToPdf(boxes[0]?.page ?? ctx.estimated_page ?? null, {
+          openPane: true,
+          label: `${file}:${line}`,
+          highlightBoxes: boxes,
+        })
+      } catch (err) {
+        onToast(
+          'error',
+          lang === 'en' ? 'Could not locate line in PDF' : '无法在 PDF 中定位该行',
+          err instanceof Error ? err.message : undefined,
+        )
+      } finally {
+        onLocatingPdfChange?.(false)
+      }
+    },
+    [lang, onJumpToPdf, onLocatingPdfChange, onToast, repoId],
+  )
+
+  locateLineHandlerRef.current = handleLocateLineInPdf
+
+  useEffect(() => {
+    if (locatePdfSignal > 0) {
+      void locateLineHandlerRef.current()
     }
-  }
+  }, [locatePdfSignal])
 
   const handleCreateFile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1991,21 +2035,6 @@ export function WriteView({
             >
               <WrapText className="h-3 w-3" />
               {t('write.wrap')}
-            </button>
-
-            <button
-              type="button"
-              data-write-locate-pdf="true"
-              disabled={!activeFile || locatingPdf}
-              onClick={() => void handleLocateCursorInPdf()}
-              className="inline-flex items-center gap-1 rounded border border-purple-500/40 bg-purple-500/15 px-2.5 py-1 text-[11px] font-medium text-purple-200 hover:bg-purple-500/25 disabled:opacity-40"
-            >
-              {locatingPdf ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <FileSearch className="h-3 w-3 text-purple-300" />
-              )}
-              {t('write.locatePdf')}
             </button>
 
             <button

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowRight,
   Clock,
   Copy,
   ExternalLink,
@@ -183,6 +184,8 @@ export default function App() {
   const [pdfDetectedTotalPages, setPdfDetectedTotalPages] = useState<number | null>(null)
   const [pdfNonce, setPdfNonce] = useState(1)
   const [boxAnnotateSignal, setBoxAnnotateSignal] = useState(0)
+  const [locatePdfSignal, setLocatePdfSignal] = useState(0)
+  const [locatingPdf, setLocatingPdf] = useState(false)
   const [pdfFocusLabel, setPdfFocusLabel] = useState<string | null>(null)
   const [highlightBoxes, setHighlightBoxes] = useState<HighlightBox[]>([])
   const [pdfWidthPct, setPdfWidthPct] = useState<number>(() =>
@@ -1855,6 +1858,8 @@ export default function App() {
                 pdfPaneOpen={showRightPdfPane}
                 jumpTarget={writeJumpTarget}
                 externalReloadSignal={writeReloadSignal}
+                locatePdfSignal={locatePdfSignal}
+                onLocatingPdfChange={setLocatingPdf}
                 onClearJumpTarget={() => setWriteJumpTarget(null)}
                 onCompiled={handleWriteCompiled}
                 onJumpToPdf={handleJumpToPdf}
@@ -1966,6 +1971,31 @@ export default function App() {
                   isDraggingSplit ? 'bg-sky-500' : ''
                 }`}
               >
+                {activeTab === 'write' && (
+                  <button
+                    type="button"
+                    data-divider-locate-pdf="true"
+                    disabled={locatingPdf}
+                    title={
+                      lang === 'en'
+                        ? 'Go to code location in PDF (or ⌘+Click / double-click line number)'
+                        : '定位到 PDF（或 ⌘+单击正文 / 双击行号）'
+                    }
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setLocatePdfSignal((n) => n + 1)
+                    }}
+                    className="absolute top-[calc(50%-48px)] left-1/2 z-20 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] text-[var(--po-text-secondary)] shadow-md transition hover:scale-105 hover:border-emerald-500/60 hover:bg-emerald-500/15 hover:text-emerald-400 disabled:opacity-50"
+                  >
+                    {locatingPdf ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                    ) : (
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
                 <div className="pointer-events-none absolute top-1/2 left-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#30363d] transition-colors group-hover:bg-sky-200" />
               </div>
 
