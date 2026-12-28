@@ -201,6 +201,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             )
 
         issue_dict = created.model_dump(mode="json")
+        ctx.broadcast_workspace_event(
+            repo_id, "workspace_mutated", {"reason": "issue_created", "issue_id": created.id}
+        )
         return {
             **issue_dict,
             "issue": issue_dict,
@@ -245,6 +248,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Issue not found: {issue_id}")
+        ctx.broadcast_workspace_event(
+            updated.repo_id, "workspace_mutated", {"reason": "issue_updated", "issue_id": updated.id}
+        )
         return updated
 
     # --- PR Proposals ---
@@ -380,6 +386,9 @@ def build_router(ctx: AppContext) -> APIRouter:
         created = store.create_pr(pr)
         if body.supersedes:
             store.supersede_prs(repo_id, created.id, body.supersedes)
+        ctx.broadcast_workspace_event(
+            repo_id, "workspace_mutated", {"reason": "pr_created", "pr_id": created.id}
+        )
         return store.get_pr(created.id) or created
 
     @router.post("/api/repos/{repo_id}/prs/batch-apply")
@@ -645,6 +654,9 @@ def build_router(ctx: AppContext) -> APIRouter:
                 scope=body.scope,
             )
 
+        ctx.broadcast_workspace_event(
+            pr.repo_id, "workspace_mutated", {"reason": "pr_rejected", "pr_id": pr.id}
+        )
         return {"pr": updated, "proposed_rule": proposed_rule}
 
     def _do_revert_pr(
@@ -721,7 +733,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     def create_change(repo_id: str, body: ChangeCreateRequest) -> ChangeReceipt:
         store, repo = ctx.require_repo(repo_id)
         try:
-            return record_change_receipt(
+            receipt = record_change_receipt(
                 store=store,
                 repo=repo,
                 summary=body.summary,
@@ -734,6 +746,10 @@ def build_router(ctx: AppContext) -> APIRouter:
                 diff_text=body.diff_text,
                 resolve_issue=body.resolve_issue,
             )
+            ctx.broadcast_workspace_event(
+                repo_id, "workspace_mutated", {"reason": "change_recorded", "change_id": receipt.id}
+            )
+            return receipt
         except (PatchConflictError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -748,6 +764,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PatchConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        ctx.broadcast_workspace_event(
+            repo_id, "workspace_mutated", {"reason": "change_reverted", "change_id": change_id}
+        )
         return {"reverted": True, "change": reverted}
 
     # --- AI Deep Review Requests Queue ---
