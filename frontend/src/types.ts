@@ -84,17 +84,18 @@ export interface ChangeReceipt {
 export interface CreateIssuePayload {
   file?: string
   file_path?: string
-  line_start: number
+  line_start?: number
   line_end?: number
   source?: IssueSource
   severity?: IssueSeverity
   rule_id?: string
   title?: string
-  rationale: string
+  rationale?: string
   snippet?: string
   initial_comment?: string
   comment_kind?: CommentKind
   trigger_agent?: boolean
+  mentions?: string[]
 }
 
 export interface CreateIssueResponse {

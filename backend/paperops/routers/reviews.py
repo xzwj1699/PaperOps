@@ -96,16 +96,20 @@ def build_router(ctx: AppContext) -> APIRouter:
         return items
 
     @router.post("/api/repos/{repo_id}/issues")
-    def create_issue(repo_id: str, body: IssueCreateRequest) -> dict[str, Any]:
+    def create_issue(
+        repo_id: str, body: IssueCreateRequest, request: Request
+    ) -> dict[str, Any]:
+        user = ctx.assert_repo_role(request, repo_id, "commenter")
         store, _ = ctx.require_repo(repo_id)
         resolved_file = (body.file_path or body.file or "").strip()
-        if not resolved_file:
-            raise HTTPException(
-                status_code=400, detail="Either 'file' or 'file_path' is required."
+        resolved_start = body.line_start if resolved_file else 0
+        resolved_end = (
+            max(
+                resolved_start,
+                body.line_end if body.line_end is not None else resolved_start,
             )
-        resolved_end = max(
-            body.line_start,
-            body.line_end if body.line_end is not None else body.line_start,
+            if resolved_file
+            else 0
         )
         resolved_title = body.title.strip()
         if not resolved_title:
@@ -121,16 +125,22 @@ def build_router(ctx: AppContext) -> APIRouter:
                     else first_line
                 )
             if not resolved_title:
-                loc = (
-                    f"{resolved_file}:{body.line_start}-{resolved_end}"
-                    if resolved_end != body.line_start
-                    else f"{resolved_file}:{body.line_start}"
-                )
-                resolved_title = f"PDF 批注 ({loc})"
+                if resolved_file:
+                    loc = (
+                        f"{resolved_file}:{resolved_start}-{resolved_end}"
+                        if resolved_end != resolved_start
+                        else f"{resolved_file}:{resolved_start}"
+                    )
+                    resolved_title = f"PDF 批注 ({loc})"
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Please provide a title or discussion body.",
+                    )
         issue = Issue(
             repo_id=repo_id,
             file=resolved_file,
-            line_start=body.line_start,
+            line_start=resolved_start,
             line_end=resolved_end,
             source=body.source,
             severity=body.severity,
@@ -151,9 +161,21 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         if comment_text or body.trigger_agent:
             kind = body.comment_kind or "comment"
-            should_trigger = body.trigger_agent or kind in (
-                "request_pr",
-                "request_changes",
+            merged_mentions = parse_mentions(comment_text, body.mentions)
+            human_handles = {"me"} | {
+                str(m["handle"]).lower() for m in store.list_repo_members(repo_id)
+            }
+            has_agent_mention = any(m not in human_handles for m in merged_mentions)
+            should_trigger = (
+                body.trigger_agent
+                or has_agent_mention
+                or kind in ("request_pr", "request_changes")
+            )
+            author_id = (
+                str(user["handle"]).lower() if user is not None else "me"
+            )
+            author_name = (
+                str(user["display_name"]) if user is not None else "Me"
             )
             created_comment = store.create_comment(
                 ReviewComment(
@@ -161,13 +183,16 @@ def build_router(ctx: AppContext) -> APIRouter:
                     target_type="issue",
                     target_id=created.id,
                     author="user",
+                    author_id=author_id,
+                    author_name=author_name,
+                    mentions=merged_mentions,
                     kind=kind,
                     body=comment_text or created.title,
                     status="pending" if should_trigger else "open",
                 )
             )
             if should_trigger:
-                ctx.notify_watchers(repo_id)
+                ctx.notify_watchers(repo_id, mentions=merged_mentions)
             created = created.model_copy(
                 update={
                     "comment_count": 1,

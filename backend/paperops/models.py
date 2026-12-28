@@ -286,7 +286,7 @@ class ExportZipRequest(BaseModel):
 class IssueCreateRequest(BaseModel):
     file: str | None = None
     file_path: str | None = None
-    line_start: int = 1
+    line_start: int = 0
     line_end: int | None = None
     source: IssueSource = "user"
     severity: IssueSeverity = "major"
@@ -298,6 +298,7 @@ class IssueCreateRequest(BaseModel):
     initial_comment: str | None = None
     trigger_agent: bool = False
     comment_kind: CommentKind | None = None
+    mentions: list[str] = Field(default_factory=list)
 
 
 class IssuePatchRequest(BaseModel):

@@ -15,6 +15,7 @@ import {
   GitPullRequest,
   Loader2,
   MessageSquare,
+  Plus,
   RotateCcw,
   Search,
   Sparkles,
@@ -30,11 +31,13 @@ import { ContextSnippetBox } from '../components/ContextSnippetBox'
 import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect'
 import { InlinePrCard } from '../components/InlinePrCard'
 import { MarkdownBody } from '../components/MarkdownBody'
+import { NewDiscussionModal } from '../components/NewDiscussionModal'
 import { useI18n } from '../i18n'
 import type {
   AgentStatus,
   ChangeReceipt,
   CommentCountSummary,
+  CreateIssuePayload,
   CreateRulePayload,
   FileContextResponse,
   HighlightBox,
@@ -75,6 +78,7 @@ interface IssuesViewProps {
   changes: ChangeReceipt[]
   reviewRequests: ReviewRequest[]
   personas?: ReviewerPersona[]
+  sectionFiles?: string[]
   loading: boolean
   pdfPaneOpen?: boolean
   agentStatus: AgentStatus | null
@@ -85,6 +89,7 @@ interface IssuesViewProps {
   onClearFocusIssue?: () => void
   onClearFocusPr?: () => void
   onClearRequestedFilter?: () => void
+  onCreateIssue?: (payload: CreateIssuePayload) => Promise<void>
   onUpdateStatus: (issueId: string, status: IssueStatus) => Promise<void>
   onCancelReviewRequest: (reqId: string) => Promise<void>
   onOpenSummonReview: () => void
@@ -165,6 +170,7 @@ export function IssuesView({
   changes,
   reviewRequests,
   personas = [],
+  sectionFiles = [],
   loading,
   pdfPaneOpen = false,
   agentStatus,
@@ -175,6 +181,7 @@ export function IssuesView({
   onClearFocusIssue,
   onClearFocusPr,
   onClearRequestedFilter,
+  onCreateIssue,
   onUpdateStatus,
   onCancelReviewRequest,
   onOpenSummonReview,
@@ -208,6 +215,7 @@ export function IssuesView({
   } | null>(null)
   const [viewedPrIdByIssue, setViewedPrIdByIssue] = useState<Record<string, string>>({})
   const [expandedPastPrsByIssue, setExpandedPastPrsByIssue] = useState<Record<string, boolean>>({})
+  const [newDiscussionOpen, setNewDiscussionOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [batchBusy, setBatchBusy] = useState<'apply' | 'dismiss' | null>(null)
   const [cancellingReqId, setCancellingReqId] = useState<string | null>(null)
@@ -551,14 +559,16 @@ export function IssuesView({
   useEffect(() => {
     if (activeIssue) {
       detailScrollRef.current?.scrollTo({ top: 0 })
-      void loadContextForTarget(
-        activeIssue.id,
-        activeIssue.file,
-        activeIssue.line_start,
-        activeIssue.line_end,
-        false,
-        pdfPaneOpenRef.current,
-      )
+      if (activeIssue.file) {
+        void loadContextForTarget(
+          activeIssue.id,
+          activeIssue.file,
+          activeIssue.line_start,
+          activeIssue.line_end,
+          false,
+          pdfPaneOpenRef.current,
+        )
+      }
     } else if (activeStandalonePr) {
       detailScrollRef.current?.scrollTo({ top: 0 })
       void loadContextForTarget(
@@ -932,24 +942,26 @@ export function IssuesView({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-issue-detail-locate-pdf="true"
-                onClick={() =>
-                  void loadContextForTarget(
-                    activeIssue.id,
-                    activeIssue.file,
-                    activeIssue.line_start,
-                    activeIssue.line_end,
-                    true,
-                    true,
-                  )
-                }
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/35 bg-purple-500/12 px-2.5 py-1 text-[11px] font-medium text-purple-200 transition hover:bg-purple-500/22"
-              >
-                <FileSearch className="h-3 w-3 text-purple-300" />
-                {t('overview.locatePdf')}
-              </button>
+              {activeIssue.file && (
+                <button
+                  type="button"
+                  data-issue-detail-locate-pdf="true"
+                  onClick={() =>
+                    void loadContextForTarget(
+                      activeIssue.id,
+                      activeIssue.file,
+                      activeIssue.line_start,
+                      activeIssue.line_end,
+                      true,
+                      true,
+                    )
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/35 bg-purple-500/12 px-2.5 py-1 text-[11px] font-medium text-purple-200 transition hover:bg-purple-500/22"
+                >
+                  <FileSearch className="h-3 w-3 text-purple-300" />
+                  {t('overview.locatePdf')}
+                </button>
+              )}
 
               {activeIssue.status !== 'resolved' ? (
                 <button
@@ -1016,10 +1028,19 @@ export function IssuesView({
                   <SeverityBadge severity={activeIssue.severity} />
                   <SourceBadge source={activeIssue.source} />
                   <span className="rounded bg-[#161b22] px-1.5 py-0.5 font-mono text-[#c9d1d9] ring-1 ring-[#262c36]">
-                    {activeIssue.file}:{activeIssue.line_start}
-                    {activeIssue.line_end > activeIssue.line_start
-                      ? `-${activeIssue.line_end}`
-                      : ''}
+                    {activeIssue.file
+                      ? `${activeIssue.file}${
+                          activeIssue.line_start > 0
+                            ? `:${activeIssue.line_start}${
+                                activeIssue.line_end > activeIssue.line_start
+                                  ? `-${activeIssue.line_end}`
+                                  : ''
+                              }`
+                            : ''
+                        }`
+                      : lang === 'en'
+                        ? 'Whole Paper'
+                        : '整篇论文'}
                   </span>
                   {ctx?.section_title && (
                     <span className="inline-flex items-center gap-1 rounded bg-[#161b22] px-1.5 py-0.5 text-[10px] text-[#8b949e] ring-1 ring-[#262c36]">
@@ -1046,23 +1067,25 @@ export function IssuesView({
                 )}
               </div>
 
-              {/* 1. Target Source Snippet */}
-              <ContextSnippetBox
-                context={ctx}
-                loading={Boolean(contextLoading[activeIssue.id])}
-                error={contextError[activeIssue.id] ?? null}
-                fallbackFile={activeIssue.file}
-                fallbackLineStart={activeIssue.line_start}
-                fallbackSnippet={activeIssue.snippet}
-                metaRight={`ID: ${activeIssue.id}`}
-                onJumpToPdf={(page) =>
-                  onJumpToPdf(page, {
-                    openPane: true,
-                    label: `${activeIssue.file}:${activeIssue.line_start}`,
-                    highlightBoxes: ctx?.highlight_boxes ?? [],
-                  })
-                }
-              />
+              {/* 1. Target Source Snippet (only shown for file-anchored issues) */}
+              {activeIssue.file && (
+                <ContextSnippetBox
+                  context={ctx}
+                  loading={Boolean(contextLoading[activeIssue.id])}
+                  error={contextError[activeIssue.id] ?? null}
+                  fallbackFile={activeIssue.file}
+                  fallbackLineStart={activeIssue.line_start}
+                  fallbackSnippet={activeIssue.snippet}
+                  metaRight={`ID: ${activeIssue.id}`}
+                  onJumpToPdf={(page) =>
+                    onJumpToPdf(page, {
+                      openPane: true,
+                      label: `${activeIssue.file}:${activeIssue.line_start}`,
+                      highlightBoxes: ctx?.highlight_boxes ?? [],
+                    })
+                  }
+                />
+              )}
 
               {/* 2. Unified Continuous Conversation */}
               <CommentThread
@@ -1501,8 +1524,17 @@ export function IssuesView({
 
             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
               <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                {issue.file}:{issue.line_start}
-                {issue.line_end > issue.line_start ? `-${issue.line_end}` : ''}
+                {issue.file
+                  ? `${issue.file}${
+                      issue.line_start > 0
+                        ? `:${issue.line_start}${
+                            issue.line_end > issue.line_start ? `-${issue.line_end}` : ''
+                          }`
+                        : ''
+                    }`
+                  : lang === 'en'
+                    ? 'Whole Paper'
+                    : '整篇论文'}
               </span>
               {ctx?.estimated_page != null && (
                 <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
@@ -1650,29 +1682,42 @@ export function IssuesView({
             })}
           </div>
 
-          <button
-            type="button"
-            data-discussion-status-pill="applied"
-            onClick={() => {
-              setStatusFilter('applied')
-              setSelectedKeys(new Set())
-            }}
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-              statusFilter === 'applied'
-                ? 'po-select-seg-active'
-                : 'border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]'
-            }`}
-          >
-            <GitMerge className="h-3 w-3 shrink-0 opacity-80" />
-            <span>{t('threads.statusAppliedHistory')}</span>
-            <span
-              className={`font-mono text-[10px] ${
-                statusFilter === 'applied' ? 'opacity-90' : 'text-[var(--po-text-faint)]'
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onCreateIssue && (
+              <button
+                type="button"
+                data-new-discussion-btn="true"
+                onClick={() => setNewDiscussionOpen(true)}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[#47A141] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#3d8d38]"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" />
+                <span>{lang === 'en' ? 'New Discussion' : '新建讨论'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-discussion-status-pill="applied"
+              onClick={() => {
+                setStatusFilter('applied')
+                setSelectedKeys(new Set())
+              }}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                statusFilter === 'applied'
+                  ? 'po-select-seg-active'
+                  : 'border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] text-[var(--po-text-secondary)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)]'
               }`}
             >
-              {statusCounts.applied}
-            </span>
-          </button>
+              <GitMerge className="h-3 w-3 shrink-0 opacity-80" />
+              <span>{t('threads.statusAppliedHistory')}</span>
+              <span
+                className={`font-mono text-[10px] ${
+                  statusFilter === 'applied' ? 'opacity-90' : 'text-[var(--po-text-faint)]'
+                }`}
+              >
+                {statusCounts.applied}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Row 2: Single Sleek Search + Compact CustomSelect Dropdowns (ZERO wrapping, ZERO orphan pipes) */}
@@ -2039,6 +2084,16 @@ export function IssuesView({
           </div>
         )}
       </div>
+
+      {onCreateIssue && (
+        <NewDiscussionModal
+          open={newDiscussionOpen}
+          repoId={repoId}
+          sectionFiles={sectionFiles}
+          onClose={() => setNewDiscussionOpen(false)}
+          onSubmit={onCreateIssue}
+        />
+      )}
     </div>
   )
 }

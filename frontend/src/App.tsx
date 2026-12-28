@@ -924,9 +924,16 @@ export default function App() {
       await loadRepoWorkspace(activeRepoId)
       setActiveTab('issues')
       setFocusIssueId(res.issue.id)
+      const isGeneral = !res.issue.file
       pushToast(
         'success',
-        lang === 'en' ? `Created PDF note issue` : `已通过 PDF 点选新建 Issue`,
+        isGeneral
+          ? lang === 'en'
+            ? 'Created discussion'
+            : '已发起新讨论'
+          : lang === 'en'
+            ? 'Created PDF note issue'
+            : '已新建讨论线索',
         payload.trigger_agent
           ? res.watcher_connected
             ? lang === 'en'
@@ -935,7 +942,9 @@ export default function App() {
             : lang === 'en'
               ? 'Saved — start live watch for automatic replies.'
               : '已保存，开启实时监听后将自动回复。'
-          : `${res.issue.file}:${res.issue.line_start}`,
+          : isGeneral
+            ? res.issue.title
+            : `${res.issue.file}:${res.issue.line_start}`,
       )
     } catch (err) {
       pushToast(
@@ -2133,6 +2142,7 @@ export default function App() {
                 changes={changes}
                 reviewRequests={reviewRequests}
                 personas={personas}
+                sectionFiles={overviewSectionFiles}
                 loading={loadingRepoData}
                 pdfPaneOpen={showRightPdfPane}
                 agentStatus={agentStatus}
@@ -2143,6 +2153,7 @@ export default function App() {
                 onClearFocusIssue={() => setFocusIssueId(null)}
                 onClearFocusPr={() => setFocusPrId(null)}
                 onClearRequestedFilter={() => setRequestedDiscussionFilter(null)}
+                onCreateIssue={handleCreateIssueFromPdf}
                 onUpdateStatus={handleUpdateIssueStatus}
                 onCancelReviewRequest={handleCancelReviewRequest}
                 onOpenSummonReview={() => setSummonModalState({ open: true })}

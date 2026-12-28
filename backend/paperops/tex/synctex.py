@@ -999,10 +999,10 @@ def pdf_box_to_tex_range(
     else:
         cx = (bx1 + bx2) / 2.0
         cy = (by1 + by2) / 2.0
-        best_within_120: tuple[float, float, dict[str, Any]] | None = None
-        best_any: tuple[float, float, dict[str, Any]] | None = None
+        best_within_120: tuple[float, float, int, dict[str, Any]] | None = None
+        best_any: tuple[float, float, int, dict[str, Any]] | None = None
 
-        for box in page_boxes:
+        for box_idx, box in enumerate(page_boxes):
             repo_nodes = [
                 (t, ln, nx) for (t, ln, nx) in box["nodes"] if t in repo_tags
             ]
@@ -1016,7 +1016,7 @@ def pdf_box_to_tex_range(
             dy = 0.0 if by <= cy <= bb else (by - cy if cy < by else cy - bb)
             dist = (dx * dx + dy * dy) ** 0.5
             area = float(box["width"]) * float(box["height"])
-            cand = (dist, area, box)
+            cand = (dist, area, box_idx, box)
             if dist <= 120.0 and (
                 best_within_120 is None or cand < best_within_120
             ):
@@ -1027,7 +1027,7 @@ def pdf_box_to_tex_range(
         chosen_entry = best_within_120 or best_any
         if chosen_entry is None:
             return empty
-        nearest_box = chosen_entry[2]
+        nearest_box = chosen_entry[3]
         repo_nodes = [
             (t, ln, nx) for (t, ln, nx) in nearest_box["nodes"] if t in repo_tags
         ]
