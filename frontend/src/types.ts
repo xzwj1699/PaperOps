@@ -433,6 +433,7 @@ export interface OnlineUser {
   color: string
   active_file?: string | null
   active_tab?: string | null
+  active_line?: number | null
 }
 
 export interface ReviewComment {
@@ -565,6 +566,7 @@ export interface WriteJumpTarget {
   file: string
   line: number
   nonce: number
+  silent?: boolean
 }
 
 export interface CitationSymbol {

@@ -207,6 +207,7 @@ class CollabHub:
                 "color": str(meta.get("color") or "#3b82f6"),
                 "active_file": meta.get("active_file"),
                 "active_tab": meta.get("active_tab"),
+                "active_line": meta.get("active_line"),
             }
         return list(by_handle.values())
 

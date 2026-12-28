@@ -58,6 +58,7 @@ def build_router(ctx: AppContext, hub: CollabHub) -> APIRouter:
             "color": user.get("color") or "#3b82f6",
             "active_file": None,
             "active_tab": None,
+            "active_line": None,
         }
         await hub.register_workspace_client(repo_id, ws, meta)
         try:
@@ -66,12 +67,19 @@ def build_router(ctx: AppContext, hub: CollabHub) -> APIRouter:
                 if not isinstance(msg, dict):
                     continue
                 if msg.get("type") == "presence_update":
+                    raw_line = msg.get("active_line")
+                    active_line = (
+                        int(raw_line)
+                        if isinstance(raw_line, int) and raw_line > 0
+                        else None
+                    )
                     await hub.update_workspace_client(
                         repo_id,
                         ws,
                         {
                             "active_file": msg.get("active_file"),
                             "active_tab": msg.get("active_tab"),
+                            "active_line": active_line,
                         },
                     )
                 elif msg.get("type") == "ping":

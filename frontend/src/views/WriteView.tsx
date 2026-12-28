@@ -188,7 +188,7 @@ interface WriteViewProps {
   externalReloadSignal?: { file: string; nonce: number } | null
   locatePdfSignal?: number
   onLocatingPdfChange?: (locating: boolean) => void
-  onActiveFileChange?: (file: string | null) => void
+  onActiveFileChange?: (file: string | null, line?: number | null) => void
   onClearJumpTarget?: () => void
   onCompiled: (report: CompileReport | null) => void
   onJumpToPdf: (
@@ -353,7 +353,8 @@ export function WriteView({
   const [yjsStatus, setYjsStatus] = useState<'off' | 'connecting' | 'connected' | 'disconnected'>('off')
 
   const savedContentRef = useRef<string>('')
-  const pendingJumpLineRef = useRef<{ line: number; flash: boolean } | null>(null)
+  const pendingJumpLineRef = useRef<{ line: number; flash: boolean; silent?: boolean } | null>(null)
+  const pendingSilentPeekRef = useRef<{ file: string; line: number } | null>(null)
   const flashTimerRef = useRef<number | null>(null)
   const symbolsRef = useRef<RepoSymbolsResponse>(EMPTY_SYMBOLS)
   const figureFilesRef = useRef<string[]>([])
@@ -465,34 +466,52 @@ export function WriteView({
     }
   }, [draggingTree])
 
-  const scrollEditorToLine = useCallback((lineNumber: number, flash = false) => {
-    const view = editorViewRef.current
-    if (!view) return
-    const clamped = Math.min(Math.max(1, lineNumber), view.state.doc.lines)
-    const lineInfo = view.state.doc.line(clamped)
-    if (flashTimerRef.current !== null) {
-      window.clearTimeout(flashTimerRef.current)
-      flashTimerRef.current = null
-    }
-    if (flash) {
-      view.dispatch({ effects: flashLineEffect.of(null) })
-    }
-    view.dispatch({
-      selection: { anchor: lineInfo.from },
-      effects: [
-        EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
-        ...(flash ? [flashLineEffect.of(clamped)] : []),
-      ],
-    })
-    view.focus()
-    setCursorLine(clamped)
-    if (flash) {
-      flashTimerRef.current = window.setTimeout(() => {
-        editorViewRef.current?.dispatch({ effects: flashLineEffect.of(null) })
+  const scrollEditorToLine = useCallback(
+    (lineNumber: number, flash = false, silent = false) => {
+      const view = editorViewRef.current
+      if (!view) return
+      const clamped = Math.min(Math.max(1, lineNumber), view.state.doc.lines)
+      const lineInfo = view.state.doc.line(clamped)
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current)
         flashTimerRef.current = null
-      }, 1250)
-    }
-  }, [])
+      }
+      if (flash) {
+        view.dispatch({ effects: flashLineEffect.of(null) })
+      }
+      if (silent) {
+        // Silent peek: scroll viewport & highlight line WITHOUT moving editor cursor or Yjs awareness cursor
+        view.dispatch({
+          effects: [
+            EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
+            ...(flash ? [flashLineEffect.of(clamped)] : []),
+          ],
+        })
+        try {
+          yjsSessionRef.current?.awareness.setLocalStateField('cursor', null)
+        } catch {
+          // ignore
+        }
+      } else {
+        view.dispatch({
+          selection: { anchor: lineInfo.from },
+          effects: [
+            EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
+            ...(flash ? [flashLineEffect.of(clamped)] : []),
+          ],
+        })
+        view.focus()
+        setCursorLine(clamped)
+      }
+      if (flash) {
+        flashTimerRef.current = window.setTimeout(() => {
+          editorViewRef.current?.dispatch({ effects: flashLineEffect.of(null) })
+          flashTimerRef.current = null
+        }, silent ? 1800 : 1250)
+      }
+    },
+    [],
+  )
 
   // Fetch LaTeX semantic symbols + custom KaTeX macros
   const loadSymbols = useCallback(async () => {
@@ -990,8 +1009,11 @@ export function WriteView({
   }, [lang])
 
   useEffect(() => {
-    onActiveFileChange?.(activeFile)
-  }, [activeFile, onActiveFileChange])
+    const timer = window.setTimeout(() => {
+      onActiveFileChange?.(activeFile, activeFile ? cursorLine : null)
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [activeFile, cursorLine, onActiveFileChange])
 
   // Real-time Yjs CRDT co-editing room binding in multiplayer server mode
   useEffect(() => {
@@ -1037,6 +1059,13 @@ export function WriteView({
             yCollab(session.text, session.awareness, { undoManager: session.undoManager }),
           ),
         })
+        const peek = pendingSilentPeekRef.current
+        if (peek && peek.file === activeFile) {
+          pendingSilentPeekRef.current = null
+          window.requestAnimationFrame(() => {
+            scrollEditorToLine(peek.line, true, true)
+          })
+        }
       },
     })
     yjsSessionRef.current = session
@@ -1057,7 +1086,7 @@ export function WriteView({
 
   // Load file into CodeMirror
   const loadFile = useCallback(
-    async (path: string, targetLine?: number | null, flash = false) => {
+    async (path: string, targetLine?: number | null, flash = false, silent = false) => {
       setLoadingFile(true)
       setFileError(null)
       setActiveFile(path)
@@ -1073,15 +1102,16 @@ export function WriteView({
         if (view) {
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: res.content },
-            selection: { anchor: 0 },
+            ...(silent ? {} : { selection: { anchor: 0 } }),
           })
           const pending = pendingJumpLineRef.current
           pendingJumpLineRef.current = null
           const lineToGo = targetLine ?? pending?.line ?? null
           const shouldFlash = flash || (pending?.flash ?? false)
+          const isSilent = silent || (pending?.silent ?? false)
           if (lineToGo && lineToGo > 0) {
-            scrollEditorToLine(lineToGo, shouldFlash)
-          } else {
+            scrollEditorToLine(lineToGo, shouldFlash, isSilent)
+          } else if (!isSilent) {
             setCursorLine(1)
           }
         }
@@ -1196,17 +1226,21 @@ export function WriteView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoId])
 
-  // Handle external PDF -> Editor jump target (1.2s amber flash)
+  // Handle external PDF -> Editor or Silent Collaborator Peek jump target
   useEffect(() => {
     if (!jumpTarget) return
+    const isSilent = Boolean(jumpTarget.silent)
     if (jumpTarget.file === activeFileRef.current && editorViewRef.current && !loadingFile) {
       setPreviewFigure(null)
-      scrollEditorToLine(jumpTarget.line, true)
+      scrollEditorToLine(jumpTarget.line, true, isSilent)
       onClearJumpTarget?.()
       return
     }
-    pendingJumpLineRef.current = { line: jumpTarget.line, flash: true }
-    void loadFile(jumpTarget.file, jumpTarget.line, true).then(() => {
+    if (isSilent) {
+      pendingSilentPeekRef.current = { file: jumpTarget.file, line: jumpTarget.line }
+    }
+    pendingJumpLineRef.current = { line: jumpTarget.line, flash: true, silent: isSilent }
+    void loadFile(jumpTarget.file, jumpTarget.line, true, isSilent).then(() => {
       onClearJumpTarget?.()
     })
   }, [jumpTarget, loadFile, loadingFile, onClearJumpTarget, scrollEditorToLine])

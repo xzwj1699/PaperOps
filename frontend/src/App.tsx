@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Clock,
   Copy,
+  Eye,
   ExternalLink,
   FileArchive,
   FolderGit2,
@@ -205,10 +206,13 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([])
+  const [selectedOnlineUser, setSelectedOnlineUser] = useState<string | null>(null)
+  const onlineUsersMenuRef = useRef<HTMLDivElement | null>(null)
   const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [teamModalTab, setTeamModalTab] = useState<'members' | 'tokens'>('members')
   const workspaceWsRef = useRef<WebSocket | null>(null)
   const activeWriteFileRef = useRef<string | null>(null)
+  const activeWriteLineRef = useRef<number | null>(null)
   const initialInviteCode = useMemo(() => {
     const m = window.location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/)
     return m ? m[1] : null
@@ -471,6 +475,7 @@ export default function App() {
             type: 'presence_update',
             active_tab: activeTab,
             active_file: activeWriteFileRef.current,
+            active_line: activeWriteLineRef.current,
           }),
         )
       }
@@ -522,9 +527,23 @@ export default function App() {
     return () => window.clearInterval(timer)
   }, [authChecked, isAuthenticated, activeRepoId, loadAgentStatus])
 
-  // Close pending / topbar more menus on outside click
+  // Broadcast active tab changes over workspace presence WebSocket
   useEffect(() => {
-    if (!pendingMenuOpen && !moreMenuOpen) return
+    const ws = workspaceWsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    ws.send(
+      JSON.stringify({
+        type: 'presence_update',
+        active_tab: activeTab,
+        active_file: activeTab === 'write' ? activeWriteFileRef.current : null,
+        active_line: activeTab === 'write' ? activeWriteLineRef.current : null,
+      }),
+    )
+  }, [activeTab])
+
+  // Close pending / topbar more / online-user menus on outside click
+  useEffect(() => {
+    if (!pendingMenuOpen && !moreMenuOpen && !selectedOnlineUser) return
     const handleClick = (e: MouseEvent) => {
       if (pendingMenuRef.current && !pendingMenuRef.current.contains(e.target as Node)) {
         setPendingMenuOpen(false)
@@ -532,10 +551,13 @@ export default function App() {
       if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false)
       }
+      if (onlineUsersMenuRef.current && !onlineUsersMenuRef.current.contains(e.target as Node)) {
+        setSelectedOnlineUser(null)
+      }
     }
     window.addEventListener('mousedown', handleClick)
     return () => window.removeEventListener('mousedown', handleClick)
-  }, [pendingMenuOpen, moreMenuOpen])
+  }, [pendingMenuOpen, moreMenuOpen, selectedOnlineUser])
 
   // Persist active repo & reset per-repo PDF viewport state when switching repos
   useEffect(() => {
@@ -1914,17 +1936,114 @@ export default function App() {
             {isServerMode && (
               <div className="flex items-center gap-1.5">
                 {onlineUsers.length > 0 && (
-                  <div className="flex items-center -space-x-1.5 pr-1">
-                    {onlineUsers.slice(0, 5).map((u) => (
-                      <span
-                        key={u.handle}
-                        title={`${u.name} (@${u.handle})${u.active_file ? ` · ${u.active_file}` : ''}`}
-                        className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-[#161b22]"
-                        style={{ backgroundColor: u.color || '#3b82f6' }}
-                      >
-                        {(u.name || u.handle).slice(0, 1).toUpperCase()}
-                      </span>
-                    ))}
+                  <div ref={onlineUsersMenuRef} className="relative flex items-center -space-x-1.5 pr-1">
+                    {onlineUsers.slice(0, 5).map((u) => {
+                      const isOpen = selectedOnlineUser === u.handle
+                      const isSelf = authStatus?.user?.handle === u.handle
+                      const tabLabel =
+                        u.active_tab === 'write'
+                          ? lang === 'en'
+                            ? 'Writing'
+                            : '写作页'
+                          : u.active_tab === 'issues'
+                            ? lang === 'en'
+                              ? 'Discussions'
+                              : '讨论区'
+                            : u.active_tab === 'bib-anon'
+                              ? lang === 'en'
+                                ? 'Checks'
+                                : '投稿检查'
+                              : lang === 'en'
+                                ? 'Overview'
+                                : '总览'
+                      return (
+                        <div key={u.handle} className="relative">
+                          <button
+                            type="button"
+                            data-online-user-avatar={u.handle}
+                            onClick={() =>
+                              setSelectedOnlineUser((prev) =>
+                                prev === u.handle ? null : u.handle,
+                              )
+                            }
+                            title={`${u.name} (@${u.handle})${u.active_file ? ` · ${u.active_file}${u.active_line ? `:L${u.active_line}` : ''}` : ''}`}
+                            className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 transition hover:z-10 hover:scale-105 ${
+                              isOpen
+                                ? 'z-10 ring-[#47A141]'
+                                : 'ring-[var(--po-bg-surface)]'
+                            }`}
+                            style={{ backgroundColor: u.color || '#3b82f6' }}
+                          >
+                            {(u.name || u.handle).slice(0, 1).toUpperCase()}
+                          </button>
+
+                          {isOpen && (
+                            <div
+                              role="dialog"
+                              className="absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-3 text-xs shadow-xl"
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                                  style={{ backgroundColor: u.color || '#3b82f6' }}
+                                >
+                                  {(u.name || u.handle).slice(0, 1).toUpperCase()}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 font-semibold text-[var(--po-text-primary)]">
+                                    <span className="truncate">{u.name}</span>
+                                    {isSelf && (
+                                      <span className="rounded bg-[var(--po-bg-canvas)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--po-text-muted)]">
+                                        {lang === 'en' ? 'You' : '我'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-mono text-[10px] text-[var(--po-text-muted)]">
+                                    @{u.handle}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2.5 py-2 text-[11px] text-[var(--po-text-secondary)]">
+                                {u.active_file ? (
+                                  <div className="truncate font-mono">
+                                    {u.active_file}
+                                    {u.active_line ? `:L${u.active_line}` : ''}
+                                  </div>
+                                ) : (
+                                  <div>
+                                    {lang === 'en' ? `Viewing ${tabLabel}` : `正在查看${tabLabel}`}
+                                  </div>
+                                )}
+                              </div>
+
+                              {u.active_file && (
+                                <button
+                                  type="button"
+                                  data-silent-peek-btn={u.handle}
+                                  onClick={() => {
+                                    setSelectedOnlineUser(null)
+                                    setActiveTab('write')
+                                    setWriteJumpTarget({
+                                      file: u.active_file!,
+                                      line: u.active_line || 1,
+                                      nonce: Date.now(),
+                                      silent: true,
+                                    })
+                                  }}
+                                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#47A141] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#3d8d38]"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                  {lang === 'en'
+                                    ? 'Peek quietly (keep my cursor)'
+                                    : '静默查看位置（不移动我的光标）'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
                 <button
@@ -2143,8 +2262,9 @@ export default function App() {
                 externalReloadSignal={writeReloadSignal}
                 locatePdfSignal={locatePdfSignal}
                 onLocatingPdfChange={setLocatingPdf}
-                onActiveFileChange={(file) => {
+                onActiveFileChange={(file, line) => {
                   activeWriteFileRef.current = file
+                  activeWriteLineRef.current = line ?? null
                   const ws = workspaceWsRef.current
                   if (ws && ws.readyState === WebSocket.OPEN) {
                     ws.send(
@@ -2152,6 +2272,7 @@ export default function App() {
                         type: 'presence_update',
                         active_tab: 'write',
                         active_file: file,
+                        active_line: line ?? null,
                       }),
                     )
                   }
