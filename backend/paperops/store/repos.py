@@ -23,6 +23,7 @@ class ReposStoreMixin:
 
     @staticmethod
     def _row_to_repo(row: sqlite3.Row) -> PaperRepo:
+        keys = row.keys()
         return PaperRepo(
             id=row["id"],
             name=row["name"],
@@ -30,6 +31,9 @@ class ReposStoreMixin:
             main_tex=row["main_tex"],
             bib_file=row["bib_file"],
             venue=row["venue"],
+            compile_engine=str(row["compile_engine"] or "auto")
+            if "compile_engine" in keys
+            else "auto",
             advisor_authors=json.loads(row["advisor_authors_json"] or "[]"),
             base_ref=row["base_ref"],
             created_at=row["created_at"],
@@ -119,6 +123,54 @@ class ReposStoreMixin:
                 )
         self.sync_sections(repo)
         return repo
+
+    def update_repo_settings(
+        self,
+        repo_id: str,
+        *,
+        name: str | None = None,
+        main_tex: str | None = None,
+        bib_file: str | None = None,
+        venue: str | None = None,
+        compile_engine: str | None = None,
+        advisor_authors: list[str] | None = None,
+    ) -> PaperRepo | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM repos WHERE id = ?", (repo_id,)).fetchone()
+            if not row:
+                return None
+            current = self._row_to_repo(row)
+            next_name = name.strip() if name is not None and name.strip() else current.name
+            next_main = main_tex.strip() if main_tex is not None and main_tex.strip() else current.main_tex
+            next_bib = bib_file.strip() if bib_file is not None and bib_file.strip() else current.bib_file
+            next_venue = venue.strip() if venue is not None and venue.strip() else current.venue
+            next_engine = compile_engine if compile_engine is not None else current.compile_engine
+            next_advisors = (
+                [a.strip() for a in advisor_authors if a.strip()]
+                if advisor_authors is not None
+                else current.advisor_authors
+            )
+            conn.execute(
+                """
+                UPDATE repos
+                SET name = ?, main_tex = ?, bib_file = ?, venue = ?,
+                    compile_engine = ?, advisor_authors_json = ?
+                WHERE id = ?
+                """,
+                (
+                    next_name,
+                    next_main,
+                    next_bib,
+                    next_venue,
+                    next_engine,
+                    json.dumps(next_advisors),
+                    repo_id,
+                ),
+            )
+            updated_row = conn.execute(
+                "SELECT * FROM repos WHERE id = ?", (repo_id,)
+            ).fetchone()
+        return self._row_to_repo(updated_row) if updated_row else None
 
     def delete_repo(self, repo_id: str) -> bool:
         with self._conn() as conn:

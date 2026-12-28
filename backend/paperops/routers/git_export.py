@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..exporter import build_submission_zip, preview_submission_export
@@ -29,6 +29,11 @@ from ..git_sync import (
     pull_from_remote,
     push_to_remote,
 )
+from ..latexdiff_runner import (
+    LatexdiffError,
+    generate_latexdiff_pdf,
+    get_latexdiff_status,
+)
 from ..models import (
     ExportZipRequest,
     GitInitRequest,
@@ -47,6 +52,10 @@ class GitSyncRemoteRequest(BaseModel):
 
 class GitSyncPushRequest(BaseModel):
     commit_message: str = ""
+
+
+class LatexdiffRequest(BaseModel):
+    base_commit: str = Field(..., min_length=4, max_length=120)
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -332,6 +341,67 @@ def build_router(ctx: AppContext) -> APIRouter:
                 branch=res.get("pushed_branch"),
             )
         return res
+
+    # --- One-Click latexdiff Red/Blue Revision PDF ---
+
+    @router.get("/api/repos/{repo_id}/git/latexdiff/status")
+    def repo_latexdiff_status(repo_id: str, request: Request) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        ctx.require_repo(repo_id)
+        return get_latexdiff_status()
+
+    @router.post("/api/repos/{repo_id}/git/latexdiff")
+    def repo_generate_latexdiff(
+        repo_id: str, body: LatexdiffRequest, request: Request
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        _, repo = ctx.require_repo(repo_id)
+        ctx.flush_collab_repo(repo_id)
+        try:
+            return generate_latexdiff_pdf(
+                repo=repo,
+                base_commit=body.base_commit,
+                data_dir=ctx.current_data_dir(),
+                sandboxed=ctx.server_mode,
+            )
+        except LatexdiffError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/api/repos/{repo_id}/git/latexdiff/{short_hash}.pdf")
+    def repo_serve_latexdiff_pdf(
+        repo_id: str,
+        short_hash: str,
+        request: Request,
+        download: bool = Query(default=False),
+    ) -> FileResponse:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        _, repo = ctx.require_repo(repo_id)
+        cleaned = short_hash.strip()
+        if not cleaned.isalnum() or len(cleaned) > 16:
+            raise HTTPException(status_code=400, detail="Invalid diff hash.")
+        pdf_path = (
+            ctx.current_data_dir() / "builds" / repo_id / f"latexdiff_{cleaned}.pdf"
+        ).resolve()
+        expected_dir = (ctx.current_data_dir() / "builds" / repo_id).resolve()
+        try:
+            pdf_path.relative_to(expected_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Invalid path.") from exc
+        if not pdf_path.is_file():
+            raise HTTPException(
+                status_code=404, detail="Diff PDF not found. Generate it first."
+            )
+        disp = "attachment" if download else "inline"
+        dl_name = f"{Path(repo.name).stem or 'paper'}_diff_{cleaned}.pdf"
+        return FileResponse(
+            str(pdf_path),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'{disp}; filename="{dl_name}"',
+                "Cache-Control": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     # --- Clean Submission / arXiv Export ---
 

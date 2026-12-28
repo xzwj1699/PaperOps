@@ -510,4 +510,12 @@ class BaseStore:
                 conn.execute(
                     "ALTER TABLE comments ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            repo_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(repos)").fetchall()
+            }
+            if "compile_engine" not in repo_cols:
+                conn.execute(
+                    "ALTER TABLE repos ADD COLUMN compile_engine TEXT NOT NULL DEFAULT 'auto'"
+                )
 

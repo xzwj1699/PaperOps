@@ -81,6 +81,7 @@ class PaperRepo(BaseModel):
     main_tex: str = "main.tex"
     bib_file: str = "references.bib"
     venue: str = "generic"
+    compile_engine: str = "auto"
     advisor_authors: list[str] = Field(default_factory=list)
     base_ref: str | None = None
     repo_role: str | None = None
@@ -209,13 +210,23 @@ class CompileReport(BaseModel):
 
 
 CompileEngineChoice = Literal[
-    "auto", "makefile", "latexmk", "tectonic", "pdflatex", "xelatex", "docker"
+    "auto", "makefile", "latexmk", "tectonic", "pdflatex", "xelatex", "lualatex", "docker"
 ]
 
 
 class CompileRequest(BaseModel):
-    engine: CompileEngineChoice = "auto"
+    engine: CompileEngineChoice | None = None
     check_only: bool | None = None
+    clean: bool = False
+
+
+class RepoPatchRequest(BaseModel):
+    name: str | None = None
+    main_tex: str | None = None
+    bib_file: str | None = None
+    venue: str | None = None
+    compile_engine: CompileEngineChoice | None = None
+    advisor_authors: list[str] | None = None
 
 
 # --- API Request / Response Schemas ---

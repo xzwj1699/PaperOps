@@ -11,6 +11,7 @@ import { ExportModal } from './components/ExportModal'
 import { GitSyncModal } from './components/GitSyncModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
+import { ProjectSettingsModal } from './components/ProjectSettingsModal'
 import { SummonReviewModal } from './components/SummonReviewModal'
 import { TeamShareModal } from './components/TeamShareModal'
 import { TexSetupModal } from './components/TexSetupModal'
@@ -170,6 +171,7 @@ export default function App() {
   const [teamModalTab, setTeamModalTab] = useState<'members' | 'tokens'>('members')
   const [adminModalOpen, setAdminModalOpen] = useState(false)
   const [gitSyncModalOpen, setGitSyncModalOpen] = useState(false)
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
   const activeWriteFileRef = useRef<string | null>(null)
   const activeWriteLineRef = useRef<number | null>(null)
   const activeTabRef = useRef<NavTab>(activeTab)
@@ -787,12 +789,13 @@ export default function App() {
     }
   }
 
-  const handleCompile = async (opts?: { silent?: boolean }) => {
+  const handleCompile = async (opts?: { silent?: boolean; clean?: boolean }) => {
     if (!activeRepoId) return
     const silent = Boolean(opts?.silent)
+    const clean = Boolean(opts?.clean)
     setCompiling(true)
     try {
-      const rep = await api.compileRepo(activeRepoId)
+      const rep = await api.compileRepo(activeRepoId, clean ? { clean: true } : undefined)
       if (rep.tex_status) {
         setTexStatus(rep.tex_status)
       }
@@ -1532,6 +1535,8 @@ export default function App() {
           onTogglePdfPane={handleTogglePdfPane}
           onRunAudit={() => void handleRunAudit(false)}
           onOpenGitSync={() => setGitSyncModalOpen(true)}
+          onOpenProjectSettings={() => setProjectSettingsOpen(true)}
+          onCleanRecompile={() => void handleCompile({ clean: true })}
           onOpenHistory={() => setHistoryModalOpen(true)}
           onOpenExport={() => setExportModalOpen(true)}
           onOpenSummonReview={() => setSummonModalState({ open: true })}
@@ -1585,6 +1590,7 @@ export default function App() {
               <WriteView
                 repoId={activeRepoId}
                 mainTex={activeRepo?.main_tex}
+                bibFile={activeRepo?.bib_file}
                 compile={compile}
                 pdfPaneOpen={showRightPdfPane}
                 serverMode={isServerMode}
@@ -1896,6 +1902,20 @@ export default function App() {
               void loadRepoWorkspace(activeRepoId)
               setPdfNonce((n) => n + 1)
             }}
+            onToast={pushToast}
+          />
+
+          <ProjectSettingsModal
+            open={projectSettingsOpen}
+            repo={activeRepo}
+            canEdit={canEditActiveRepo}
+            compiling={compiling}
+            onClose={() => setProjectSettingsOpen(false)}
+            onUpdated={(updated) => {
+              setRepos((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+              if (activeRepoId) void loadRepoWorkspace(activeRepoId, { silent: true })
+            }}
+            onCleanRecompile={() => void handleCompile({ clean: true })}
             onToast={pushToast}
           />
 

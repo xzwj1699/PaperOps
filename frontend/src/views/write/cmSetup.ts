@@ -219,6 +219,7 @@ export interface CreateWriteEditorStateParams {
   saveHandlerRef: MutableRefObject<(compileAfter: boolean) => Promise<void>>
   locateLineHandlerRef: MutableRefObject<(targetLine?: number) => Promise<void>>
   openInlineAiRef: MutableRefObject<() => void>
+  pasteImageHandlerRef: MutableRefObject<(file: File) => Promise<void>>
   mouseDownInEditorRef: MutableRefObject<boolean>
   selectionBubbleTimerRef: MutableRefObject<number | null>
   wordCountTimerRef: MutableRefObject<number | null>
@@ -251,6 +252,7 @@ export function createWriteEditorState(params: CreateWriteEditorStateParams): Ed
     saveHandlerRef,
     locateLineHandlerRef,
     openInlineAiRef,
+    pasteImageHandlerRef,
     mouseDownInEditorRef,
     selectionBubbleTimerRef,
     wordCountTimerRef,
@@ -356,6 +358,23 @@ export function createWriteEditorState(params: CreateWriteEditorStateParams): Ed
           view.dispatch({ selection: { anchor: lineInfo.from } })
           void locateLineHandlerRef.current(parsed)
           return true
+        },
+        paste(event) {
+          if (!canEditRef.current) return false
+          const items = event.clipboardData?.items
+          if (!items || items.length === 0) return false
+          for (let i = 0; i < items.length; i += 1) {
+            const item = items[i]
+            if (item.kind === 'file' && item.type.startsWith('image/')) {
+              const file = item.getAsFile()
+              if (file) {
+                event.preventDefault()
+                void pasteImageHandlerRef.current(file)
+                return true
+              }
+            }
+          }
+          return false
         },
       }),
       EditorView.updateListener.of((update) => {

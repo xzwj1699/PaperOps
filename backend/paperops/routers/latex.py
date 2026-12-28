@@ -7,8 +7,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from ..auditors.format_audit import check_pdf_format, list_venue_format_presets
+from ..citations import append_bibtex_entry, lookup_citations
 from ..models import (
     CompileReport,
     CompileRequest,
@@ -34,7 +36,13 @@ from ..tex import (
     pdf_to_tex_location,
     tex_to_pdf_boxes,
 )
-from .deps import AppContext, resolve_safe_source_path, run_audits_safe
+from .deps import AppContext, atomic_write_utf8, resolve_safe_source_path, run_audits_safe
+
+
+class CitationInsertRequest(BaseModel):
+    bibtex: str = Field(..., min_length=5)
+    key: str | None = None
+    bib_file: str | None = None
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -101,6 +109,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         repo_id: str,
         request: Request,
         check_only: bool = Query(default=False),
+        clean: bool = Query(default=False),
         body: CompileRequest | None = None,
     ) -> CompileReport:
         ctx.assert_repo_role(request, repo_id, "editor")
@@ -109,11 +118,13 @@ def build_router(ctx: AppContext) -> APIRouter:
             ctx.collab_hub.flush_repo_rooms_sync(repo_id)
 
         effective_check_only = check_only or bool(body.check_only if body else False)
-        engine = body.engine if body else "auto"
+        effective_clean = clean or bool(body.clean if body else False)
+        engine = body.engine if (body and body.engine) else None
         report = compile_repo(
             repo,
             check_only=effective_check_only,
             engine=engine,
+            clean=effective_clean,
             data_dir=ctx.current_data_dir(),
             allow_makefile=(not ctx.server_mode) or ctx.allow_makefile,
             sandboxed=ctx.server_mode,
@@ -434,5 +445,54 @@ def build_router(ctx: AppContext) -> APIRouter:
         ctx.assert_repo_role(request, repo_id, "commenter")
         _, repo = ctx.require_repo(repo_id)
         return extract_document_outline(repo.path, main_tex=repo.main_tex)
+
+    # --- One-Click arXiv / DOI / DBLP Citation Lookup & BibTeX Insert ---
+
+    @router.get("/api/repos/{repo_id}/citations/search")
+    def search_citations_endpoint(
+        repo_id: str,
+        request: Request,
+        q: str = Query(..., min_length=1),
+        limit: int = Query(default=8, ge=1, le=20),
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "commenter")
+        ctx.require_repo(repo_id)
+        return lookup_citations(q, limit=limit)
+
+    @router.post("/api/repos/{repo_id}/citations/insert")
+    def insert_citation_endpoint(
+        repo_id: str,
+        body: CitationInsertRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        ctx.assert_repo_role(request, repo_id, "editor")
+        _, repo = ctx.require_repo(repo_id)
+        target_bib = (body.bib_file or repo.bib_file or "references.bib").strip()
+        rel_posix, target_path = resolve_safe_source_path(repo, target_bib)
+        if not rel_posix.lower().endswith(".bib"):
+            raise HTTPException(
+                status_code=400, detail="Citation target must be a .bib file."
+            )
+        ctx.flush_collab_repo(repo_id)
+        try:
+            res = append_bibtex_entry(target_path, body.bibtex, cite_key=body.key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if res["added"]:
+            atomic_write_utf8(target_path, res["content"])
+            ctx.sync_file_to_collab(repo_id, rel_posix, res["content"])
+            ctx.broadcast_workspace_event(
+                repo_id,
+                "workspace_mutated",
+                {"reason": "citation_inserted", "file": rel_posix, "key": res["key"]},
+            )
+        return {
+            "added": res["added"],
+            "duplicate": res["duplicate"],
+            "key": res["key"],
+            "bib_file": rel_posix,
+            "cite_snippet": res["cite_snippet"],
+        }
 
     return router

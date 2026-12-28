@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Bold,
+  BookMarked,
   ChevronDown,
   Code2,
   Hammer,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Table2,
   WrapText,
+  Zap,
 } from 'lucide-react'
 import { MathSymbolPopover } from '../../components/MathSymbolPopover'
 import { useI18n } from '../../i18n'
@@ -29,6 +31,7 @@ interface WriteEditorToolbarProps {
   yjsStatus: 'off' | 'connecting' | 'connected' | 'disconnected'
   dirty: boolean
   softWrap: boolean
+  autoCompile: boolean
   saving: 'save' | 'compile' | null
   hasSelection: boolean
   vimMode: boolean
@@ -42,6 +45,7 @@ interface WriteEditorToolbarProps {
   envMenuRef: RefObject<HTMLDivElement | null>
   onExpandTree: () => void
   onToggleSoftWrap: () => void
+  onToggleAutoCompile: () => void
   onSave: (compileAfter: boolean) => void
   onWrapSelection: (prefix: string, suffix: string) => void
   onToggleComment: () => void
@@ -51,6 +55,7 @@ interface WriteEditorToolbarProps {
   onToggleEnvMenu: () => void
   onSelectEnvTemplate: (env: LatexTemplateEnv) => void
   onOpenTableModal: () => void
+  onOpenCitationModal: () => void
   onOpenInlineAi: () => void
   onToggleMathPreview: () => void
 }
@@ -74,6 +79,7 @@ export function WriteEditorToolbar({
   yjsStatus,
   dirty,
   softWrap,
+  autoCompile,
   saving,
   hasSelection,
   vimMode,
@@ -87,6 +93,7 @@ export function WriteEditorToolbar({
   envMenuRef,
   onExpandTree,
   onToggleSoftWrap,
+  onToggleAutoCompile,
   onSave,
   onWrapSelection,
   onToggleComment,
@@ -96,6 +103,7 @@ export function WriteEditorToolbar({
   onToggleEnvMenu,
   onSelectEnvTemplate,
   onOpenTableModal,
+  onOpenCitationModal,
   onOpenInlineAi,
   onToggleMathPreview,
 }: WriteEditorToolbarProps) {
@@ -207,6 +215,25 @@ export function WriteEditorToolbar({
 
           {canEdit && (
             <>
+              <button
+                type="button"
+                data-write-autocompile-toggle="true"
+                onClick={onToggleAutoCompile}
+                title={
+                  lang === 'en'
+                    ? 'Auto-compile PDF after 2.5s editing pause'
+                    : '编辑停顿 2.5 秒后自动静默编译 PDF'
+                }
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition ${
+                  autoCompile
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                    : 'border-[#30363d] bg-[#21262d] text-[#8b949e] hover:text-[#e6edf3]'
+                }`}
+              >
+                <Zap className="h-3 w-3" />
+                {lang === 'en' ? 'Auto' : '自动编'}
+              </button>
+
               <button
                 type="button"
                 data-write-save="true"
@@ -384,6 +411,22 @@ export function WriteEditorToolbar({
           >
             <Table2 className="h-3.5 w-3.5 text-emerald-400" />
             <span>{t('write.fmtTable')}</span>
+          </button>
+
+          <button
+            type="button"
+            data-write-cite-btn="true"
+            disabled={!activeFile}
+            onClick={onOpenCitationModal}
+            title={
+              lang === 'en'
+                ? 'Search arXiv / DOI / DBLP and insert BibTeX + \\cite{}'
+                : '搜 arXiv / DOI / DBLP 文献并自动写入 .bib 插入 \\cite{}'
+            }
+            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium text-[#c9d1d9] transition hover:bg-[#21262d] hover:text-[#47A141] disabled:opacity-40"
+          >
+            <BookMarked className="h-3.5 w-3.5 text-[#47A141]" />
+            <span>{lang === 'en' ? 'Cite' : '文献'}</span>
           </button>
 
           <span className="mx-1 h-4 w-px shrink-0 bg-[#262c36]" />

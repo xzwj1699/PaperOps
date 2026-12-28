@@ -30,6 +30,7 @@ export interface PaperRepo {
   main_tex: string
   bib_file: string
   venue: string
+  compile_engine?: string
   advisor_authors: string[]
   base_ref?: string | null
   repo_role?: 'owner' | 'editor' | 'commenter' | null
@@ -1007,5 +1008,49 @@ export interface AdminOverviewResponse {
   users: AdminUserSummary[]
   repos: AdminRepoSummary[]
   server_invites: InviteInfo[]
+}
+
+export interface CitationSearchItem {
+  source: 'dblp' | 'arxiv' | 'crossref' | string
+  key: string
+  title: string
+  authors: string[]
+  venue: string
+  year: string
+  doi: string
+  url: string
+  is_preprint: boolean
+  bibtex: string
+}
+
+export interface CitationSearchResponse {
+  query: string
+  detected_kind: 'arxiv' | 'doi' | 'dblp' | 'keyword'
+  results: CitationSearchItem[]
+  error?: string | null
+}
+
+export interface CitationInsertResponse {
+  added: boolean
+  duplicate: boolean
+  key: string
+  bib_file: string
+  cite_snippet: string
+}
+
+export interface LatexdiffStatusResponse {
+  available: boolean
+  binary: string | null
+}
+
+export interface LatexdiffGenerateResponse {
+  ok: boolean
+  base_commit: string
+  short_hash: string
+  filename: string
+  pdf_url: string
+  pages: number | null
+  compile_ok: boolean
+  warnings_count: number
 }
 

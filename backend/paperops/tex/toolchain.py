@@ -28,7 +28,7 @@ _SYSTEM_TEX_DIRS = [
 ]
 _DEFAULT_SYSTEM_TEX_DIRS = _SYSTEM_TEX_DIRS
 _EXTRA_BIN_DIRS = _SYSTEM_TEX_DIRS
-_TEX_ENGINE_NAMES = ("latexmk", "tectonic", "pdflatex", "xelatex", "bibtex", "docker")
+_TEX_ENGINE_NAMES = ("latexmk", "tectonic", "pdflatex", "xelatex", "lualatex", "bibtex", "docker")
 
 _PDFINFO_PAGES_RE = re.compile(r"^Pages:\s*(\d+)", re.MULTILINE)
 _PDF_COUNT_RE = re.compile(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)")
@@ -579,12 +579,26 @@ def _inspect_existing_artifacts_report(
     )
 
 
+def _clean_build_caches(repo_dir: Path, build_dir: Path, stem: str) -> None:
+    """Remove cached build directory and stale auxiliary files for a clean rebuild from scratch."""
+    if build_dir.exists():
+        shutil.rmtree(build_dir, ignore_errors=True)
+    for ext in (".aux", ".bbl", ".blg", ".bcf", ".fls", ".fdb_latexmk", ".out", ".toc", ".lof", ".lot", ".run.xml", ".xdv"):
+        cand = repo_dir / f"{stem}{ext}"
+        if cand.is_file():
+            try:
+                cand.unlink()
+            except OSError:
+                pass
+
+
 def compile_latex(
     repo_path: Path | str,
     main_tex: str = "main.tex",
     engine: str = "auto",
     repo_id: str = "",
     check_only: bool = False,
+    clean: bool = False,
     timeout_seconds: int = 120,
     data_dir: Path | str | None = None,
     extra_search_dirs: list[str | Path] | None = None,
@@ -608,6 +622,8 @@ def compile_latex(
     main_tex_path = repo_dir / main_tex
     stem = Path(main_tex).stem
     build_dir = get_data_dir(data_dir) / "builds" / (repo_id or repo_dir.name)
+    if clean:
+        _clean_build_caches(repo_dir, build_dir, stem)
 
     if engine == "makefile" and not allow_makefile:
         return CompileReport(
@@ -726,6 +742,8 @@ def compile_latex(
             chosen = "pdflatex"
         elif engines_raw["xelatex"]:
             chosen = "xelatex"
+        elif engines_raw.get("lualatex"):
+            chosen = "lualatex"
     elif engine == "makefile":
         if allow_makefile and _makefile_looks_like_latex(repo_dir) and make_bin:
             chosen = "makefile"
@@ -989,7 +1007,8 @@ compile_paper = compile_latex
 def compile_repo(
     repo: PaperRepo,
     check_only: bool = False,
-    engine: str = "auto",
+    engine: str | None = None,
+    clean: bool = False,
     timeout_seconds: int = 120,
     data_dir: Path | str | None = None,
     extra_search_dirs: list[str | Path] | None = None,
@@ -997,12 +1016,14 @@ def compile_repo(
     sandboxed: bool = False,
 ) -> CompileReport:
     """Compile a registered PaperRepo (or inspect existing PDF/.log artifacts when check_only=True)."""
+    effective_engine = engine if (engine and engine != "auto") else (repo.compile_engine or "auto")
     return compile_latex(
         repo_path=repo.path,
         main_tex=repo.main_tex,
-        engine=engine,
+        engine=effective_engine,
         repo_id=repo.id,
         check_only=check_only,
+        clean=clean,
         timeout_seconds=timeout_seconds,
         data_dir=data_dir,
         extra_search_dirs=extra_search_dirs,

@@ -146,6 +146,23 @@ export const api = {
     })
   },
 
+  updateRepoSettings(
+    repoId: string,
+    patch: {
+      name?: string
+      main_tex?: string
+      bib_file?: string
+      venue?: string
+      compile_engine?: string
+      advisor_authors?: string[]
+    },
+  ): Promise<PaperRepo> {
+    return request<PaperRepo>(`/api/repos/${encodeURIComponent(repoId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+  },
+
   deleteRepo(repoId: string): Promise<{ deleted?: boolean } | void> {
     return request(`/api/repos/${encodeURIComponent(repoId)}`, {
       method: 'DELETE',
@@ -263,10 +280,59 @@ export const api = {
     })
   },
 
-  compileRepo(repoId: string, engine?: string): Promise<CompileReport> {
+  compileRepo(
+    repoId: string,
+    engineOrOpts?: string | { engine?: string; clean?: boolean; checkOnly?: boolean },
+  ): Promise<CompileReport> {
+    let bodyObj: Record<string, unknown> | undefined
+    if (typeof engineOrOpts === 'string') {
+      bodyObj = { engine: engineOrOpts }
+    } else if (engineOrOpts) {
+      bodyObj = {}
+      if (engineOrOpts.engine) bodyObj.engine = engineOrOpts.engine
+      if (engineOrOpts.clean) bodyObj.clean = true
+      if (engineOrOpts.checkOnly) bodyObj.check_only = true
+    }
     return request<CompileReport>(`/api/repos/${encodeURIComponent(repoId)}/compile`, {
       method: 'POST',
-      body: engine ? JSON.stringify({ engine }) : undefined,
+      body: bodyObj ? JSON.stringify(bodyObj) : undefined,
+    })
+  },
+
+  // One-Click arXiv / DOI / DBLP Citation Lookup & BibTeX Insert
+  searchCitations(
+    repoId: string,
+    q: string,
+    limit = 8,
+  ): Promise<import('../types').CitationSearchResponse> {
+    const params = new URLSearchParams({ q, limit: String(limit) })
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/citations/search?${params.toString()}`,
+    )
+  },
+
+  insertCitation(
+    repoId: string,
+    payload: { bibtex: string; key?: string; bib_file?: string },
+  ): Promise<import('../types').CitationInsertResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/citations/insert`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  // One-Click Git latexdiff PDF
+  getLatexdiffStatus(repoId: string): Promise<import('../types').LatexdiffStatusResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/latexdiff/status`)
+  },
+
+  generateLatexdiff(
+    repoId: string,
+    baseCommit: string,
+  ): Promise<import('../types').LatexdiffGenerateResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/git/latexdiff`, {
+      method: 'POST',
+      body: JSON.stringify({ base_commit: baseCommit }),
     })
   },
 

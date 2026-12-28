@@ -25,6 +25,7 @@ from ..models import (
     PaperRepo,
     RepoCreateRequest,
     RepoOverviewResponse,
+    RepoPatchRequest,
     RepoScaffoldRequest,
     SectionState,
     SectionUpdateRequest,
@@ -397,6 +398,47 @@ def build_router(ctx: AppContext) -> APIRouter:
             saved.id, status="cloned", message=f"Imported from {provider}"
         )
         return {"repo": saved.model_dump(mode="json"), "provider": provider}
+
+    @router.patch("/api/repos/{repo_id}", response_model=PaperRepo)
+    def update_repo_settings_endpoint(
+        repo_id: str, body: RepoPatchRequest, request: Request
+    ) -> PaperRepo:
+        ctx.assert_repo_role(request, repo_id, "editor")
+        store, repo = ctx.require_repo(repo_id)
+        repo_root = Path(repo.path).expanduser().resolve()
+        for field_name, rel_val in (("main_tex", body.main_tex), ("bib_file", body.bib_file)):
+            if rel_val is None:
+                continue
+            cleaned = rel_val.strip()
+            if not cleaned or cleaned.startswith("/") or cleaned.startswith("\\"):
+                raise HTTPException(
+                    status_code=400, detail=f"Invalid {field_name} path: {rel_val}"
+                )
+            try:
+                (repo_root / cleaned).resolve().relative_to(repo_root)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{field_name} path escapes repository root: {rel_val}",
+                ) from exc
+        updated = store.update_repo_settings(
+            repo_id,
+            name=body.name,
+            main_tex=body.main_tex,
+            bib_file=body.bib_file,
+            venue=body.venue,
+            compile_engine=body.compile_engine,
+            advisor_authors=body.advisor_authors,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Repo not found: {repo_id}")
+        role = ctx.get_effective_repo_role(request, repo_id)
+        if role:
+            updated = updated.model_copy(update={"repo_role": role})
+        ctx.broadcast_workspace_event(
+            repo_id, "workspace_mutated", {"reason": "repo_settings_updated"}
+        )
+        return updated
 
     @router.delete("/api/repos/{repo_id}")
     def remove_repo(repo_id: str, request: Request) -> dict[str, Any]:

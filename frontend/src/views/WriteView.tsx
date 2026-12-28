@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { api, ApiError } from '../api/client'
+import { CitationLookupModal } from '../components/CitationLookupModal'
 import { LiveMathBar } from '../components/LiveMathBar'
 import { TableBuilderModal } from '../components/TableBuilderModal'
 import {
@@ -77,6 +78,7 @@ import { WriteSearchPane } from './write/WriteSearchPane'
 const STORAGE_TREE_W_KEY = 'paperops_write_tree_w'
 const STORAGE_TREE_COLLAPSED_KEY = 'paperops_write_tree_collapsed'
 const STORAGE_MATH_PREVIEW_KEY = 'paperops.live_math_preview'
+const STORAGE_AUTOCOMPILE_KEY = 'paperops.write_auto_compile'
 const DEFAULT_TREE_W = 248
 
 function readNum(key: string, fallback: number, min: number, max: number): number {
@@ -114,6 +116,7 @@ function pickInitialFile(files: RepoFilesResponse, mainTex?: string): string | n
 interface WriteViewProps {
   repoId: string
   mainTex?: string
+  bibFile?: string
   compile?: CompileReport | null
   pdfPaneOpen?: boolean
   serverMode?: boolean
@@ -146,6 +149,7 @@ interface WriteViewProps {
 export function WriteView({
   repoId,
   mainTex,
+  bibFile,
   compile,
   pdfPaneOpen = false,
   serverMode = false,
@@ -190,6 +194,10 @@ export function WriteView({
   const [selectionBubble, setSelectionBubble] = useState<{ top: number; left: number } | null>(null)
   const [saving, setSaving] = useState<'save' | 'compile' | null>(null)
   const [softWrap, setSoftWrap] = useState(true)
+  const [autoCompile, setAutoCompile] = useState<boolean>(() =>
+    readBool(STORAGE_AUTOCOMPILE_KEY, false),
+  )
+  const [citationModalOpen, setCitationModalOpen] = useState(false)
 
   // Left pane tabs: Files | Outline | Search
   const [leftTab, setLeftTab] = useState<'files' | 'outline' | 'search'>('files')
@@ -324,6 +332,7 @@ export function WriteView({
   const saveHandlerRef = useRef<(compileAfter: boolean) => Promise<void>>(async () => {})
   const locateLineHandlerRef = useRef<(targetLine?: number) => Promise<void>>(async () => {})
   const openInlineAiRef = useRef<() => void>(() => {})
+  const pasteImageHandlerRef = useRef<(file: File) => Promise<void>>(async () => {})
   const mouseDownInEditorRef = useRef(false)
   const selectionBubbleTimerRef = useRef<number | null>(null)
   const inlineAiOpenRef = useRef(false)
@@ -355,6 +364,23 @@ export function WriteView({
       // ignore
     }
   }, [mathPreviewEnabled])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_AUTOCOMPILE_KEY, autoCompile ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [autoCompile])
+
+  // Auto-compile on 2.5s editing pause when enabled
+  useEffect(() => {
+    if (!autoCompile || !dirty || !canEdit || !activeFile || saving !== null) return
+    const timer = window.setTimeout(() => {
+      void saveHandlerRef.current(true)
+    }, 2500)
+    return () => window.clearTimeout(timer)
+  }, [autoCompile, dirty, canEdit, activeFile, saving, cursorLine])
 
   // Close environment templates dropdown on outside click or Escape & clamp fixed position
   useEffect(() => {
@@ -638,6 +664,7 @@ export function WriteView({
       saveHandlerRef,
       locateLineHandlerRef,
       openInlineAiRef,
+      pasteImageHandlerRef,
       mouseDownInEditorRef,
       selectionBubbleTimerRef,
       wordCountTimerRef,
@@ -1115,6 +1142,45 @@ export function WriteView({
   )
 
   saveHandlerRef.current = handleSave
+
+  const handlePasteImage = useCallback(
+    async (rawFile: File) => {
+      if (!canEditRef.current) return
+      const mimeExt = (rawFile.type.split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '').toLowerCase()
+      const ext = mimeExt === 'jpeg' ? 'jpg' : mimeExt || 'png'
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+      const renamed = new File([rawFile], `paste-${stamp}.${ext}`, {
+        type: rawFile.type || 'image/png',
+      })
+      const firstFig = figureFilesRef.current[0]
+      const targetDir = firstFig && firstFig.includes('/') ? firstFig.split('/')[0] : 'figures'
+      try {
+        const res = await api.uploadRepoFiles(repoId, [renamed], targetDir, false)
+        const item = res.uploaded?.[0]
+        if (item?.path) {
+          const snippet =
+            item.snippet || `\\includegraphics[width=\\linewidth]{${item.path}}`
+          insertTextAtCursor(snippet)
+          await refreshFileTree(false)
+          void loadSymbols()
+          onToast(
+            'success',
+            lang === 'en' ? `Pasted image -> ${item.path}` : `已自动保存截图并插入 ${item.path}`,
+          )
+        }
+      } catch (err) {
+        onToast(
+          'error',
+          lang === 'en' ? 'Failed to paste image' : '粘贴图片上传失败',
+          err instanceof Error ? err.message : undefined,
+        )
+      }
+    },
+    [insertTextAtCursor, lang, loadSymbols, onToast, refreshFileTree, repoId],
+  )
+  pasteImageHandlerRef.current = handlePasteImage
 
   const handleLocateLineInPdf = useCallback(
     async (targetLine?: number) => {
@@ -1865,6 +1931,7 @@ export function WriteView({
           yjsStatus={yjsStatus}
           dirty={dirty}
           softWrap={softWrap}
+          autoCompile={autoCompile}
           saving={saving}
           hasSelection={hasSelection}
           vimMode={appearance.vimMode}
@@ -1878,6 +1945,7 @@ export function WriteView({
           envMenuRef={envMenuRef}
           onExpandTree={() => setTreeCollapsed(false)}
           onToggleSoftWrap={() => setSoftWrap((w) => !w)}
+          onToggleAutoCompile={() => setAutoCompile((v) => !v)}
           onSave={(compileAfter) => void handleSave(compileAfter)}
           onWrapSelection={(prefix, suffix) => {
             if (editorViewRef.current) wrapSelection(editorViewRef.current, prefix, suffix)
@@ -1900,6 +1968,11 @@ export function WriteView({
             setSymbolPopoverOpen(false)
             setEnvMenuOpen(false)
             setTableModalOpen(true)
+          }}
+          onOpenCitationModal={() => {
+            setSymbolPopoverOpen(false)
+            setEnvMenuOpen(false)
+            setCitationModalOpen(true)
           }}
           onOpenInlineAi={handleOpenInlineAi}
           onToggleMathPreview={() => setMathPreviewEnabled((v) => !v)}
@@ -1995,6 +2068,31 @@ export function WriteView({
           onToast(
             'success',
             lang === 'en' ? 'Inserted booktabs table at cursor' : '已将三线表插入到光标处',
+          )
+        }}
+        onToast={onToast}
+      />
+
+      {/* Quick arXiv / DOI / DBLP Citation Lookup Modal */}
+      <CitationLookupModal
+        open={citationModalOpen}
+        repoId={repoId}
+        bibFiles={files.bib_files}
+        defaultBibFile={bibFile}
+        onClose={() => setCitationModalOpen(false)}
+        onInserted={(snippet, key, targetBib, duplicate) => {
+          insertTextAtCursor(snippet)
+          void refreshFileTree(false)
+          void loadSymbols()
+          onToast(
+            'success',
+            duplicate
+              ? lang === 'en'
+                ? `Inserted ${snippet} (already in ${targetBib})`
+                : `已插入 ${snippet}（${key} 已存在于 ${targetBib}）`
+              : lang === 'en'
+                ? `Added ${key} to ${targetBib} & inserted ${snippet}`
+                : `已写入 ${targetBib} 并插入 ${snippet}`,
           )
         }}
         onToast={onToast}

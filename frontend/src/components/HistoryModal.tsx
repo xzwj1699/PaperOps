@@ -3,6 +3,8 @@ import {
   BookmarkPlus,
   CheckCircle2,
   Clock,
+  Download,
+  ExternalLink,
   FileCode2,
   FileDiff,
   GitBranch,
@@ -21,6 +23,7 @@ import type {
   GitCommitSummary,
   GitDiffResponse,
   GitHistoryResponse,
+  LatexdiffGenerateResponse,
 } from '../types'
 import { DiffViewer } from './DiffViewer'
 
@@ -87,6 +90,8 @@ export function HistoryModal({
   const [diffError, setDiffError] = useState<string | null>(null)
 
   const [restoring, setRestoring] = useState(false)
+  const [generatingDiffPdf, setGeneratingDiffPdf] = useState(false)
+  const [latexdiffResult, setLatexdiffResult] = useState<LatexdiffGenerateResponse | null>(null)
 
   // One-click Git initialization state
   const [writeGitignore, setWriteGitignore] = useState(true)
@@ -146,6 +151,7 @@ export function HistoryModal({
     setMilestoneMsg('')
     setMilestoneTag('')
     setCompareMode('parent')
+    setLatexdiffResult(null)
     void loadHistory(false)
   }, [open, repoId, loadHistory])
 
@@ -158,6 +164,7 @@ export function HistoryModal({
     setSelectedFile(null)
     setDiffData(null)
     setDiffError(null)
+    setLatexdiffResult(null)
 
     void api
       .getGitCommit(repoId, selectedCommitHash)
@@ -617,6 +624,55 @@ export function HistoryModal({
                         </button>
                       </div>
 
+                      <button
+                        type="button"
+                        data-history-latexdiff-btn="true"
+                        disabled={generatingDiffPdf}
+                        onClick={async () => {
+                          if (!selectedCommit) return
+                          setGeneratingDiffPdf(true)
+                          setLatexdiffResult(null)
+                          try {
+                            const res = await api.generateLatexdiff(repoId, selectedCommit.hash)
+                            setLatexdiffResult(res)
+                            onToast(
+                              'success',
+                              lang === 'en'
+                                ? `Generated revision diff PDF (${res.pages ?? '?'}p)`
+                                : `已生成红蓝修订对比 PDF（${res.pages ?? '?'} 页）`,
+                              `${selectedCommit.short_hash} → Working`,
+                            )
+                          } catch (err) {
+                            onToast(
+                              'error',
+                              lang === 'en' ? 'latexdiff PDF failed' : '生成 latexdiff PDF 失败',
+                              err instanceof Error ? err.message : undefined,
+                            )
+                          } finally {
+                            setGeneratingDiffPdf(false)
+                          }
+                        }}
+                        title={
+                          lang === 'en'
+                            ? 'Compile red/blue latexdiff PDF comparing this commit to current manuscript'
+                            : '以该历史版本为基线，一键编译带红删蓝增标记的 latexdiff 修订版 PDF'
+                        }
+                        className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-purple-500/45 bg-purple-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-purple-200 transition hover:bg-purple-500/25 disabled:opacity-50"
+                      >
+                        {generatingDiffPdf ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <FileDiff className="h-3.5 w-3.5" />
+                        )}
+                        {generatingDiffPdf
+                          ? lang === 'en'
+                            ? 'Compiling diff PDF...'
+                            : '正在编译修订 PDF...'
+                          : lang === 'en'
+                            ? 'Diff PDF (latexdiff)'
+                            : '修订版 PDF (latexdiff)'}
+                      </button>
+
                       {selectedFile && (
                         <button
                           type="button"
@@ -635,6 +691,42 @@ export function HistoryModal({
                       )}
                     </div>
                   </div>
+
+                  {/* latexdiff Revision PDF Result Bar */}
+                  {latexdiffResult && (
+                    <div
+                      data-history-latexdiff-result="true"
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-500/35 bg-purple-500/12 px-4 py-2 text-xs text-purple-100"
+                    >
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="font-medium">
+                          {lang === 'en'
+                            ? `Revision PDF ready (${latexdiffResult.short_hash} → Current · ${latexdiffResult.pages ?? '?'}p)`
+                            : `修订对比 PDF 已生成（${latexdiffResult.short_hash} → 当前版本 · ${latexdiffResult.pages ?? '?'} 页）`}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={latexdiffResult.pdf_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-purple-400/45 bg-purple-500/20 px-2.5 py-1 text-[11px] font-semibold text-purple-100 hover:bg-purple-500/30"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {lang === 'en' ? 'Preview PDF' : '预览 PDF'}
+                        </a>
+                        <a
+                          href={`${latexdiffResult.pdf_url}?download=true`}
+                          download={latexdiffResult.filename}
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Download className="h-3 w-3" />
+                          {lang === 'en' ? 'Download' : '下载 PDF'}
+                        </a>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Changed Files Bar */}
                   <div className="border-b border-[#262c36] bg-[#11161f] px-4 py-2">

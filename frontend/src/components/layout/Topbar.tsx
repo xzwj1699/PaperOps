@@ -13,7 +13,9 @@ import {
   Palette,
   PanelRight,
   RefreshCw,
+  RotateCcw,
   ScanSearch,
+  Settings2,
   Sparkles,
   Users,
 } from 'lucide-react'
@@ -60,6 +62,8 @@ interface TopbarProps {
   onTogglePdfPane: () => void
   onRunAudit: () => void
   onOpenGitSync: () => void
+  onOpenProjectSettings: () => void
+  onCleanRecompile: () => void
   onOpenHistory: () => void
   onOpenExport: () => void
   onOpenSummonReview: () => void
@@ -96,6 +100,8 @@ export function Topbar({
   onTogglePdfPane,
   onRunAudit,
   onOpenGitSync,
+  onOpenProjectSettings,
+  onCleanRecompile,
   onOpenHistory,
   onOpenExport,
   onOpenSummonReview,
@@ -532,6 +538,33 @@ export function Topbar({
                 <GitBranch className="h-3.5 w-3.5 text-[#47A141]" />
                 <span>{lang === 'en' ? 'Overleaf / Git Sync' : 'Overleaf / Git 同步'}</span>
               </button>
+              <button
+                type="button"
+                data-topbar-project-settings-btn="true"
+                onClick={() => {
+                  setMoreMenuOpen(false)
+                  onOpenProjectSettings()
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
+              >
+                <Settings2 className="h-3.5 w-3.5 text-amber-500" />
+                <span>{lang === 'en' ? 'Project & Compiler Settings' : '项目编译设置'}</span>
+              </button>
+              {canCompile && (
+                <button
+                  type="button"
+                  data-topbar-clean-recompile-btn="true"
+                  disabled={compiling}
+                  onClick={() => {
+                    setMoreMenuOpen(false)
+                    onCleanRecompile()
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-purple-500" />
+                  <span>{lang === 'en' ? 'Recompile from Scratch' : '清缓存从头重编'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={runningAudit}
