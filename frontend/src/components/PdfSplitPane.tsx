@@ -1,53 +1,31 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
   AlertCircle,
-  BookOpen,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Eye,
-  FileCode2,
   FileText,
-  GitPullRequest,
   Hammer,
   Loader2,
-  Moon,
-  Plus,
-  RefreshCw,
-  Send,
   SquareDashedMousePointer,
-  Sun,
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { CustomSelect } from './CustomSelect'
 import { useI18n } from '../i18n'
-import { useAppearance, type PdfEyeCareMode } from '../utils/themeManager'
+import { useAppearance } from '../utils/themeManager'
 import type {
   CommentKind,
   CreateIssuePayload,
   HighlightBox,
   InverseSyncTexBoxResponse,
 } from '../types'
+import { PdfPageCanvas, type DraftBox } from './pdf/PdfPageCanvas'
+import { PdfToolbar, type ZoomSetting } from './pdf/PdfToolbar'
+import { PdfAnnotatePopover } from './pdf/PdfAnnotatePopover'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
 
-type ZoomSetting = 'fit' | number
-
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 3.0
-const ZOOM_PRESETS = [0.75, 1, 1.25, 1.5, 2] as const
-
-interface DraftBox {
-  page: number
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-}
 
 interface PdfSplitPaneProps {
   repoId: string
@@ -70,329 +48,6 @@ interface PdfSplitPaneProps {
   onToast?: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
 }
 
-interface PdfPageCanvasProps {
-  pdfDoc: pdfjsLib.PDFDocumentProxy
-  pageNum: number
-  displayScale: number
-  committedRenderScale: number
-  baseWidth: number
-  baseHeight: number
-  shouldRender: boolean
-  annotateMode: boolean
-  eyeCareMode: PdfEyeCareMode
-  highlights: HighlightBox[]
-  highlightFading: boolean
-  draftBox: DraftBox | null
-  pinnedBox: HighlightBox | null
-  clickPt: { page: number; x: number; y: number } | null
-  registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void
-  registerCanvasEl: (pageNum: number, el: HTMLCanvasElement | null) => void
-  onMouseDownPage: (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => void
-  onDoubleClickPage: (pageNum: number, e: React.MouseEvent<HTMLDivElement>) => void
-}
-
-const PdfPageCanvas = memo(function PdfPageCanvas({
-  pdfDoc,
-  pageNum,
-  displayScale,
-  committedRenderScale,
-  baseWidth,
-  baseHeight,
-  shouldRender,
-  annotateMode,
-  eyeCareMode,
-  highlights,
-  highlightFading,
-  draftBox,
-  pinnedBox,
-  clickPt,
-  registerPageEl,
-  registerCanvasEl,
-  onMouseDownPage,
-  onDoubleClickPage,
-}: PdfPageCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const textLayerRef = useRef<HTMLDivElement | null>(null)
-  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
-  const textLayerTaskRef = useRef<pdfjsLib.TextLayer | null>(null)
-  const lastRenderedKeyRef = useRef<string>('')
-  const [pageBaseDims, setPageBaseDims] = useState<{ width: number; height: number } | null>(null)
-  const [hasPainted, setHasPainted] = useState(false)
-  const [renderedTextScale, setRenderedTextScale] = useState<number>(committedRenderScale)
-
-  const effBaseW = pageBaseDims?.width ?? baseWidth
-  const effBaseH = pageBaseDims?.height ?? baseHeight
-  const displayWidth = Math.max(120, Math.round(effBaseW * displayScale))
-  const displayHeight = Math.max(160, Math.round(effBaseH * displayScale))
-
-  // Only reset painted flag when the underlying PDF document itself changes
-  useEffect(() => {
-    setPageBaseDims(null)
-    setHasPainted(false)
-    lastRenderedKeyRef.current = ''
-    if (textLayerRef.current) {
-      textLayerRef.current.replaceChildren()
-    }
-  }, [pdfDoc])
-
-  // Double-buffered offscreen Retina rasterization + selectable PDF.js TextLayer
-  useEffect(() => {
-    if (!shouldRender) return
-    if (!canvasRef.current) return
-
-    const key = `${pdfDoc.fingerprints?.[0] ?? 'doc'}:${pageNum}:${committedRenderScale.toFixed(4)}`
-    if (lastRenderedKeyRef.current === key) return
-
-    let cancelled = false
-
-    const run = async () => {
-      try {
-        if (renderTaskRef.current) {
-          try {
-            renderTaskRef.current.cancel()
-          } catch {
-            // ignore
-          }
-          renderTaskRef.current = null
-        }
-        if (textLayerTaskRef.current) {
-          try {
-            textLayerTaskRef.current.cancel()
-          } catch {
-            // ignore
-          }
-          textLayerTaskRef.current = null
-        }
-
-        const page = await pdfDoc.getPage(pageNum)
-        if (cancelled) return
-
-        const baseVp = page.getViewport({ scale: 1 })
-        setPageBaseDims((prev) =>
-          prev &&
-          Math.abs(prev.width - baseVp.width) < 0.5 &&
-          Math.abs(prev.height - baseVp.height) < 0.5
-            ? prev
-            : { width: baseVp.width, height: baseVp.height },
-        )
-
-        const viewport = page.getViewport({ scale: committedRenderScale })
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
-        const targetW = Math.max(1, Math.floor(viewport.width * dpr))
-        const targetH = Math.max(1, Math.floor(viewport.height * dpr))
-
-        // Render completely into an offscreen buffer so the visible canvas NEVER blanks white
-        const offscreen = document.createElement('canvas')
-        offscreen.width = targetW
-        offscreen.height = targetH
-        const offCtx = offscreen.getContext('2d')
-        if (!offCtx) return
-        offCtx.fillStyle = '#ffffff'
-        offCtx.fillRect(0, 0, targetW, targetH)
-
-        const task = page.render({
-          canvas: offscreen,
-          canvasContext: offCtx,
-          viewport,
-          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-        })
-        renderTaskRef.current = task
-        await task.promise
-        if (cancelled) return
-
-        // Atomic synchronous swap: resize visible canvas and immediately blit completed bitmap
-        const visibleCanvas = canvasRef.current
-        if (visibleCanvas) {
-          visibleCanvas.width = targetW
-          visibleCanvas.height = targetH
-          const visCtx = visibleCanvas.getContext('2d')
-          if (visCtx) {
-            visCtx.drawImage(offscreen, 0, 0)
-          }
-        }
-        setHasPainted(true)
-
-        // Render native selectable PDF.js TextLayer over the rasterized page
-        const textLayerEl = textLayerRef.current
-        if (textLayerEl && !cancelled) {
-          const textContent = await page.getTextContent()
-          if (cancelled) return
-          textLayerEl.replaceChildren()
-          textLayerEl.style.setProperty('--total-scale-factor', String(committedRenderScale))
-          const textLayer = new pdfjsLib.TextLayer({
-            textContentSource: textContent,
-            container: textLayerEl,
-            viewport,
-          })
-          textLayerTaskRef.current = textLayer
-          await textLayer.render()
-          if (!cancelled) {
-            setRenderedTextScale(committedRenderScale)
-          }
-        }
-
-        if (!cancelled) {
-          lastRenderedKeyRef.current = key
-        }
-      } catch (err: unknown) {
-        const name = (err as { name?: string })?.name
-        if (!cancelled && name !== 'RenderingCancelledException' && name !== 'AbortException') {
-          // keep previously painted bitmap gracefully
-        }
-      }
-    }
-
-    void run()
-
-    return () => {
-      cancelled = true
-      if (renderTaskRef.current) {
-        try {
-          renderTaskRef.current.cancel()
-        } catch {
-          // ignore
-        }
-        renderTaskRef.current = null
-      }
-      if (textLayerTaskRef.current) {
-        try {
-          textLayerTaskRef.current.cancel()
-        } catch {
-          // ignore
-        }
-        textLayerTaskRef.current = null
-      }
-    }
-  }, [pdfDoc, pageNum, committedRenderScale, shouldRender])
-
-  const draftRect = useMemo(() => {
-    if (!draftBox || draftBox.page !== pageNum) return null
-    const x = Math.min(draftBox.x1, draftBox.x2)
-    const y = Math.min(draftBox.y1, draftBox.y2)
-    const w = Math.abs(draftBox.x2 - draftBox.x1)
-    const h = Math.abs(draftBox.y2 - draftBox.y1)
-    return { x, y, w, h }
-  }, [draftBox, pageNum])
-
-  const textInteractive = !annotateMode && !draftBox
-  const textScaleRatio =
-    renderedTextScale > 0 && Math.abs(displayScale - renderedTextScale) > 0.001
-      ? displayScale / renderedTextScale
-      : null
-
-  return (
-    <div
-      ref={(el) => registerPageEl(pageNum, el)}
-      data-pdf-page={pageNum}
-      onMouseDownCapture={(e) => {
-        if (e.altKey) onMouseDownPage(pageNum, e)
-      }}
-      onMouseDown={(e) => {
-        if (!e.altKey) onMouseDownPage(pageNum, e)
-      }}
-      onDoubleClick={(e) => onDoubleClickPage(pageNum, e)}
-      style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
-      className={`relative mx-auto shrink-0 overflow-hidden rounded bg-white shadow-xl ring-1 ring-[#262c36] ${
-        annotateMode ? 'cursor-crosshair select-none' : 'cursor-default'
-      }`}
-    >
-      <canvas
-        ref={(el) => {
-          canvasRef.current = el
-          registerCanvasEl(pageNum, el)
-        }}
-        data-pdf-canvas={pageNum}
-        data-pdf-eyecare={eyeCareMode}
-        className={`block h-full w-full transition-[filter] duration-200 ${
-          eyeCareMode === 'sepia'
-            ? 'paperops-pdf-eyecare-sepia'
-            : eyeCareMode === 'dark'
-              ? 'paperops-pdf-eyecare-dark'
-              : ''
-        }`}
-      />
-
-      {/* Native PDF.js Selectable TextLayer (GPU-scaled smoothly during divider drag) */}
-      <div
-        ref={textLayerRef}
-        data-pdf-text-layer={pageNum}
-        style={{
-          ['--total-scale-factor' as string]: renderedTextScale,
-          transform: textScaleRatio !== null ? `scale(${textScaleRatio})` : undefined,
-        }}
-        className={`paperops-text-layer z-10 ${
-          textInteractive ? 'pointer-events-auto select-text' : 'pointer-events-none select-none'
-        }`}
-      />
-
-      {/* Subtle page number watermark ONLY before first paint (never flickers on resize) */}
-      {!hasPainted && (
-        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-[#11161f] text-xs text-[#6e7681]">
-          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-sky-400" />
-          P.{pageNum}
-        </div>
-      )}
-
-      {/* Forward SyncTeX Amber Highlight Overlays (auto-fades smoothly like Overleaf) */}
-      {highlights.map((box, idx) => (
-        <div
-          key={`${box.page}-${idx}-${box.x}-${box.y}`}
-          data-synctex-highlight="true"
-          data-synctex-page={pageNum}
-          style={{
-            left: `${box.x * displayScale}px`,
-            top: `${box.y * displayScale}px`,
-            width: `${Math.max(14, box.width * displayScale)}px`,
-            height: `${Math.max(11, box.height * displayScale)}px`,
-          }}
-          className={`pointer-events-none absolute z-20 rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)] transition-opacity duration-700 ease-out ${
-            highlightFading ? 'opacity-0' : 'opacity-100'
-          }`}
-        />
-      ))}
-
-      {/* Live Dragging Dashed Sky-Blue Box */}
-      {draftRect && (
-        <div
-          data-synctex-draft-box="true"
-          style={{
-            left: `${draftRect.x * displayScale}px`,
-            top: `${draftRect.y * displayScale}px`,
-            width: `${Math.max(2, draftRect.w * displayScale)}px`,
-            height: `${Math.max(2, draftRect.h * displayScale)}px`,
-          }}
-          className="pointer-events-none absolute z-20 rounded-sm border-2 border-dashed border-sky-400 bg-sky-400/15"
-        />
-      )}
-
-      {/* Pinned Sky-Blue Box while Popover is Open */}
-      {pinnedBox && pinnedBox.page === pageNum && (
-        <div
-          data-synctex-inverse-box="true"
-          style={{
-            left: `${pinnedBox.x * displayScale}px`,
-            top: `${pinnedBox.y * displayScale}px`,
-            width: `${Math.max(14, pinnedBox.width * displayScale)}px`,
-            height: `${Math.max(11, pinnedBox.height * displayScale)}px`,
-          }}
-          className="pointer-events-none absolute z-20 rounded-sm border-2 border-sky-400 bg-sky-400/18 shadow-[0_0_14px_rgba(56,189,248,0.4)]"
-        />
-      )}
-
-      {/* Single-Click Marker Dot */}
-      {clickPt && clickPt.page === pageNum && (
-        <div
-          style={{
-            left: `${clickPt.x * displayScale - 4}px`,
-            top: `${clickPt.y * displayScale - 4}px`,
-          }}
-          className="pointer-events-none absolute z-20 h-2 w-2 rounded-full bg-sky-400 ring-4 ring-sky-400/35"
-        />
-      )}
-    </div>
-  )
-})
-
 export function PdfSplitPane({
   repoId,
   pdfAvailable,
@@ -413,7 +68,7 @@ export function PdfSplitPane({
   onEditSource,
   onToast,
 }: PdfSplitPaneProps) {
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const { settings: appearance, cyclePdfEyeCare } = useAppearance()
   const eyeCareMode = appearance.pdfEyeCare
 
@@ -1350,168 +1005,24 @@ export function PdfSplitPane({
   return (
     <div className="flex h-full min-w-0 flex-col border-l border-[#262c36] bg-[#0b0f15]">
       {/* PDF Toolbar Header */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#262c36] bg-[#161b22] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            data-pdf-page-badge="true"
-            className="inline-flex items-center gap-1.5 rounded-md border border-purple-500/35 bg-purple-500/15 px-2 py-0.5 text-[11px] font-semibold text-purple-200"
-          >
-            <FileText className="h-3 w-3 text-purple-300" />
-            {pageBadgeText}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1">
-          {/* Prev / Input / Next */}
-          <div className="flex items-center rounded-md border border-[#30363d] bg-[#0d1117] p-0.5">
-            <button
-              type="button"
-              disabled={pdfPage <= 1}
-              onClick={() => jumpExplicitPage(pdfPage - 1)}
-              title={t('pdf.prev')}
-              className="rounded p-1 text-[#c9d1d9] hover:bg-[#21262d] disabled:opacity-35"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <input
-              type="number"
-              min={1}
-              max={effectiveTotalPages ?? undefined}
-              value={pageInput}
-              onChange={(e) => setPageInput(e.target.value)}
-              onBlur={commitPageInput}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitPageInput()
-              }}
-              aria-label="Page number"
-              className="w-10 bg-transparent text-center font-mono text-[11px] text-[#e6edf3] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-            />
-            <button
-              type="button"
-              disabled={effectiveTotalPages != null && pdfPage >= effectiveTotalPages}
-              onClick={() => jumpExplicitPage(pdfPage + 1)}
-              title={t('pdf.next')}
-              className="rounded p-1 text-[#c9d1d9] hover:bg-[#21262d] disabled:opacity-35"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* Zoom selector (presets + live custom pinch percentage) */}
-          {(() => {
-            const matchedPreset =
-              zoom !== 'fit'
-                ? ZOOM_PRESETS.find((p) => Math.abs(p - zoom) < 0.005)
-                : undefined
-            const selectValue =
-              zoom === 'fit'
-                ? 'fit'
-                : matchedPreset !== undefined
-                  ? String(matchedPreset)
-                  : String(zoom)
-            const isCustomZoom = zoom !== 'fit' && matchedPreset === undefined
-            const zoomOptions = [
-              { value: 'fit', label: t('pdf.fitWidth') },
-              ...(isCustomZoom
-                ? [{ value: String(zoom), label: `${Math.round(zoom * 100)}%` }]
-                : []),
-              ...ZOOM_PRESETS.map((preset) => ({
-                value: String(preset),
-                label: `${Math.round(preset * 100)}%`,
-              })),
-            ]
-            return (
-              <CustomSelect
-                value={selectValue}
-                onChange={handleSelectZoom}
-                options={zoomOptions}
-                size="xs"
-                className="w-[88px] shrink-0"
-                menuMinWidth={106}
-                dataTestId="pdf-zoom-select"
-                ariaLabel="PDF Zoom"
-                triggerDataAttrs={{
-                  'data-pdf-zoom-select': 'true',
-                  'data-pdf-zoom': zoom === 'fit' ? 'fit' : String(Math.round(zoom * 100)),
-                }}
-              />
-            )
-          })()}
-
-          {/* PDF Eye-Care Reading Mode Cycle (原纸 -> 护眼 -> 暗色) */}
-          <button
-            type="button"
-            data-pdf-eyecare-btn="true"
-            data-pdf-eyecare-mode={eyeCareMode}
-            onClick={cyclePdfEyeCare}
-            title={t('appearance.pdfEyeCare')}
-            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-              eyeCareMode === 'sepia'
-                ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                : eyeCareMode === 'dark'
-                  ? 'border-indigo-500/45 bg-indigo-500/15 text-indigo-200'
-                  : 'border-[#30363d] bg-[#0d1117] text-[#c9d1d9] hover:border-sky-500/40'
-            }`}
-          >
-            {eyeCareMode === 'sepia' ? (
-              <Eye className="h-3 w-3 text-amber-400" />
-            ) : eyeCareMode === 'dark' ? (
-              <Moon className="h-3 w-3 text-indigo-400" />
-            ) : (
-              <Sun className="h-3 w-3 text-[#8b949e]" />
-            )}
-            <span>
-              {eyeCareMode === 'sepia'
-                ? t('appearance.pdfSepia')
-                : eyeCareMode === 'dark'
-                  ? t('appearance.pdfDark')
-                  : t('appearance.pdfPaper')}
-            </span>
-          </button>
-
-          {/* Drag-to-Draw-Box Commenting Toggle */}
-          {pdfAvailable && (
-            <button
-              type="button"
-              data-pdf-annotate-btn="true"
-              data-annotate-active={annotateMode ? 'true' : 'false'}
-              onClick={() => setAnnotateMode((v) => !v)}
-              title={t('pdf.annotateHint')}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                annotateMode
-                  ? 'border-sky-400/70 bg-sky-500/20 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.22)]'
-                  : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-sky-500/50 hover:text-sky-200'
-              }`}
-            >
-              <SquareDashedMousePointer className="h-3 w-3" />
-              {t('pdf.annotate')}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            title={t('pdf.refresh')}
-            aria-label={t('pdf.refresh')}
-            className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#21262d] p-1.5 text-[#c9d1d9] hover:bg-[#2a313c]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </button>
-
-          {pdfAvailable && (
-            <a
-              href={pdfSrc}
-              download="paper.pdf"
-              data-pdf-download-btn="true"
-              title={lang === 'en' ? 'Download PDF' : '下载 PDF'}
-              aria-label={lang === 'en' ? 'Download PDF' : '下载 PDF'}
-              className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#21262d] p-1.5 text-[#c9d1d9] hover:border-emerald-500/50 hover:bg-[#2a313c] hover:text-emerald-300"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </a>
-          )}
-        </div>
-      </div>
+      <PdfToolbar
+        pdfAvailable={pdfAvailable}
+        pdfPage={pdfPage}
+        effectiveTotalPages={effectiveTotalPages}
+        pageBadgeText={pageBadgeText}
+        pageInput={pageInput}
+        zoom={zoom}
+        eyeCareMode={eyeCareMode}
+        annotateMode={annotateMode}
+        pdfSrc={pdfSrc}
+        onPageInputChange={setPageInput}
+        onCommitPageInput={commitPageInput}
+        onJumpPage={jumpExplicitPage}
+        onSelectZoom={handleSelectZoom}
+        onCycleEyeCare={cyclePdfEyeCare}
+        onToggleAnnotate={() => setAnnotateMode((v) => !v)}
+        onRefresh={onRefresh}
+      />
 
       {/* Box Comment Mode Tip Bar */}
       {annotateMode && pdfAvailable && (
@@ -1629,220 +1140,27 @@ export function PdfSplitPane({
               )}
             </div>
 
-            {/* Antigravity-Style Compact Floating Comment Card (Clamped Inside Pane Viewport) */}
+            {/* Floating SyncTeX Box-Annotation Card */}
             {popoverOpen && (
-              <div
-                data-synctex-popover="true"
-                style={
-                  popoverCoords
-                    ? {
-                        ...(popoverCoords.top !== undefined
-                          ? { top: `${popoverCoords.top}px` }
-                          : {}),
-                        ...(popoverCoords.bottom !== undefined
-                          ? { bottom: `${popoverCoords.bottom}px` }
-                          : {}),
-                        left: `${popoverCoords.left}px`,
-                      }
-                    : { bottom: '12px', left: '12px', right: '12px' }
-                }
-                className="absolute z-30 max-h-[calc(100%-24px)] w-[min(390px,calc(100%-24px))] overflow-y-auto rounded-xl border border-sky-500/50 bg-[#161b22]/98 p-3 shadow-2xl backdrop-blur"
-              >
-                {/* Compact Header */}
-                <div className="flex items-center justify-between gap-2 border-b border-[#262c36] pb-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    {resolvedRangeLabel ? (
-                      <span className="truncate rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-200">
-                        {resolvedRangeLabel}
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1 text-xs font-semibold text-sky-200">
-                        <SquareDashedMousePointer className="h-3.5 w-3.5 text-sky-400" />
-                        {t('pdf.popoverTitle')}
-                      </span>
-                    )}
-                    {inverseResult?.matched_by === 'text_fallback' && (
-                      <span
-                        data-synctex-matched-by="text_fallback"
-                        className="shrink-0 whitespace-nowrap rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
-                      >
-                        {t('pdf.textMatchBadge')}
-                      </span>
-                    )}
-                    {inverseResult?.section_title && (
-                      <span className="inline-flex items-center gap-1 truncate rounded bg-[#0d1117] px-1.5 py-0.5 text-[10px] text-[#8b949e]">
-                        <BookOpen className="h-2.5 w-2.5 text-sky-400" />
-                        {inverseResult.section_title}
-                      </span>
-                    )}
-                    {inverseResult?.found && inverseResult.file && onEditSource && (
-                      <button
-                        type="button"
-                        data-synctex-edit-source="true"
-                        onClick={() => {
-                          const targetFile = inverseResult.file!
-                          const targetLine = inverseResult.line_start ?? 1
-                          closePopover()
-                          onEditSource(targetFile, targetLine)
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
-                      >
-                        <FileCode2 className="h-2.5 w-2.5 text-emerald-300" />
-                        {t('pdf.editSource')}
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={closePopover}
-                    className="shrink-0 rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                {inverseLoading ? (
-                  <div className="flex items-center gap-2 py-3.5 text-xs text-[#8b949e]">
-                    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-                    {t('pdf.locating')}
-                  </div>
-                ) : inverseError ? (
-                  <div className="mt-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                    {inverseError}
-                  </div>
-                ) : !inverseResult?.found || !inverseResult.file ? (
-                  <div
-                    data-synctex-reason={inverseResult?.reason ?? 'outside_repo'}
-                    className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-                  >
-                    <p className="leading-relaxed">
-                      {inverseResult?.reason === 'no_synctex'
-                        ? t('pdf.noSynctexHint')
-                        : t('pdf.notFound')}
-                    </p>
-                    {inverseResult?.reason === 'no_synctex' && (
-                      <button
-                        type="button"
-                        disabled={compiling}
-                        onClick={() => {
-                          closePopover()
-                          onCompile()
-                        }}
-                        className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-500/45 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
-                      >
-                        <Hammer className="h-3 w-3" />
-                        {t('topbar.compile')}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="mt-2 space-y-2">
-                    {/* Optional Cropped Region Thumbnail (when dragged > 36px tall) */}
-                    {cropDataUrl && (
-                      <div className="overflow-hidden rounded-md border border-[#262c36] bg-white p-1">
-                        <img
-                          src={cropDataUrl}
-                          alt="Selected PDF region"
-                          data-synctex-crop-preview="true"
-                          className="mx-auto max-h-20 w-auto object-contain"
-                        />
-                      </div>
-                    )}
-
-                    {/* Collapsible 2-Line LaTeX Snippet */}
-                    {inverseResult.snippet && (
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => setShowSnippet((s) => !s)}
-                          className="inline-flex items-center gap-1 text-[10px] text-[#8b949e] hover:text-[#c9d1d9]"
-                        >
-                          {showSnippet ? (
-                            <ChevronDown className="h-3 w-3" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3" />
-                          )}
-                          {t('pdf.snippetToggle')}
-                        </button>
-                        {showSnippet && (
-                          <pre className="mt-1 line-clamp-2 overflow-hidden rounded border border-[#262c36] bg-[#0d1117] px-2 py-1 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[#c9d1d9]">
-                            {inverseResult.snippet}
-                          </pre>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Single Autofocused Textarea (Cmd/Ctrl+Enter -> Send to @Agent!) */}
-                    <textarea
-                      ref={textareaRef}
-                      rows={2}
-                      value={noteBody}
-                      onChange={(e) => setNoteBody(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (
-                          (e.metaKey || e.ctrlKey) &&
-                          e.key === 'Enter' &&
-                          noteBody.trim() &&
-                          creatingAction === null
-                        ) {
-                          e.preventDefault()
-                          void handleSubmitAnnotation('agent')
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault()
-                          closePopover()
-                        }
-                      }}
-                      placeholder={t('pdf.boxPlaceholder')}
-                      className="w-full resize-none rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#6e7681] focus:border-sky-500 focus:outline-none"
-                    />
-
-                    {/* 3 Crisp Compact Action Buttons */}
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!noteBody.trim() || creatingAction !== null}
-                        onClick={() => void handleSubmitAnnotation('issue')}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2 py-1 text-[11px] font-medium text-[#c9d1d9] hover:bg-[#2a313c] disabled:opacity-40"
-                      >
-                        {creatingAction === 'issue' ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Plus className="h-3 w-3 text-[#8b949e]" />
-                        )}
-                        {t('pdf.saveIssueOnly')}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={!noteBody.trim() || creatingAction !== null}
-                        onClick={() => void handleSubmitAnnotation('pr')}
-                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
-                      >
-                        {creatingAction === 'pr' ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <GitPullRequest className="h-3 w-3 text-emerald-300" />
-                        )}
-                        {t('pdf.requestPr')}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={!noteBody.trim() || creatingAction !== null}
-                        onClick={() => void handleSubmitAnnotation('agent')}
-                        className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
-                      >
-                        {creatingAction === 'agent' ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Send className="h-3 w-3" />
-                        )}
-                        {t('pdf.sendToAgent')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <PdfAnnotatePopover
+                popoverCoords={popoverCoords}
+                resolvedRangeLabel={resolvedRangeLabel}
+                inverseLoading={inverseLoading}
+                inverseError={inverseError}
+                inverseResult={inverseResult}
+                cropDataUrl={cropDataUrl}
+                showSnippet={showSnippet}
+                noteBody={noteBody}
+                creatingAction={creatingAction}
+                compiling={compiling}
+                textareaRef={textareaRef}
+                onToggleSnippet={() => setShowSnippet((s) => !s)}
+                onNoteBodyChange={setNoteBody}
+                onSubmit={handleSubmitAnnotation}
+                onClose={closePopover}
+                onCompile={onCompile}
+                onEditSource={onEditSource}
+              />
             )}
             {/* Drag shield overlay in PDF.js mode too so resize drags stay 60fps */}
             {isDragging && <div className="absolute inset-0 z-40 cursor-col-resize bg-transparent" />}

@@ -1,22 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowUpRight,
-  BookOpen,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleDot,
-  Clock,
-  FileSearch,
   GitMerge,
-  GitPullRequest,
   Loader2,
-  MessageSquare,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   SquareDashedMousePointer,
@@ -24,13 +10,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { IssueStatusBadge, PRStatusBadge, SeverityBadge, SourceBadge } from '../components/Badge'
-import { ChangeReceiptCard } from '../components/ChangeReceiptCard'
-import { CommentThread } from '../components/CommentThread'
-import { ContextSnippetBox } from '../components/ContextSnippetBox'
 import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect'
-import { InlinePrCard } from '../components/InlinePrCard'
-import { MarkdownBody } from '../components/MarkdownBody'
 import { NewDiscussionModal } from '../components/NewDiscussionModal'
 import { useI18n } from '../i18n'
 import type {
@@ -50,26 +30,18 @@ import type {
   StyleRule,
 } from '../types'
 import { getIssueKind } from '../utils/issueKind'
+import { AppliedHistoryFeed } from './issues/AppliedHistoryFeed'
+import { DiscussionDetailView } from './issues/DiscussionDetailView'
+import { DiscussionRow } from './issues/DiscussionRow'
+import {
+  type DiscussionItem,
+  type DiscussionStatusFilter,
+  NON_AI_SOURCES,
+  PR_STATUS_ORDER,
+  type ThreadSourceFilter,
+} from './issues/types'
 
-type ThreadSourceFilter = 'all' | 'user' | 'ai' | 'external'
-export type DiscussionStatusFilter = 'active' | 'pr_ready' | 'applied' | 'closed' | 'all'
-
-type DiscussionItem =
-  | {
-      kind: 'issue'
-      key: string
-      issue: Issue
-      chronologicalPrs: PRProposal[]
-      openPr: PRProposal | null
-      appliedPr: PRProposal | null
-      linkedChanges: ChangeReceipt[]
-    }
-  | {
-      kind: 'standalone_pr'
-      key: string
-      pr: PRProposal
-      linkedChanges: ChangeReceipt[]
-    }
+export type { DiscussionStatusFilter }
 
 interface IssuesViewProps {
   repoId: string
@@ -123,46 +95,6 @@ interface IssuesViewProps {
     page: number | null | undefined,
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
   ) => void
-}
-
-const NON_AI_SOURCES = new Set(['user', 'external', 'audit', 'bib', 'anon'])
-
-const PR_STATUS_ORDER: Record<PRProposal['status'], number> = {
-  rejected: 0,
-  reverted: 1,
-  applied: 2,
-  open: 3,
-}
-
-function ThreadStatusIcon({ status }: { status: IssueStatus }) {
-  if (status === 'pr_ready') {
-    return <GitPullRequest className="h-4 w-4 shrink-0 text-indigo-400" />
-  }
-  if (status === 'resolved') {
-    return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-  }
-  if (status === 'dismissed') {
-    return <XCircle className="h-4 w-4 shrink-0 text-[#6e7681]" />
-  }
-  return <CircleDot className="h-4 w-4 shrink-0 text-emerald-400" />
-}
-
-function StandalonePrStatusIcon({ status }: { status: PRProposal['status'] }) {
-  if (status === 'open') {
-    return <GitPullRequest className="h-4 w-4 shrink-0 text-emerald-400" />
-  }
-  if (status === 'applied') {
-    return <CheckCircle2 className="h-4 w-4 shrink-0 text-purple-400" />
-  }
-  return <XCircle className="h-4 w-4 shrink-0 text-[#6e7681]" />
-}
-
-function getStandalonePrTitle(pr: PRProposal, lang: 'zh' | 'en'): string {
-  const raw = (pr.options[0]?.title ?? '').trim()
-  if (raw) {
-    return raw.replace(/^Plan\s+[A-Z]\s*[:：\-—–]\s*/i, '').trim() || raw
-  }
-  return lang === 'en' ? `Proposal for ${pr.file}` : `修改提案 · ${pr.file}`
 }
 
 export function IssuesView({
@@ -425,7 +357,6 @@ export function IssuesView({
           if (item.pr.status === 'open') return false
         }
       } else if (statusFilter === 'applied') {
-        // Rendered by dedicated applied feed below
         return false
       }
 
@@ -830,820 +761,55 @@ export function IssuesView({
     }
   }
 
-  // =========================================================================
   // View B: Dedicated Detail Page (Issue Thread OR Standalone PR)
-  // =========================================================================
   if (activeIssue || activeStandalonePr) {
-    const activeKey = activeIssue ? activeIssue.id : `pr:${activeStandalonePr!.id}`
-    const currentIdx = filteredItems.findIndex((i) => i.key === activeKey)
-    const hasPrev =
-      filteredItems.length > 0 && (currentIdx > 0 || (currentIdx === -1 && filteredItems.length > 0))
-    const hasNext =
-      filteredItems.length > 0 &&
-      ((currentIdx >= 0 && currentIdx < filteredItems.length - 1) ||
-        (currentIdx === -1 && filteredItems.length > 0))
-
-    const stepPrev = () => {
-      if (filteredItems.length === 0) return
-      if (currentIdx > 0) openItemDetail(filteredItems[currentIdx - 1])
-      else if (currentIdx === -1) openItemDetail(filteredItems[0])
-    }
-
-    const stepNext = () => {
-      if (filteredItems.length === 0) return
-      if (currentIdx >= 0 && currentIdx < filteredItems.length - 1) {
-        openItemDetail(filteredItems[currentIdx + 1])
-      } else if (currentIdx === -1) {
-        openItemDetail(filteredItems[0])
-      }
-    }
-
-    if (activeIssue) {
-      const ctx = contextMap[activeIssue.id]
-      const chronologicalPrs = chronologicalPrsByIssueId.get(activeIssue.id) ?? []
-      const openPrs = chronologicalPrs.filter((p) => p.status === 'open')
-      const nonOpenPrs = chronologicalPrs.filter((p) => p.status !== 'open')
-      const hasMultipleOpenPrs = openPrs.length > 1
-      const latestOpenPr = openPrs.length > 0 ? openPrs[openPrs.length - 1] : null
-      const latestAppliedPr =
-        [...chronologicalPrs].reverse().find((p) => p.status === 'applied') ?? null
-      const defaultActivePr = latestOpenPr ?? latestAppliedPr
-      const manualPrId = viewedPrIdByIssue[activeIssue.id]
-      const manualPr = manualPrId
-        ? chronologicalPrs.find((p) => p.id === manualPrId) ?? null
-        : null
-      const displayedPr =
-        manualPr ??
-        defaultActivePr ??
-        (chronologicalPrs.length > 0 ? chronologicalPrs[chronologicalPrs.length - 1] : null)
-      const hasOnlyPastPrs = chronologicalPrs.length > 0 && !defaultActivePr
-      const showPastPrs = Boolean(expandedPastPrsByIssue[activeIssue.id])
-      const linkedChanges = changesByIssueId.get(activeIssue.id) ?? []
-      const isBusy = busyId === activeIssue.id
-
-      const trimmedRationale = (activeIssue.rationale ?? '').trim()
-      const trimmedTitle = (activeIssue.title ?? '').trim()
-      const showDescription = Boolean(trimmedRationale && trimmedRationale !== trimmedTitle)
-
-      return (
-        <div
-          data-threads-view="true"
-          data-issue-detail={activeIssue.id}
-          className="flex h-full flex-col"
-        >
-          {/* Top Detail Action & Navigation Bar */}
-          <div
-            data-issue-detail-header="true"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--po-border)] bg-[var(--po-bg-surface)] px-6 py-2.5"
-          >
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                data-issue-back-btn="true"
-                onClick={() => setActiveSelection(null)}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5 text-[var(--po-text-muted)]" />
-                {t('threads.backToList')}
-              </button>
-
-              {filteredItems.length > 0 && (
-                <div className="flex items-center gap-1 border-l border-[var(--po-border)] pl-2">
-                  <button
-                    type="button"
-                    data-issue-prev-btn="true"
-                    disabled={!hasPrev}
-                    onClick={stepPrev}
-                    title={t('threads.prev')}
-                    className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">{t('threads.prev')}</span>
-                  </button>
-
-                  <span
-                    data-issue-position="true"
-                    className="px-1.5 font-mono text-[11px] text-[var(--po-text-muted)]"
-                  >
-                    {currentIdx >= 0
-                      ? `${currentIdx + 1} / ${filteredItems.length}`
-                      : `— / ${filteredItems.length}`}
-                  </span>
-
-                  <button
-                    type="button"
-                    data-issue-next-btn="true"
-                    disabled={!hasNext}
-                    onClick={stepNext}
-                    title={t('threads.next')}
-                    className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                  >
-                    <span className="hidden sm:inline">{t('threads.next')}</span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {activeIssue.file && (
-                <button
-                  type="button"
-                  data-issue-detail-locate-pdf="true"
-                  onClick={() =>
-                    void loadContextForTarget(
-                      activeIssue.id,
-                      activeIssue.file,
-                      activeIssue.line_start,
-                      activeIssue.line_end,
-                      true,
-                      true,
-                    )
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/35 bg-purple-500/12 px-2.5 py-1 text-[11px] font-medium text-purple-200 transition hover:bg-purple-500/22"
-                >
-                  <FileSearch className="h-3 w-3 text-purple-300" />
-                  {t('overview.locatePdf')}
-                </button>
-              )}
-
-              {activeIssue.status !== 'resolved' ? (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleStatus(activeIssue.id, 'resolved')}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-500/22 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-3 w-3" />
-                  {t('issues.resolve')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleStatus(activeIssue.id, 'open')}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  {t('issues.reopen')}
-                </button>
-              )}
-
-              {activeIssue.status !== 'dismissed' ? (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleStatus(activeIssue.id, 'dismissed')}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-muted)] transition hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
-                >
-                  <XCircle className="h-3 w-3" />
-                  {t('issues.dismiss')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleStatus(activeIssue.id, 'open')}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  {t('issues.reopen')}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Dedicated Full-Width Detail Content */}
-          <div ref={detailScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-            <div className="space-y-4">
-              {/* Thread Header */}
-              <div className="space-y-2.5 border-b border-[var(--po-border)] pb-4">
-                <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5">
-                    <ThreadStatusIcon status={activeIssue.status} />
-                  </span>
-                  <h2 className="min-w-0 flex-1 text-[15px] font-semibold leading-snug text-[#e6edf3]">
-                    {activeIssue.title}
-                  </h2>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pl-6.5 text-[11px]">
-                  <IssueStatusBadge status={activeIssue.status} />
-                  <SeverityBadge severity={activeIssue.severity} />
-                  <SourceBadge source={activeIssue.source} />
-                  <span className="rounded bg-[#161b22] px-1.5 py-0.5 font-mono text-[#c9d1d9] ring-1 ring-[#262c36]">
-                    {activeIssue.file
-                      ? `${activeIssue.file}${
-                          activeIssue.line_start > 0
-                            ? `:${activeIssue.line_start}${
-                                activeIssue.line_end > activeIssue.line_start
-                                  ? `-${activeIssue.line_end}`
-                                  : ''
-                              }`
-                            : ''
-                        }`
-                      : lang === 'en'
-                        ? 'Whole Paper'
-                        : '整篇论文'}
-                  </span>
-                  {ctx?.section_title && (
-                    <span className="inline-flex items-center gap-1 rounded bg-[#161b22] px-1.5 py-0.5 text-[10px] text-[#8b949e] ring-1 ring-[#262c36]">
-                      <BookOpen className="h-2.5 w-2.5 text-sky-400" />
-                      {ctx.section_title}
-                    </span>
-                  )}
-                  {activeIssue.rule_id && (
-                    <span className="font-mono text-[10px] text-[#6e7681]">
-                      #{activeIssue.rule_id}
-                    </span>
-                  )}
-                </div>
-
-                {showDescription && (
-                  <div className="pl-6.5 pt-1">
-                    <MarkdownBody
-                      content={trimmedRationale}
-                      repoId={repoId}
-                      compact
-                      className="text-[#c9d1d9]"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 1. Target Source Snippet (only shown for file-anchored issues) */}
-              {activeIssue.file && (
-                <ContextSnippetBox
-                  context={ctx}
-                  loading={Boolean(contextLoading[activeIssue.id])}
-                  error={contextError[activeIssue.id] ?? null}
-                  fallbackFile={activeIssue.file}
-                  fallbackLineStart={activeIssue.line_start}
-                  fallbackSnippet={activeIssue.snippet}
-                  metaRight={`ID: ${activeIssue.id}`}
-                  onJumpToPdf={(page) =>
-                    onJumpToPdf(page, {
-                      openPane: true,
-                      label: `${activeIssue.file}:${activeIssue.line_start}`,
-                      highlightBoxes: ctx?.highlight_boxes ?? [],
-                    })
-                  }
-                />
-              )}
-
-              {/* 2. Unified Continuous Conversation */}
-              <CommentThread
-                repoId={repoId}
-                targetType="issue"
-                targetId={activeIssue.id}
-                agentStatus={agentStatus}
-                workspaceMutatedNonce={workspaceMutatedNonce}
-                onOpenPR={onOpenPR}
-                onCommentsMutated={onCommentsMutated}
-                onAgentAnswered={onAgentAnswered}
-                onLinkedPrSeen={onLinkedPrSeen}
-                onToast={onToast}
-              />
-
-              {/* 3. Proposals: stack parallel open PRs cleanly, or show versioned single slot */}
-              {hasMultipleOpenPrs ? (
-                <div className="space-y-3" data-parallel-open-prs="true">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.08] px-3.5 py-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-indigo-200">
-                      <GitPullRequest className="h-3.5 w-3.5 text-indigo-300" />
-                      <span>
-                        {lang === 'en'
-                          ? `${openPrs.length} parallel proposals ready to review`
-                          : `共 ${openPrs.length} 个并行待批提案`}
-                      </span>
-                    </div>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        disabled={batchBusy !== null}
-                        onClick={() => void onBatchApplyPRs(openPrs.map((p) => p.id), 'plan_a')}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        <GitMerge className="h-3 w-3" />
-                        {lang === 'en' ? 'Apply All' : '一键全部应用'}
-                      </button>
-                    )}
-                  </div>
-                  {openPrs.map((openPr) => (
-                    <InlinePrCard
-                      key={openPr.id}
-                      pr={openPr}
-                      repoId={repoId}
-                      canEdit={canEdit}
-                      onOpenPR={onOpenPR}
-                      onApplyPR={onApplyPR}
-                      onRejectPR={onRejectPR}
-                      onRevertPR={onRevertPR}
-                      onSaveDistilledRule={onSaveDistilledRule}
-                    />
-                  ))}
-                  {nonOpenPrs.length > 0 && (
-                    <div className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedPastPrsByIssue((prev) => ({
-                            ...prev,
-                            [activeIssue.id]: !prev[activeIssue.id],
-                          }))
-                        }
-                        className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-xs font-medium text-[var(--po-text-muted)] transition hover:text-[var(--po-text-primary)]"
-                      >
-                        {showPastPrs ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
-                        <span>{t('pr.pastProposals', { n: nonOpenPrs.length })}</span>
-                      </button>
-                      {showPastPrs && (
-                        <div className="space-y-3 border-t border-[var(--po-border)] p-3">
-                          {nonOpenPrs.map((pastPr) => (
-                            <InlinePrCard
-                              key={pastPr.id}
-                              pr={pastPr}
-                              repoId={repoId}
-                              canEdit={canEdit}
-                              onOpenPR={onOpenPR}
-                              onApplyPR={onApplyPR}
-                              onRejectPR={onRejectPR}
-                              onRevertPR={onRevertPR}
-                              onSaveDistilledRule={onSaveDistilledRule}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                displayedPr &&
-                (hasOnlyPastPrs ? (() => {
-                  const supMatch = (displayedPr.reject_reason ?? '').match(
-                    /#(pr_[A-Za-z0-9_-]+)/,
-                  )
-                  const supersedingPrId = supMatch ? supMatch[1] : null
-                  return (
-                    <div
-                      data-collapsed-rejected-prs="true"
-                      className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedPastPrsByIssue((prev) => ({
-                              ...prev,
-                              [activeIssue.id]: !prev[activeIssue.id],
-                            }))
-                          }
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-[var(--po-text-muted)] transition hover:text-[var(--po-text-primary)]"
-                        >
-                          {showPastPrs ? (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t('pr.pastProposals', { n: chronologicalPrs.length })}</span>
-                          <span className="font-mono text-[10px] opacity-80">
-                            #{displayedPr.id}
-                          </span>
-                          {supersedingPrId && (
-                            <span className="truncate text-[11px] text-amber-200">
-                              ·{' '}
-                              {lang === 'en'
-                                ? `Superseded by #${supersedingPrId}`
-                                : `已合并至新提案 #${supersedingPrId}`}
-                            </span>
-                          )}
-                        </button>
-
-                        {supersedingPrId && (
-                          <button
-                            type="button"
-                            data-collapsed-jump-superseding={supersedingPrId}
-                            onClick={() => onOpenPR(supersedingPrId)}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
-                          >
-                            {lang === 'en'
-                              ? `Open #${supersedingPrId}`
-                              : `查看新提案 #${supersedingPrId}`}
-                            <ArrowUpRight className="h-3 w-3" />
-                          </button>
-                        )}
-                      </div>
-                      {showPastPrs && (
-                        <div className="border-t border-[var(--po-border)] p-3">
-                          <InlinePrCard
-                            pr={displayedPr}
-                            repoId={repoId}
-                            canEdit={canEdit}
-                            allVersions={chronologicalPrs}
-                            onSelectVersion={(prId) =>
-                              setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
-                            }
-                            onOpenPR={onOpenPR}
-                            onApplyPR={onApplyPR}
-                            onRejectPR={onRejectPR}
-                            onRevertPR={onRevertPR}
-                            onSaveDistilledRule={onSaveDistilledRule}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )
-                })() : (
-                  <InlinePrCard
-                    pr={displayedPr}
-                    repoId={repoId}
-                    canEdit={canEdit}
-                    allVersions={chronologicalPrs}
-                    onSelectVersion={(prId) =>
-                      setViewedPrIdByIssue((prev) => ({ ...prev, [activeIssue.id]: prId }))
-                    }
-                    onOpenPR={onOpenPR}
-                    onApplyPR={onApplyPR}
-                    onRejectPR={onRejectPR}
-                    onRevertPR={onRevertPR}
-                    onSaveDistilledRule={onSaveDistilledRule}
-                  />
-                ))
-              )}
-
-              {/* 4. Direct Applied Change Receipts */}
-              {linkedChanges.map((chg) => (
-                <ChangeReceiptCard
-                  key={chg.id}
-                  change={chg}
-                  repoId={repoId}
-                  onRevert={onRevertChange}
-                  onOpenPR={onOpenPR}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      )
-    }
-
-    // Standalone PR Detail Page
-    const pr = activeStandalonePr!
-    const ctxKey = `pr:${pr.id}`
-    const ctx = contextMap[ctxKey]
-    const linkedChanges = changesByPrId.get(pr.id) ?? []
-
     return (
-      <div
-        data-threads-view="true"
-        data-issue-detail={pr.id}
-        data-standalone-pr-detail={pr.id}
-        className="flex h-full flex-col"
-      >
-        <div
-          data-issue-detail-header="true"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--po-border)] bg-[var(--po-bg-surface)] px-6 py-2.5"
-        >
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-issue-back-btn="true"
-              onClick={() => setActiveSelection(null)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5 text-[var(--po-text-muted)]" />
-              {t('threads.backToList')}
-            </button>
-
-            {filteredItems.length > 0 && (
-              <div className="flex items-center gap-1 border-l border-[var(--po-border)] pl-2">
-                <button
-                  type="button"
-                  data-issue-prev-btn="true"
-                  disabled={!hasPrev}
-                  onClick={stepPrev}
-                  title={t('threads.prev')}
-                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{t('threads.prev')}</span>
-                </button>
-
-                <span
-                  data-issue-position="true"
-                  className="px-1.5 font-mono text-[11px] text-[var(--po-text-muted)]"
-                >
-                  {currentIdx >= 0
-                    ? `${currentIdx + 1} / ${filteredItems.length}`
-                    : `— / ${filteredItems.length}`}
-                </span>
-
-                <button
-                  type="button"
-                  data-issue-next-btn="true"
-                  disabled={!hasNext}
-                  onClick={stepNext}
-                  title={t('threads.next')}
-                  className="inline-flex items-center gap-0.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--po-text-secondary)] transition enabled:hover:bg-[var(--po-bg-hover)] enabled:hover:text-[var(--po-text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <span className="hidden sm:inline">{t('threads.next')}</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            data-issue-detail-locate-pdf="true"
-            onClick={() =>
-              void loadContextForTarget(ctxKey, pr.file, pr.line_start, pr.line_end, true, true)
-            }
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-purple-500/35 bg-purple-500/12 px-2.5 py-1 text-[11px] font-medium text-purple-200 transition hover:bg-purple-500/22"
-          >
-            <FileSearch className="h-3 w-3 text-purple-300" />
-            {t('overview.locatePdf')}
-          </button>
-        </div>
-
-        <div ref={detailScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <div className="space-y-4">
-            <div className="space-y-2.5 border-b border-[var(--po-border)] pb-4">
-              <div className="flex items-start gap-2.5">
-                <span className="mt-0.5">
-                  <StandalonePrStatusIcon status={pr.status} />
-                </span>
-                <h2 className="min-w-0 flex-1 text-[15px] font-semibold leading-snug text-[#e6edf3]">
-                  {getStandalonePrTitle(pr, lang)}
-                </h2>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pl-6.5 text-[11px]">
-                <PRStatusBadge status={pr.status} />
-                <SourceBadge source={pr.author_persona} />
-                <span className="rounded bg-[#161b22] px-1.5 py-0.5 font-mono text-[#c9d1d9] ring-1 ring-[#262c36]">
-                  {pr.file}:{pr.line_start}
-                  {pr.line_end > pr.line_start ? `-${pr.line_end}` : ''}
-                </span>
-                {ctx?.section_title && (
-                  <span className="inline-flex items-center gap-1 rounded bg-[#161b22] px-1.5 py-0.5 text-[10px] text-[#8b949e] ring-1 ring-[#262c36]">
-                    <BookOpen className="h-2.5 w-2.5 text-sky-400" />
-                    {ctx.section_title}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <ContextSnippetBox
-              context={ctx}
-              loading={Boolean(contextLoading[ctxKey])}
-              error={contextError[ctxKey] ?? null}
-              fallbackFile={pr.file}
-              fallbackLineStart={pr.line_start}
-              fallbackSnippet={pr.options[0]?.original_text}
-              metaRight={`PR #${pr.id}`}
-              onJumpToPdf={(page) =>
-                onJumpToPdf(page, {
-                  openPane: true,
-                  label: `${pr.file}:${pr.line_start}`,
-                  highlightBoxes: ctx?.highlight_boxes ?? [],
-                })
-              }
-            />
-
-            <CommentThread
-              repoId={repoId}
-              targetType="pr"
-              targetId={pr.id}
-              agentStatus={agentStatus}
-              workspaceMutatedNonce={workspaceMutatedNonce}
-              onOpenPR={onOpenPR}
-              onCommentsMutated={onCommentsMutated}
-              onAgentAnswered={onAgentAnswered}
-              onLinkedPrSeen={onLinkedPrSeen}
-              onToast={onToast}
-            />
-
-            <InlinePrCard
-              pr={pr}
-              repoId={repoId}
-              canEdit={canEdit}
-              onOpenPR={onOpenPR}
-              onApplyPR={onApplyPR}
-              onRejectPR={onRejectPR}
-              onRevertPR={onRevertPR}
-              onSaveDistilledRule={onSaveDistilledRule}
-            />
-
-            {linkedChanges.map((chg) => (
-              <ChangeReceiptCard
-                key={chg.id}
-                change={chg}
-                repoId={repoId}
-                onRevert={onRevertChange}
-                onOpenPR={onOpenPR}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
+      <DiscussionDetailView
+        repoId={repoId}
+        activeIssue={activeIssue}
+        activeStandalonePr={activeStandalonePr}
+        filteredItems={filteredItems}
+        detailScrollRef={detailScrollRef}
+        contextMap={contextMap}
+        contextLoading={contextLoading}
+        contextError={contextError}
+        chronologicalPrsByIssueId={chronologicalPrsByIssueId}
+        changesByIssueId={changesByIssueId}
+        changesByPrId={changesByPrId}
+        viewedPrIdByIssue={viewedPrIdByIssue}
+        expandedPastPrsByIssue={expandedPastPrsByIssue}
+        busyId={busyId}
+        batchBusy={batchBusy}
+        canEdit={canEdit}
+        workspaceMutatedNonce={workspaceMutatedNonce}
+        agentStatus={agentStatus}
+        onBack={() => setActiveSelection(null)}
+        onOpenItemDetail={openItemDetail}
+        onLoadContext={loadContextForTarget}
+        onUpdateStatus={handleStatus}
+        onSelectVersion={(issueId, prId) =>
+          setViewedPrIdByIssue((prev) => ({ ...prev, [issueId]: prId }))
+        }
+        onToggleExpandPastPrs={(issueId) =>
+          setExpandedPastPrsByIssue((prev) => ({ ...prev, [issueId]: !prev[issueId] }))
+        }
+        onOpenPR={onOpenPR}
+        onApplyPR={onApplyPR}
+        onRejectPR={onRejectPR}
+        onRevertPR={onRevertPR}
+        onBatchApplyPRs={onBatchApplyPRs}
+        onRevertChange={onRevertChange}
+        onSaveDistilledRule={onSaveDistilledRule}
+        onCommentsMutated={onCommentsMutated}
+        onAgentAnswered={onAgentAnswered}
+        onLinkedPrSeen={onLinkedPrSeen}
+        onToast={onToast}
+        onJumpToPdf={onJumpToPdf}
+      />
     )
   }
 
-  // =========================================================================
   // View A: Unified Discussions List (Threads + Standalone PRs + Applied History)
-  // =========================================================================
-  const renderCompactRow = (item: DiscussionItem) => {
-    const selected = selectedKeys.has(item.key)
-
-    if (item.kind === 'issue') {
-      const { issue, openPr, linkedChanges } = item
-      const ctx = contextMap[issue.id]
-      const commentMeta = commentsByTarget[issue.id]
-      const appliedChangeCount = linkedChanges.filter((c) => c.status === 'applied').length
-      const hasOverlap = Boolean(openPr && (overlapsByPrId.get(openPr.id)?.length ?? 0) > 0)
-
-      return (
-        <div
-          key={item.key}
-          data-issue-row={issue.id}
-          data-issue-id={issue.id}
-          role="button"
-          tabIndex={0}
-          onClick={() => openItemDetail(item)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              openItemDetail(item)
-            }
-          }}
-          className={`group flex cursor-pointer items-center gap-3 px-4 py-3 transition ${
-            selected ? 'bg-sky-500/[0.07]' : 'hover:bg-[#1c222d]/60'
-          }`}
-        >
-          <input
-            type="checkbox"
-            checked={selected}
-            onClick={(e) => e.stopPropagation()}
-            onChange={() => toggleSelectKey(item.key)}
-            aria-label={`Select discussion ${issue.title}`}
-            className="h-3.5 w-3.5 shrink-0 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-          />
-
-          <ThreadStatusIcon status={issue.status} />
-
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-[13px] font-semibold text-[#e6edf3] transition group-hover:text-sky-300">
-                {issue.title}
-              </span>
-              {openPr && (
-                <span
-                  data-issue-open-pr-badge="true"
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200"
-                >
-                  <GitPullRequest className="h-2.5 w-2.5 text-indigo-300" />
-                  {t('issues.prPending')}
-                </span>
-              )}
-              {hasOverlap && (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                  <AlertTriangle className="h-2.5 w-2.5" />
-                  {t('pr.overlapTag')}
-                </span>
-              )}
-              {appliedChangeCount > 0 && (
-                <span
-                  data-issue-applied-badge="true"
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-teal-500/40 bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-200"
-                >
-                  <CheckCircle2 className="h-2.5 w-2.5 text-teal-300" />
-                  {t('changes.appliedPill', { n: appliedChangeCount })}
-                </span>
-              )}
-              {commentMeta && commentMeta.pending > 0 && (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                  <Clock className="h-2.5 w-2.5 animate-pulse" />
-                  {t('issues.pendingReply')}
-                </span>
-              )}
-            </div>
-
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
-              <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                {issue.file
-                  ? `${issue.file}${
-                      issue.line_start > 0
-                        ? `:${issue.line_start}${
-                            issue.line_end > issue.line_start ? `-${issue.line_end}` : ''
-                          }`
-                        : ''
-                    }`
-                  : lang === 'en'
-                    ? 'Whole Paper'
-                    : '整篇论文'}
-              </span>
-              {ctx?.estimated_page != null && (
-                <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
-                  P.{ctx.estimated_page}
-                </span>
-              )}
-              <SeverityBadge severity={issue.severity} />
-              <SourceBadge source={issue.source} />
-              {issue.status !== 'open' && <IssueStatusBadge status={issue.status} />}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2.5">
-            {commentMeta && commentMeta.total > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-                <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
-                {commentMeta.total}
-              </span>
-            )}
-            <ChevronRight className="h-4 w-4 text-[#6e7681] transition group-hover:translate-x-0.5 group-hover:text-[#c9d1d9]" />
-          </div>
-        </div>
-      )
-    }
-
-    // Standalone PR row
-    const { pr } = item
-    const commentMeta = commentsByTarget[pr.id]
-    const hasOverlap = pr.status === 'open' && (overlapsByPrId.get(pr.id)?.length ?? 0) > 0
-
-    return (
-      <div
-        key={item.key}
-        data-issue-row={item.key}
-        data-standalone-pr-id={pr.id}
-        role="button"
-        tabIndex={0}
-        onClick={() => openItemDetail(item)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            openItemDetail(item)
-          }
-        }}
-        className={`group flex cursor-pointer items-center gap-3 px-4 py-3 transition ${
-          selected ? 'bg-sky-500/[0.07]' : 'hover:bg-[#1c222d]/60'
-        }`}
-      >
-        <input
-          type="checkbox"
-          checked={selected}
-          onClick={(e) => e.stopPropagation()}
-          onChange={() => toggleSelectKey(item.key)}
-          aria-label={`Select proposal ${pr.id}`}
-          className="h-3.5 w-3.5 shrink-0 rounded border-[#30363d] bg-[#0d1117] accent-sky-500"
-        />
-
-        <StandalonePrStatusIcon status={pr.status} />
-
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-[13px] font-semibold text-[#e6edf3] transition group-hover:text-sky-300">
-              {getStandalonePrTitle(pr, lang)}
-            </span>
-            <PRStatusBadge status={pr.status} />
-            {hasOverlap && (
-              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                <AlertTriangle className="h-2.5 w-2.5" />
-                {t('pr.overlapTag')}
-              </span>
-            )}
-          </div>
-
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#8b949e]">
-            <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-              {pr.file}:{pr.line_start}
-              {pr.line_end > pr.line_start ? `-${pr.line_end}` : ''}
-            </span>
-            <SourceBadge source={pr.author_persona} />
-            <span className="font-mono text-[10px] text-[#6e7681]">#{pr.id}</span>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2.5">
-          {commentMeta && commentMeta.total > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 font-mono text-[10px] text-[#c9d1d9]">
-              <MessageSquare className="h-2.5 w-2.5 text-sky-400" />
-              {commentMeta.total}
-            </span>
-          )}
-          <ChevronRight className="h-4 w-4 text-[#6e7681] transition group-hover:translate-x-0.5 group-hover:text-[#c9d1d9]" />
-        </div>
-      </div>
-    )
-  }
-
   const isWatcherLive = Boolean(agentStatus?.watcher_connected)
   const hasVisibleOpenPrs = filteredItems.some((item) =>
     item.kind === 'issue' ? Boolean(item.openPr) : item.pr.status === 'open',
@@ -1733,7 +899,7 @@ export function IssuesView({
           </div>
         </div>
 
-        {/* Row 2: Single Sleek Search + Compact CustomSelect Dropdowns (ZERO wrapping, ZERO orphan pipes) */}
+        {/* Row 2: Single Sleek Search + Compact CustomSelect Dropdowns */}
         <div
           data-discussions-row-2="true"
           className="flex items-center gap-2"
@@ -1887,52 +1053,20 @@ export function IssuesView({
 
         {/* Dedicated Applied Changes Feed (Applied PRs + Direct Change Receipts with Undo!) */}
         {statusFilter === 'applied' ? (
-          filteredAppliedPrs.length === 0 && filteredDirectAppliedReceipts.length === 0 ? (
-            <div
-              data-threads-empty-state="true"
-              className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-6 py-10 text-center"
-            >
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <p className="text-xs font-semibold text-[var(--po-text-primary)]">
-                  {query.trim() ? t('threads.emptyFilteredTitle') : t('threads.emptyApplied')}
-                </p>
-                {query.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => setQuery('')}
-                    className="rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--po-accent-text)] transition hover:bg-[var(--po-bg-hover)]"
-                  >
-                    {t('threads.resetFilters')}
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div data-applied-history-feed="true" className="space-y-4">
-              {filteredAppliedPrs.map((pr) => (
-                <div key={pr.id} className="space-y-1.5">
-                  <InlinePrCard
-                    pr={pr}
-                    repoId={repoId}
-                    canEdit={canEdit}
-                    onApplyPR={onApplyPR}
-                    onRejectPR={onRejectPR}
-                    onRevertPR={onRevertPR}
-                    onSaveDistilledRule={onSaveDistilledRule}
-                  />
-                </div>
-              ))}
-              {filteredDirectAppliedReceipts.map((chg) => (
-                <ChangeReceiptCard
-                  key={chg.id}
-                  change={chg}
-                  repoId={repoId}
-                  onRevert={onRevertChange}
-                  onOpenPR={onOpenPR}
-                />
-              ))}
-            </div>
-          )
+          <AppliedHistoryFeed
+            repoId={repoId}
+            canEdit={canEdit}
+            query={query}
+            appliedPrs={filteredAppliedPrs}
+            directAppliedReceipts={filteredDirectAppliedReceipts}
+            onClearQuery={() => setQuery('')}
+            onApplyPR={onApplyPR}
+            onRejectPR={onRejectPR}
+            onRevertPR={onRevertPR}
+            onRevertChange={onRevertChange}
+            onOpenPR={onOpenPR}
+            onSaveDistilledRule={onSaveDistilledRule}
+          />
         ) : loading && issues.length === 0 && prs.length === 0 ? (
           <div className="py-16 text-center text-xs text-[var(--po-text-muted)]">
             {t('issues.loading')}
@@ -2093,7 +1227,26 @@ export function IssuesView({
               )}
             </div>
             <div className="divide-y divide-[var(--po-border-muted)]">
-              {filteredItems.map(renderCompactRow)}
+              {filteredItems.map((item) => {
+                const openPr = item.kind === 'issue' ? item.openPr : item.pr.status === 'open' ? item.pr : null
+                const hasOverlap = Boolean(openPr && (overlapsByPrId.get(openPr.id)?.length ?? 0) > 0)
+                return (
+                  <DiscussionRow
+                    key={item.key}
+                    item={item}
+                    selected={selectedKeys.has(item.key)}
+                    context={item.kind === 'issue' ? contextMap[item.issue.id] : undefined}
+                    commentMeta={
+                      item.kind === 'issue'
+                        ? commentsByTarget[item.issue.id]
+                        : commentsByTarget[item.pr.id]
+                    }
+                    hasOverlap={hasOverlap}
+                    onOpenDetail={openItemDetail}
+                    onToggleSelect={toggleSelectKey}
+                  />
+                )
+              })}
             </div>
           </div>
         )}

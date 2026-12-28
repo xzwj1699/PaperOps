@@ -1,49 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowRight,
-  Clock,
-  Copy,
-  Eye,
-  ExternalLink,
-  FileArchive,
-  FolderGit2,
-  Hammer,
-  History,
-  LayoutDashboard,
-  Loader2,
-  LogOut,
-  MessageSquare,
-  MoreHorizontal,
-  Palette,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRight,
-  PenLine,
-  Plus,
-  RefreshCw,
-  ScanSearch,
-  ShieldCheck,
-  Sliders,
-  Sparkles,
-  Trash2,
-  Users,
-} from 'lucide-react'
+import { ArrowRight, FolderGit2, Loader2, Plus } from 'lucide-react'
 import { api, setUnauthorizedHandler } from './api/client'
 import { copyToClipboard, WATCH_TRIGGER_CMD } from './utils/clipboard'
 import { getIssueKind } from './utils/issueKind'
 import { AddRepoModal } from './components/AddRepoModal'
 import { AgentPromptModal } from './components/AgentPromptModal'
-import { AppearancePopover } from './components/AppearancePopover'
 import { AuthGate } from './components/AuthGate'
-import { CustomSelect } from './components/CustomSelect'
 import { ExportModal } from './components/ExportModal'
 import { HistoryModal } from './components/HistoryModal'
-import { PaperOpsLogo } from './components/PaperOpsLogo'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { SummonReviewModal } from './components/SummonReviewModal'
 import { TeamShareModal } from './components/TeamShareModal'
 import { TexSetupModal } from './components/TexSetupModal'
 import { ToastContainer, type ToastAction, type ToastItem } from './components/Toast'
+import { Sidebar } from './components/layout/Sidebar'
+import { Topbar } from './components/layout/Topbar'
+import { useWorkspaceSocket } from './hooks/useWorkspaceSocket'
 import { useI18n } from './i18n'
 import { useAppearance } from './utils/themeManager'
 import type {
@@ -113,20 +85,8 @@ function readStoredBool(key: string, fallback: boolean): boolean {
   return fallback
 }
 
-const NAV_ITEMS: Array<{
-  id: NavTab
-  labelKey: string
-  icon: typeof LayoutDashboard
-}> = [
-  { id: 'overview', labelKey: 'nav.overview', icon: LayoutDashboard },
-  { id: 'write', labelKey: 'nav.write', icon: PenLine },
-  { id: 'issues', labelKey: 'nav.issues', icon: MessageSquare },
-  { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: ShieldCheck },
-  { id: 'rules', labelKey: 'nav.rules', icon: Sliders },
-]
-
 export default function App() {
-  const { lang, setLang, t } = useI18n()
+  const { lang, t } = useI18n()
   const { settings: appearance } = useAppearance()
   const autoCompileRef = useRef(appearance.autoCompileOnApply)
   autoCompileRef.current = appearance.autoCompileOnApply
@@ -160,7 +120,6 @@ export default function App() {
   const [repoComments, setRepoComments] = useState<ReviewComment[]>([])
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null)
   const [dispatchingPending, setDispatchingPending] = useState(false)
-  const [pendingMenuOpen, setPendingMenuOpen] = useState(false)
   const [focusPrId, setFocusPrId] = useState<string | null>(null)
   const [focusIssueId, setFocusIssueId] = useState<string | null>(null)
   const [requestedDiscussionFilter, setRequestedDiscussionFilter] = useState<{
@@ -168,7 +127,6 @@ export default function App() {
     nonce: number
   } | null>(null)
   const [writeJumpTarget, setWriteJumpTarget] = useState<WriteJumpTarget | null>(null)
-  const pendingMenuRef = useRef<HTMLDivElement | null>(null)
 
   const [loadingRepoData, setLoadingRepoData] = useState(false)
   const [loadingRules, setLoadingRules] = useState(false)
@@ -206,11 +164,8 @@ export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([])
-  const [selectedOnlineUser, setSelectedOnlineUser] = useState<string | null>(null)
-  const onlineUsersMenuRef = useRef<HTMLDivElement | null>(null)
   const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [teamModalTab, setTeamModalTab] = useState<'members' | 'tokens'>('members')
-  const workspaceWsRef = useRef<WebSocket | null>(null)
   const activeWriteFileRef = useRef<string | null>(null)
   const activeWriteLineRef = useRef<number | null>(null)
   const activeTabRef = useRef<NavTab>(activeTab)
@@ -227,10 +182,6 @@ export default function App() {
   const [texSetupOpen, setTexSetupOpen] = useState(false)
   const [historyModalOpen, setHistoryModalOpen] = useState(false)
   const [exportModalOpen, setExportModalOpen] = useState(false)
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const moreMenuRef = useRef<HTMLDivElement | null>(null)
-  const [appearanceOpen, setAppearanceOpen] = useState(false)
-  const themeBtnRef = useRef<HTMLButtonElement | null>(null)
   const [writeReloadSignal, setWriteReloadSignal] = useState<{
     file: string
     nonce: number
@@ -253,14 +204,14 @@ export default function App() {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       setToasts((prev) => [...prev.slice(-3), { id, type, title, detail, action }])
       setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id))
+        setToasts((prev) => prev.filter((item) => item.id !== id))
       }, action ? 8000 : 4500)
     },
     [],
   )
 
   const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id))
+    setToasts((prev) => prev.filter((item) => item.id !== id))
   }, [])
 
   const loadRules = useCallback(async () => {
@@ -492,77 +443,30 @@ export default function App() {
   }, [authChecked, isAuthenticated, loadRepos, loadRules, loadPersonas, loadTexStatus])
 
   // Real-time workspace WebSocket (live presence + instant comment/PR/compile sync in server mode)
-  useEffect(() => {
-    if (!isServerMode || !isAuthenticated || !activeRepoId) {
-      setOnlineUsers([])
-      return
-    }
-    let closed = false
-    let reconnectTimer: number | null = null
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${proto}//${window.location.host}/ws/workspace/${encodeURIComponent(activeRepoId)}`
-
-    const connect = () => {
-      if (closed) return
-      const ws = new WebSocket(wsUrl)
-      workspaceWsRef.current = ws
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'presence_update',
-            active_tab: activeTabRef.current,
-            active_file: activeWriteFileRef.current,
-            active_line: activeWriteLineRef.current,
-          }),
-        )
+  const { sendPresence } = useWorkspaceSocket({
+    isServerMode,
+    isAuthenticated,
+    activeRepoId,
+    activeTab,
+    activeTabRef,
+    activeWriteFileRef,
+    activeWriteLineRef,
+    onPresenceUsers: setOnlineUsers,
+    onWorkspaceMutated: (repoId) => {
+      setWorkspaceMutatedNonce((n) => n + 1)
+      void loadRepoWorkspace(repoId, { silent: true })
+    },
+    onCompileFinished: (repoId, ok) => {
+      void loadRepoWorkspace(repoId, { silent: true })
+      if (ok) {
+        setPdfNonce((n) => n + 1)
       }
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data))
-          if (msg.type === 'presence' && Array.isArray(msg.users)) {
-            setOnlineUsers(msg.users)
-          } else if (msg.type === 'workspace_mutated') {
-            setWorkspaceMutatedNonce((n) => n + 1)
-            void loadRepoWorkspace(activeRepoId, { silent: true })
-          } else if (msg.type === 'compile_finished') {
-            void loadRepoWorkspace(activeRepoId, { silent: true })
-            if (msg.ok !== false) {
-              setPdfNonce((n) => n + 1)
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-      ws.onclose = (ev) => {
-        if (closed) return
-        if (ev.code === 4401) {
-          handleUnauthorized()
-          return
-        }
-        if (ev.code === 4403 || ev.code === 4404) {
-          void loadRepos()
-          return
-        }
-        reconnectTimer = window.setTimeout(connect, 2500)
-      }
-    }
-    connect()
-
-    return () => {
-      closed = true
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
-      if (workspaceWsRef.current) {
-        try {
-          workspaceWsRef.current.close()
-        } catch {
-          // ignore
-        }
-        workspaceWsRef.current = null
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isServerMode, isAuthenticated, activeRepoId, loadRepoWorkspace])
+    },
+    onUnauthorized: handleUnauthorized,
+    onAccessLost: () => {
+      void loadRepos()
+    },
+  })
 
   // Poll live watcher / agent status lightly every 5s (plus on mount & repo switch)
   useEffect(() => {
@@ -573,38 +477,6 @@ export default function App() {
     }, 5000)
     return () => window.clearInterval(timer)
   }, [authChecked, isAuthenticated, activeRepoId, loadAgentStatus])
-
-  // Broadcast active tab changes over workspace presence WebSocket
-  useEffect(() => {
-    const ws = workspaceWsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(
-      JSON.stringify({
-        type: 'presence_update',
-        active_tab: activeTab,
-        active_file: activeTab === 'write' ? activeWriteFileRef.current : null,
-        active_line: activeTab === 'write' ? activeWriteLineRef.current : null,
-      }),
-    )
-  }, [activeTab])
-
-  // Close pending / topbar more / online-user menus on outside click
-  useEffect(() => {
-    if (!pendingMenuOpen && !moreMenuOpen && !selectedOnlineUser) return
-    const handleClick = (e: MouseEvent) => {
-      if (pendingMenuRef.current && !pendingMenuRef.current.contains(e.target as Node)) {
-        setPendingMenuOpen(false)
-      }
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreMenuOpen(false)
-      }
-      if (onlineUsersMenuRef.current && !onlineUsersMenuRef.current.contains(e.target as Node)) {
-        setSelectedOnlineUser(null)
-      }
-    }
-    window.addEventListener('mousedown', handleClick)
-    return () => window.removeEventListener('mousedown', handleClick)
-  }, [pendingMenuOpen, moreMenuOpen, selectedOnlineUser])
 
   // Persist active repo & reset per-repo PDF viewport state when switching repos
   useEffect(() => {
@@ -809,6 +681,16 @@ export default function App() {
 
   const activeRepo = repos.find((r) => r.id === activeRepoId) ?? null
 
+  const canEditActiveRepo =
+    !isServerMode ||
+    authStatus?.user?.role === 'admin' ||
+    (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter'
+
+  const canDeleteActiveRepo =
+    !isServerMode ||
+    authStatus?.user?.role === 'admin' ||
+    (activeRepo?.repo_role ?? overview?.repo?.repo_role) === 'owner'
+
   // Actions
   const handleAddRepo = async (payload: CreateRepoPayload) => {
     const created = await api.createRepo(payload)
@@ -854,19 +736,9 @@ export default function App() {
     (file: string | null, line?: number | null) => {
       activeWriteFileRef.current = file
       activeWriteLineRef.current = line ?? null
-      const ws = workspaceWsRef.current
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: 'presence_update',
-            active_tab: 'write',
-            active_file: file,
-            active_line: line ?? null,
-          }),
-        )
-      }
+      sendPresence('write', file, line ?? null)
     },
-    [],
+    [sendPresence],
   )
 
   const handleEditSourceFromPdf = useCallback((file: string, line: number) => {
@@ -989,9 +861,16 @@ export default function App() {
     try {
       await api.updateIssueStatus(issueId, status)
       await loadRepoWorkspace(activeRepoId)
-      pushToast('info', lang === 'en' ? `Issue marked as ${status}` : `Issue 状态已更新为 ${status}`)
+      pushToast(
+        'info',
+        lang === 'en' ? `Issue marked as ${status}` : `Issue 状态已更新为 ${status}`,
+      )
     } catch (err) {
-      pushToast('error', lang === 'en' ? 'Failed to update issue' : '更新 Issue 状态失败', err instanceof Error ? err.message : undefined)
+      pushToast(
+        'error',
+        lang === 'en' ? 'Failed to update issue' : '更新 Issue 状态失败',
+        err instanceof Error ? err.message : undefined,
+      )
     }
   }
 
@@ -1231,7 +1110,9 @@ export default function App() {
     setPersonas((prev) => [...prev.filter((p) => p.id !== created.id), created])
     pushToast(
       'success',
-      lang === 'en' ? `Saved persona "${created.name}"` : `已保存审稿角色「${created.name_zh || created.name}」`,
+      lang === 'en'
+        ? `Saved persona "${created.name}"`
+        : `已保存审稿角色「${created.name_zh || created.name}」`,
     )
   }
 
@@ -1401,22 +1282,16 @@ export default function App() {
 
   const handleCopyWatchCommand = useCallback(async () => {
     if (isServerMode) {
-      setPendingMenuOpen(false)
       setTeamModalTab('tokens')
       setTeamModalOpen(true)
       return
     }
     await copyToClipboard(WATCH_TRIGGER_CMD)
-    setPendingMenuOpen(false)
-    pushToast(
-      'success',
-      '已复制监听命令，粘贴到当前 AI 对话即可开启实时监听。',
-    )
+    pushToast('success', '已复制监听命令，粘贴到当前 AI 对话即可开启实时监听。')
   }, [isServerMode, pushToast])
 
   const handleDispatchPending = async () => {
     if (!activeRepoId) return
-    setPendingMenuOpen(false)
     setDispatchingPending(true)
     try {
       const res = await api.dispatchPendingComments(activeRepoId)
@@ -1452,10 +1327,7 @@ export default function App() {
         status: 'cancelled',
       })
       setReviewRequests((prev) => prev.map((r) => (r.id === reqId ? updated : r)))
-      pushToast(
-        'info',
-        lang === 'en' ? 'Review request cancelled' : '已取消该审稿任务',
-      )
+      pushToast('info', lang === 'en' ? 'Review request cancelled' : '已取消该审稿任务')
     } catch (err) {
       pushToast(
         'error',
@@ -1496,6 +1368,7 @@ export default function App() {
     ).length
     return openThreads + standaloneOpenPrs
   }, [issues, prs])
+
   const openCheckCount = useMemo(
     () =>
       issues.filter(
@@ -1553,736 +1426,106 @@ export default function App() {
         isAnyDragActive ? 'cursor-col-resize select-none' : ''
       }`}
     >
-      {/* Left Sidebar (Resizable 180-320px or Collapsed 52px Icon Rail) */}
-      <aside
-        data-sidebar="true"
-        data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
-        style={{ width: sidebarCollapsed ? '52px' : `${sidebarWidth}px` }}
-        className="flex shrink-0 flex-col border-r border-[#262c36] bg-[#0b0f15]"
-      >
-        {sidebarCollapsed ? (
-          /* Sleek 52px Collapsed Icon-Only Rail */
-          <>
-            <div className="flex flex-col items-center gap-2 border-b border-[#262c36] py-3">
-              <div title="PaperOps" className="flex h-8 w-8 items-center justify-center">
-                <PaperOpsLogo className="h-8 w-8 drop-shadow-sm" />
-              </div>
-              <button
-                type="button"
-                data-sidebar-toggle="true"
-                onClick={() => setSidebarCollapsed(false)}
-                title={lang === 'en' ? 'Expand Sidebar' : '展开侧边栏'}
-                className="rounded-md p-1.5 text-[#8b949e] transition hover:bg-[#161b22] hover:text-[#e6edf3]"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            </div>
-
-            <nav className="flex flex-1 flex-col items-center gap-1.5 overflow-y-auto py-3">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon
-                const active = activeTab === item.id
-                let badge: number | null = null
-                let dotCls = 'bg-zinc-500'
-
-                if (item.id === 'issues' && activeDiscussionCount > 0) {
-                  badge = activeDiscussionCount
-                  dotCls = 'bg-amber-400'
-                } else if (item.id === 'bib-anon' && openCheckCount > 0) {
-                  badge = openCheckCount
-                  dotCls = 'bg-rose-400'
-                }
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    title={
-                      badge != null ? `${t(item.labelKey)} (${badge})` : t(item.labelKey)
-                    }
-                    className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition ${
-                      active
-                        ? 'bg-[#1c2330] text-sky-400 ring-1 ring-[#30363d]'
-                        : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    {badge !== null && (
-                      <span
-                        className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${dotCls}`}
-                      />
-                    )}
-                  </button>
-                )
-              })}
-            </nav>
-
-            <div className="flex flex-col items-center border-t border-[#262c36] py-2.5">
-              <button
-                type="button"
-                onClick={() => setAddRepoOpen(true)}
-                title={t('sidebar.addRepo')}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-[#8b949e] transition hover:bg-[#161b22] hover:text-sky-300"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </div>
-          </>
-        ) : (
-          /* Full Resizable Sidebar (Clean bottom — no raw filesystem path footer!) */
-          <>
-            {/* Brand Header */}
-            <div className="flex items-center justify-between gap-2 border-b border-[#262c36] px-3.5 py-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <PaperOpsLogo className="h-7 w-7 shrink-0 drop-shadow-sm" />
-                <span className="truncate text-[15px] font-bold tracking-tight whitespace-nowrap text-[#e6edf3]">
-                  Paper<span className="font-semibold text-[#47A141]">Ops</span>
-                </span>
-              </div>
-
-              <button
-                type="button"
-                data-sidebar-toggle="true"
-                onClick={() => setSidebarCollapsed(true)}
-                title={lang === 'en' ? 'Collapse to Icon Rail' : '收起为图标栏'}
-                className="shrink-0 rounded-md p-1 text-[#8b949e] transition hover:bg-[#161b22] hover:text-[#e6edf3]"
-              >
-                <PanelLeftClose className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Repo Switcher */}
-            <div className="space-y-2 border-b border-[#262c36] p-3">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#8b949e]">
-                <span className="flex items-center gap-1.5">
-                  <FolderGit2 className="h-3.5 w-3.5" />
-                  {t('sidebar.repos')}
-                </span>
-                {activeRepo &&
-                  (!isServerMode ||
-                    authStatus?.user?.role === 'admin' ||
-                    (activeRepo.repo_role ?? overview?.repo?.repo_role) === 'owner') && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteRepo()}
-                    title={t('sidebar.deleteRepoTitle')}
-                    className="rounded p-0.5 text-[#6e7681] hover:bg-red-500/15 hover:text-red-300"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-
-              <CustomSelect
-                value={activeRepoId ?? ''}
-                onChange={(val) => setActiveRepoId(val || null)}
-                options={repos.map((r) => ({
-                  value: r.id,
-                  label: r.name,
-                  sublabel: r.venue || undefined,
-                  icon: <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-75" />,
-                }))}
-                placeholder={t('sidebar.noRepos')}
-                disabled={repos.length === 0}
-                size="sm"
-                className="w-full"
-                menuMinWidth={210}
-                dataTestId="repo-switcher"
-                ariaLabel={t('sidebar.repos')}
-              />
-
-              <button
-                type="button"
-                onClick={() => setAddRepoOpen(true)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[#30363d] bg-[#161b22]/50 py-1.5 text-xs font-medium text-[#8b949e] transition hover:border-sky-500/50 hover:bg-[#161b22] hover:text-sky-300"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {t('sidebar.addRepo')}
-              </button>
-            </div>
-
-            {/* Navigation Tabs */}
-            <nav className="flex-1 space-y-1 overflow-y-auto p-2.5">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon
-                const active = activeTab === item.id
-                let badge: number | null = null
-                let badgeCls = 'bg-[#21262d] text-[#8b949e]'
-
-                if (item.id === 'issues' && activeDiscussionCount > 0) {
-                  badge = activeDiscussionCount
-                  badgeCls = 'bg-sky-500/20 text-sky-300'
-                } else if (item.id === 'bib-anon' && openCheckCount > 0) {
-                  badge = openCheckCount
-                  badgeCls = 'bg-amber-500/20 text-amber-300'
-                } else if (item.id === 'rules') {
-                  badge = rules.length
-                }
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-                      active
-                        ? 'bg-[#1c2330] text-[#e6edf3] ring-1 ring-[#30363d]'
-                        : 'text-[#8b949e] hover:bg-[#161b22] hover:text-[#e6edf3]'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${active ? 'text-sky-400' : 'text-[#6e7681]'}`}
-                      />
-                      <span className="truncate">{t(item.labelKey)}</span>
-                    </span>
-                    {badge !== null && (
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${badgeCls}`}
-                      >
-                        {badge}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </nav>
-
-            {isServerMode && authStatus?.user && (
-              <div className="flex items-center justify-between gap-2 border-t border-[#262c36] px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTeamModalTab('members')
-                    setTeamModalOpen(true)
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-[#161b22]"
-                >
-                  <span
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white"
-                    style={{ backgroundColor: authStatus.user.color || '#3b82f6' }}
-                  >
-                    {(authStatus.user.display_name || authStatus.user.handle)
-                      .slice(0, 1)
-                      .toUpperCase()}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-[#e6edf3]">
-                      {authStatus.user.display_name}
-                    </div>
-                    <div className="truncate font-mono text-[10px] text-[#8b949e]">
-                      @{authStatus.user.handle}
-                    </div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  title={lang === 'en' ? 'Sign out' : '退出登录'}
-                  onClick={async () => {
-                    try {
-                      await api.logout()
-                    } catch {
-                      // ignore
-                    }
-                    setAuthStatus((prev) =>
-                      prev ? { ...prev, authenticated: false, user: null } : null,
-                    )
-                    clearSessionWorkspaceState()
-                  }}
-                  className="rounded-md p-1.5 text-[#8b949e] hover:bg-[#161b22] hover:text-red-300"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </aside>
-
-      {/* Left Sidebar Right-Edge Drag Handle */}
-      {!sidebarCollapsed && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          data-resize-handle="sidebar"
-          title={lang === 'en' ? 'Drag to resize (double-click to reset)' : '拖动调整宽度（双击重置）'}
-          onMouseDown={(e) => {
-            e.preventDefault()
-            setIsDraggingSidebar(true)
-          }}
-          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_W)}
-          className={`group relative w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-sky-500/50 ${
-            isDraggingSidebar ? 'bg-sky-500' : ''
-          }`}
-        >
-          <div className="pointer-events-none absolute top-1/2 left-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-transparent transition-colors group-hover:bg-sky-300/80" />
-        </div>
-      )}
+      <Sidebar
+        repos={repos}
+        activeRepo={activeRepo}
+        activeRepoId={activeRepoId}
+        activeTab={activeTab}
+        sidebarWidth={sidebarWidth}
+        sidebarCollapsed={sidebarCollapsed}
+        isDraggingSidebar={isDraggingSidebar}
+        activeDiscussionCount={activeDiscussionCount}
+        openCheckCount={openCheckCount}
+        rulesCount={rules.length}
+        isServerMode={isServerMode}
+        authStatus={authStatus}
+        canDeleteActiveRepo={canDeleteActiveRepo}
+        onSelectRepo={(repoId) => setActiveRepoId(repoId)}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        onToggleCollapse={(collapsed) => setSidebarCollapsed(collapsed)}
+        onStartDragResize={() => setIsDraggingSidebar(true)}
+        onResetWidth={() => setSidebarWidth(DEFAULT_SIDEBAR_W)}
+        onOpenAddRepo={() => setAddRepoOpen(true)}
+        onDeleteRepo={() => void handleDeleteRepo()}
+        onOpenTeamModal={() => {
+          setTeamModalTab('members')
+          setTeamModalOpen(true)
+        }}
+        onSignOut={async () => {
+          try {
+            await api.logout()
+          } catch {
+            // ignore
+          }
+          setAuthStatus((prev) =>
+            prev ? { ...prev, authenticated: false, user: null } : null,
+          )
+          clearSessionWorkspaceState()
+        }}
+      />
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Action Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#262c36] bg-[#161b22] px-5 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="truncate text-sm font-semibold text-[#e6edf3]">
-              {activeRepo ? activeRepo.name : t('topbar.noRepo')}
-            </h1>
-            {activeRepo && (
-              <span className="rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] text-[#8b949e]">
-                {activeRepo.venue}
-              </span>
-            )}
-            <button
-              type="button"
-              disabled={!activeRepoId || loadingRepoData}
-              onClick={() => {
-                if (activeRepoId) void loadRepoWorkspace(activeRepoId)
-                void loadRules()
-                void loadAgentStatus(activeRepoId)
-              }}
-              title={t('topbar.refresh')}
-              className="rounded-md p-1 text-[#8b949e] hover:bg-[#21262d] hover:text-[#e6edf3] disabled:opacity-40"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingRepoData ? 'animate-spin' : ''}`} />
-            </button>
-
-            {/* Single-Conversation Live Watcher Status Pill */}
-            {agentStatus?.watcher_connected ? (
-              agentStatus.watcher_state === 'working' ? (
-                <span
-                  title={t('topbar.watcherTooltipLive')}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/45 bg-cyan-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.18)]"
-                >
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
-                  {t('topbar.watcherWorking')}
-                </span>
-              ) : (
-                <span
-                  title={t('topbar.watcherTooltipLive')}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
-                >
-                  <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
-                  {t('topbar.watcherListening')}
-                </span>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleCopyWatchCommand()}
-                title={t('topbar.watcherTooltipOffline')}
-                className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-[#0d1117] px-2.5 py-0.5 text-[11px] font-medium text-amber-200/90 transition hover:border-amber-400/60 hover:bg-amber-500/10"
-              >
-                <span className="h-2 w-2 rounded-full border border-zinc-400 bg-zinc-700" />
-                {t('topbar.watcherOffline')}
-                <Copy className="h-2.5 w-2.5 text-amber-300/80" />
-              </button>
-            )}
-
-            {/* Pending Comments Pill (only shown when offline & pending > 0) */}
-            {activeRepoId && pendingCommentCount > 0 && !agentStatus?.watcher_connected && (
-              <div ref={pendingMenuRef} className="relative">
-                <button
-                  type="button"
-                  disabled={dispatchingPending}
-                  onClick={() => setPendingMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-                >
-                  {dispatchingPending ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Clock className="h-3 w-3 animate-pulse" />
-                  )}
-                  {t('topbar.pendingComments', { n: pendingCommentCount })}
-                </button>
-
-                {pendingMenuOpen && (
-                  <div className="absolute top-full left-0 z-40 mt-1.5 w-64 overflow-hidden rounded-lg border border-[#30363d] bg-[#161b22] p-1.5 shadow-2xl">
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyWatchCommand()}
-                      className="flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left text-xs transition hover:bg-[#21262d]"
-                    >
-                      <Copy className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                      <div>
-                        <div className="font-semibold text-[#e6edf3]">
-                          {t('topbar.pendingCopyCmd')}
-                        </div>
-                        <div className="mt-0.5 text-[10px] text-[#8b949e]">
-                          {t('topbar.pendingCopyCmdDesc')}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleDispatchPending()}
-                      className="mt-0.5 flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left text-xs transition hover:bg-[#21262d]"
-                    >
-                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-                      <div>
-                        <div className="font-medium text-[#c9d1d9]">
-                          {t('topbar.pendingAutoArchive')}
-                        </div>
-                        <div className="mt-0.5 text-[10px] text-[#8b949e]">
-                          {t('topbar.pendingAutoArchiveDesc')}
-                        </div>
-                      </div>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Primary Top Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Theme & Appearance Popover Trigger */}
-            <button
-              ref={themeBtnRef}
-              type="button"
-              data-topbar-theme-btn="true"
-              onClick={() => setAppearanceOpen((v) => !v)}
-              title={t('topbar.appearance')}
-              className={`inline-flex shrink-0 items-center justify-center rounded-md border p-1.5 transition ${
-                appearanceOpen
-                  ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
-                  : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-sky-500/45 hover:text-[#e6edf3]'
-              }`}
-              aria-label={t('topbar.appearance')}
-            >
-              <Palette className="h-3.5 w-3.5 text-sky-400" />
-            </button>
-
-            <AppearancePopover
-              open={appearanceOpen}
-              anchorRef={themeBtnRef}
-              focusMode={sidebarCollapsed && activeTab === 'write'}
-              agentEditPolicy={agentEditPolicy}
-              onChangeAgentEditPolicy={(next) => void handleChangeAgentEditPolicy(next)}
-              onToggleFocusMode={() => {
-                if (sidebarCollapsed && activeTab === 'write') {
-                  setSidebarCollapsed(false)
-                } else {
-                  setActiveTab('write')
-                  setSidebarCollapsed(true)
-                  if (pdfAvailable) {
-                    setPdfUserToggled(true)
-                    setPdfPaneOpen(true)
-                  }
-                }
-              }}
-              onClose={() => setAppearanceOpen(false)}
-            />
-
-            {/* Bilingual 中 / EN Switch Pill */}
-            <div
-              role="group"
-              aria-label="Language switch"
-              className="flex items-center rounded-md border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]"
-            >
-              <button
-                type="button"
-                onClick={() => setLang('zh')}
-                className={`rounded px-2 py-1 font-semibold transition ${
-                  lang === 'zh'
-                    ? 'bg-sky-600/30 text-sky-200 ring-1 ring-sky-500/40'
-                    : 'text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                中
-              </button>
-              <button
-                type="button"
-                onClick={() => setLang('en')}
-                className={`rounded px-2 py-1 font-semibold transition ${
-                  lang === 'en'
-                    ? 'bg-sky-600/30 text-sky-200 ring-1 ring-sky-500/40'
-                    : 'text-[#8b949e] hover:text-[#e6edf3]'
-                }`}
-              >
-                EN
-              </button>
-            </div>
-
-            {/* Multiplayer Online Collaborators + Share/Team Trigger */}
-            {isServerMode && (
-              <div className="flex items-center gap-1.5">
-                {onlineUsers.length > 0 && (
-                  <div ref={onlineUsersMenuRef} className="relative flex items-center -space-x-1.5 pr-1">
-                    {onlineUsers.slice(0, 5).map((u) => {
-                      const isOpen = selectedOnlineUser === u.handle
-                      const isSelf = authStatus?.user?.handle === u.handle
-                      const tabLabel =
-                        u.active_tab === 'write'
-                          ? lang === 'en'
-                            ? 'Writing'
-                            : '写作页'
-                          : u.active_tab === 'issues'
-                            ? lang === 'en'
-                              ? 'Discussions'
-                              : '讨论区'
-                            : u.active_tab === 'bib-anon'
-                              ? lang === 'en'
-                                ? 'Checks'
-                                : '投稿检查'
-                              : lang === 'en'
-                                ? 'Overview'
-                                : '总览'
-                      return (
-                        <div key={u.handle} className="relative">
-                          <button
-                            type="button"
-                            data-online-user-avatar={u.handle}
-                            onClick={() =>
-                              setSelectedOnlineUser((prev) =>
-                                prev === u.handle ? null : u.handle,
-                              )
-                            }
-                            title={`${u.name} (@${u.handle})${u.active_file ? ` · ${u.active_file}${u.active_line ? `:L${u.active_line}` : ''}` : ''}`}
-                            className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 transition hover:z-10 hover:scale-105 ${
-                              isOpen
-                                ? 'z-10 ring-[#47A141]'
-                                : 'ring-[var(--po-bg-surface)]'
-                            }`}
-                            style={{ backgroundColor: u.color || '#3b82f6' }}
-                          >
-                            {(u.name || u.handle).slice(0, 1).toUpperCase()}
-                          </button>
-
-                          {isOpen && (
-                            <div
-                              role="dialog"
-                              className="absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-3 text-xs shadow-xl"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <span
-                                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                                  style={{ backgroundColor: u.color || '#3b82f6' }}
-                                >
-                                  {(u.name || u.handle).slice(0, 1).toUpperCase()}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 font-semibold text-[var(--po-text-primary)]">
-                                    <span className="truncate">{u.name}</span>
-                                    {isSelf && (
-                                      <span className="rounded bg-[var(--po-bg-canvas)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--po-text-muted)]">
-                                        {lang === 'en' ? 'You' : '我'}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="font-mono text-[10px] text-[var(--po-text-muted)]">
-                                    @{u.handle}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="mt-2.5 rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-canvas)] px-2.5 py-2 text-[11px] text-[var(--po-text-secondary)]">
-                                {u.active_file ? (
-                                  <div className="truncate font-mono">
-                                    {u.active_file}
-                                    {u.active_line ? `:L${u.active_line}` : ''}
-                                  </div>
-                                ) : (
-                                  <div>
-                                    {lang === 'en' ? `Viewing ${tabLabel}` : `正在查看${tabLabel}`}
-                                  </div>
-                                )}
-                              </div>
-
-                              {u.active_file && (
-                                <button
-                                  type="button"
-                                  data-silent-peek-btn={u.handle}
-                                  onClick={() => {
-                                    setSelectedOnlineUser(null)
-                                    setActiveTab('write')
-                                    setWriteJumpTarget({
-                                      file: u.active_file!,
-                                      line: u.active_line || 1,
-                                      nonce: Date.now(),
-                                      silent: true,
-                                    })
-                                  }}
-                                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#47A141] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#3d8d38]"
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                  {lang === 'en'
-                                    ? 'Peek quietly (keep my cursor)'
-                                    : '静默查看位置（不移动我的光标）'}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  data-topbar-team-btn="true"
-                  onClick={() => {
-                    setTeamModalTab('members')
-                    setTeamModalOpen(true)
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] transition hover:border-emerald-500/50 hover:bg-[#2a313c]"
-                >
-                  <Users className="h-3.5 w-3.5 text-[#47A141]" />
-                  {lang === 'en' ? 'Share' : '协作'}
-                </button>
-              </div>
-            )}
-
-            {/* Compile & PDF Status Group */}
-            <div className="flex items-center overflow-hidden rounded-md border border-[#30363d] bg-[#21262d]">
-              {(!isServerMode ||
-                authStatus?.user?.role === 'admin' ||
-                (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter') && (
-                <button
-                  type="button"
-                  disabled={!activeRepoId || compiling}
-                  onClick={() => void handleCompile()}
-                  title={
-                    compile
-                      ? lang === 'en'
-                        ? `${compile.pages != null ? `${compile.pages} pages` : '? pages'} · ${compile.overfull_count} overfull${compile.ok ? '' : ' · Compile failed'}`
-                        : `${compile.pages != null ? `${compile.pages} 页` : '? 页'} · ${compile.overfull_count} 处溢出${compile.ok ? '' : ' · 编译失败'}`
-                      : undefined
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#e6edf3] hover:bg-[#2a313c] disabled:opacity-40"
-                >
-                  {compiling ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-purple-400" />
-                  ) : (
-                    <Hammer className="h-3.5 w-3.5 text-purple-400" />
-                  )}
-                  {t('topbar.compile')}
-                  {compile && !compile.ok && (
-                    <span
-                      aria-label="Compile failed"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
-                    />
-                  )}
-                </button>
-              )}
-
-              {!showRightPdfPane && compile?.pdf_path && (
-                <button
-                  type="button"
-                  onClick={() => void handleOpenPdf()}
-                  title={compile.pdf_path}
-                  className="inline-flex items-center gap-1 border-l border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-[#2a313c]"
-                >
-                  {t('topbar.openPdf')}
-                  <ExternalLink className="h-3 w-3" />
-                </button>
-              )}
-
-              {texStatus && !texStatus.available && (
-                <button
-                  type="button"
-                  onClick={() => setTexSetupOpen(true)}
-                  title={t('tex.setupTooltip')}
-                  className="inline-flex items-center gap-1 border-l border-[#30363d] bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
-                >
-                  {t('tex.setupBtn')}
-                </button>
-              )}
-            </div>
-
-            {/* Split-Pane Inline PDF Toggle */}
-            <button
-              type="button"
-              disabled={!activeRepoId}
-              onClick={handleTogglePdfPane}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
-                showRightPdfPane
-                  ? 'border-purple-500/60 bg-purple-500/20 text-purple-200'
-                  : 'border-[#30363d] bg-[#21262d] text-[#c9d1d9] hover:border-purple-500/40 hover:text-purple-200'
-              }`}
-            >
-              <PanelRight className="h-3.5 w-3.5 text-purple-300" />
-              {t('topbar.splitPdf')}
-            </button>
-
-            {/* Secondary Tools Dropdown (Audit / Version History / Export Zip) */}
-            <div ref={moreMenuRef} className="relative">
-              <button
-                type="button"
-                data-topbar-more-btn="true"
-                disabled={!activeRepoId}
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                title={lang === 'en' ? 'More tools' : '更多工具'}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#c9d1d9] transition hover:border-sky-500/45 hover:bg-[#2a313c] hover:text-[#e6edf3] disabled:opacity-40"
-              >
-                {runningAudit ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                ) : (
-                  <MoreHorizontal className="h-3.5 w-3.5" />
-                )}
-                <span>{lang === 'en' ? 'More' : '更多'}</span>
-              </button>
-
-              {moreMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute top-full right-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] p-1 shadow-xl"
-                >
-                  <button
-                    type="button"
-                    disabled={runningAudit}
-                    onClick={() => {
-                      setMoreMenuOpen(false)
-                      void handleRunAudit(false)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)] disabled:opacity-50"
-                  >
-                    <ScanSearch className="h-3.5 w-3.5 text-sky-500" />
-                    <span>{lang === 'en' ? 'Run Submission Audit' : '运行投稿检查'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-topbar-history-btn="true"
-                    onClick={() => {
-                      setMoreMenuOpen(false)
-                      setHistoryModalOpen(true)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
-                  >
-                    <History className="h-3.5 w-3.5 text-indigo-500" />
-                    <span>{t('topbar.history')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-topbar-export-btn="true"
-                    onClick={() => {
-                      setMoreMenuOpen(false)
-                      setExportModalOpen(true)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-[var(--po-text-primary)] transition hover:bg-[var(--po-bg-hover)]"
-                  >
-                    <FileArchive className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>{t('topbar.exportZip')}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Summon AI Deep Review CTA */}
-            <button
-              type="button"
-              data-summon-review-btn="true"
-              disabled={!activeRepoId}
-              onClick={() => setSummonModalState({ open: true })}
-              className="inline-flex items-center gap-1.5 rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:opacity-40"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {t('topbar.summonReview')}
-            </button>
-          </div>
-        </header>
+        <Topbar
+          activeRepo={activeRepo}
+          activeRepoId={activeRepoId}
+          loadingRepoData={loadingRepoData}
+          agentStatus={agentStatus}
+          pendingCommentCount={pendingCommentCount}
+          dispatchingPending={dispatchingPending}
+          focusMode={sidebarCollapsed && activeTab === 'write'}
+          agentEditPolicy={agentEditPolicy}
+          isServerMode={isServerMode}
+          authStatus={authStatus}
+          onlineUsers={onlineUsers}
+          canCompile={canEditActiveRepo}
+          compiling={compiling}
+          compile={compile}
+          showRightPdfPane={showRightPdfPane}
+          texStatus={texStatus}
+          runningAudit={runningAudit}
+          onRefresh={() => {
+            if (activeRepoId) void loadRepoWorkspace(activeRepoId)
+            void loadRules()
+            void loadAgentStatus(activeRepoId)
+          }}
+          onCopyWatchCommand={() => void handleCopyWatchCommand()}
+          onDispatchPending={() => void handleDispatchPending()}
+          onChangeAgentEditPolicy={(next) => void handleChangeAgentEditPolicy(next)}
+          onToggleFocusMode={() => {
+            if (sidebarCollapsed && activeTab === 'write') {
+              setSidebarCollapsed(false)
+            } else {
+              setActiveTab('write')
+              setSidebarCollapsed(true)
+              if (pdfAvailable) {
+                setPdfUserToggled(true)
+                setPdfPaneOpen(true)
+              }
+            }
+          }}
+          onSilentPeekCollaborator={(file, line) => {
+            setActiveTab('write')
+            setWriteJumpTarget({
+              file,
+              line,
+              nonce: Date.now(),
+              silent: true,
+            })
+          }}
+          onOpenTeamModal={() => {
+            setTeamModalTab('members')
+            setTeamModalOpen(true)
+          }}
+          onCompile={() => void handleCompile()}
+          onOpenPdf={() => void handleOpenPdf()}
+          onOpenTexSetup={() => setTexSetupOpen(true)}
+          onTogglePdfPane={handleTogglePdfPane}
+          onRunAudit={() => void handleRunAudit(false)}
+          onOpenHistory={() => setHistoryModalOpen(true)}
+          onOpenExport={() => setExportModalOpen(true)}
+          onOpenSummonReview={() => setSummonModalState({ open: true })}
+        />
 
         {/* Split Workspace Container (Left Active View + Right Resizable PDF Pane) */}
         <div ref={workspaceSplitRef} className="flex min-h-0 flex-1 overflow-hidden">
@@ -2335,11 +1578,7 @@ export default function App() {
                 compile={compile}
                 pdfPaneOpen={showRightPdfPane}
                 serverMode={isServerMode}
-                canEdit={
-                  !isServerMode ||
-                  authStatus?.user?.role === 'admin' ||
-                  (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter'
-                }
+                canEdit={canEditActiveRepo}
                 workspaceMutatedNonce={workspaceMutatedNonce}
                 currentUser={authStatus?.user ?? null}
                 jumpTarget={writeJumpTarget}
@@ -2372,11 +1611,7 @@ export default function App() {
                 sectionFiles={overviewSectionFiles}
                 loading={loadingRepoData}
                 pdfPaneOpen={showRightPdfPane}
-                canEdit={
-                  !isServerMode ||
-                  authStatus?.user?.role === 'admin' ||
-                  (activeRepo?.repo_role ?? overview?.repo?.repo_role ?? 'editor') !== 'commenter'
-                }
+                canEdit={canEditActiveRepo}
                 workspaceMutatedNonce={workspaceMutatedNonce}
                 agentStatus={agentStatus}
                 commentsByTarget={commentsByTarget}
@@ -2457,7 +1692,11 @@ export default function App() {
                 aria-orientation="vertical"
                 aria-label="Resize PDF split pane"
                 data-resize-handle="pdf"
-                title={lang === 'en' ? 'Drag to resize (double-click to reset to 48%)' : '拖动调整分屏比例（双击重置为 48%）'}
+                title={
+                  lang === 'en'
+                    ? 'Drag to resize (double-click to reset to 48%)'
+                    : '拖动调整分屏比例（双击重置为 48%）'
+                }
                 onMouseDown={(e) => {
                   e.preventDefault()
                   setIsDraggingSplit(true)
