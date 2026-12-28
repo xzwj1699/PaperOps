@@ -596,7 +596,7 @@ export default function App() {
         setPdfFocusLabel(opts.label)
       }
       if (opts?.highlightBoxes !== undefined) {
-        setHighlightBoxes(opts.highlightBoxes)
+        setHighlightBoxes([...opts.highlightBoxes])
       }
       if (opts?.openPane) {
         setPdfUserToggled(true)

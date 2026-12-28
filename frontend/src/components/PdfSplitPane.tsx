@@ -82,6 +82,7 @@ interface PdfPageCanvasProps {
   annotateMode: boolean
   eyeCareMode: PdfEyeCareMode
   highlights: HighlightBox[]
+  highlightFading: boolean
   draftBox: DraftBox | null
   pinnedBox: HighlightBox | null
   clickPt: { page: number; x: number; y: number } | null
@@ -102,6 +103,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
   annotateMode,
   eyeCareMode,
   highlights,
+  highlightFading,
   draftBox,
   pinnedBox,
   clickPt,
@@ -332,7 +334,7 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
         </div>
       )}
 
-      {/* Forward SyncTeX Amber Highlight Overlays (live GPU displayScale) */}
+      {/* Forward SyncTeX Amber Highlight Overlays (auto-fades smoothly like Overleaf) */}
       {highlights.map((box, idx) => (
         <div
           key={`${box.page}-${idx}-${box.x}-${box.y}`}
@@ -344,7 +346,9 @@ const PdfPageCanvas = memo(function PdfPageCanvas({
             width: `${Math.max(14, box.width * displayScale)}px`,
             height: `${Math.max(11, box.height * displayScale)}px`,
           }}
-          className="pointer-events-none absolute z-20 rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)]"
+          className={`pointer-events-none absolute z-20 rounded-sm border border-amber-400/80 bg-amber-400/25 shadow-[0_0_12px_rgba(251,191,36,0.35)] transition-opacity duration-700 ease-out ${
+            highlightFading ? 'opacity-0' : 'opacity-100'
+          }`}
         />
       ))}
 
@@ -418,6 +422,26 @@ export function PdfSplitPane({
   const [committedZoom, setCommittedZoom] = useState<ZoomSetting>('fit')
   const [annotateMode, setAnnotateMode] = useState(false)
   const [pageInput, setPageInput] = useState(String(pdfPage))
+  const [highlightPhase, setHighlightPhase] = useState<'visible' | 'fading' | 'hidden'>('hidden')
+
+  // Auto-fade forward SyncTeX amber highlight after ~2.6s (just like Overleaf)
+  useEffect(() => {
+    if (highlightBoxes.length === 0) {
+      setHighlightPhase('hidden')
+      return
+    }
+    setHighlightPhase('visible')
+    const fadeTimer = window.setTimeout(() => {
+      setHighlightPhase('fading')
+    }, 2600)
+    const hideTimer = window.setTimeout(() => {
+      setHighlightPhase('hidden')
+    }, 3350)
+    return () => {
+      window.clearTimeout(fadeTimer)
+      window.clearTimeout(hideTimer)
+    }
+  }, [highlightBoxes])
 
   useEffect(() => {
     if (boxAnnotateSignal > 0) {
@@ -1580,7 +1604,10 @@ export function PdfSplitPane({
                       }
                       annotateMode={annotateMode}
                       eyeCareMode={eyeCareMode}
-                      highlights={highlightsByPage.get(pNum) ?? []}
+                      highlights={
+                        highlightPhase === 'hidden' ? [] : (highlightsByPage.get(pNum) ?? [])
+                      }
+                      highlightFading={highlightPhase === 'fading'}
                       draftBox={draftBox}
                       pinnedBox={popoverOpen ? pinnedBox : null}
                       clickPt={popoverOpen ? clickPt : null}
