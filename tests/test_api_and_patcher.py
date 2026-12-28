@@ -2581,7 +2581,16 @@ def test_pr_queue_overlap_batch_apply_dismiss_and_supersedes(
     sec_path.write_text("\n".join(sec_lines) + "\n", encoding="utf-8")
     subprocess.run(["git", "add", "4-batch.tex"], cwd=paper_git_repo, check=True)
     subprocess.run(
-        ["git", "commit", "-m", "Add batch test section"],
+        [
+            "git",
+            "-c",
+            "user.name=Student",
+            "-c",
+            "user.email=student@example.com",
+            "commit",
+            "-m",
+            "Add batch test section",
+        ],
         cwd=paper_git_repo,
         check=True,
         capture_output=True,
