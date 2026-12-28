@@ -336,9 +336,14 @@ def rename_repo_file(
 
 
 def delete_repo_file(
-    repo_path: Path | str, rel_path: str, main_tex: str = "main.tex"
+    repo_path: Path | str,
+    rel_path: str,
+    main_tex: str = "main.tex",
+    recursive: bool = False,
 ) -> str:
-    """Safely delete a regular file inside repo_path (refuses .git, directories, and main_tex)."""
+    """Safely delete a regular file or folder inside repo_path (refuses .git, repo root, and main_tex)."""
+    import shutil
+
     repo_root = Path(repo_path).expanduser().resolve()
     rel_posix, target = _assert_safe_repo_path(repo_root, rel_path)
     main_norm = main_tex.strip().lstrip("./")
@@ -347,7 +352,22 @@ def delete_repo_file(
     if not target.exists():
         raise AssetNotFoundError(f"File not found: {rel_posix}")
     if target.is_dir():
-        raise AssetError(f"Refusing to delete directory: {rel_posix}")
+        if target == repo_root:
+            raise AssetError("Cannot delete repository root directory.")
+        main_target = (repo_root / main_norm).resolve()
+        try:
+            main_target.relative_to(target)
+            raise AssetError(f"Cannot delete folder containing main TeX file: {rel_posix}")
+        except ValueError:
+            pass
+        has_entries = any(target.iterdir())
+        if has_entries and not recursive:
+            raise AssetError(f"Directory is not empty: {rel_posix}")
+        if has_entries:
+            shutil.rmtree(target)
+        else:
+            target.rmdir()
+        return rel_posix
     target.unlink()
     return rel_posix
 

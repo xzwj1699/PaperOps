@@ -69,6 +69,7 @@ interface WriteFileTreePaneProps {
   onCopyFigure: (path: string) => void
   onOpenRename: (path: string) => void
   onOpenDelete: (path: string) => void
+  onOpenDeleteFolder: (path: string, fileCount: number) => void
 }
 
 export function WriteFileTreePane({
@@ -114,8 +115,9 @@ export function WriteFileTreePane({
   onCopyFigure,
   onOpenRename,
   onOpenDelete,
+  onOpenDeleteFolder,
 }: WriteFileTreePaneProps) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const isFiltering = fileFilter.trim().length > 0
 
   const renderNodes = (nodes: FileTreeNode[], depth: number): ReactNode =>
@@ -215,6 +217,18 @@ export function WriteFileTreePane({
                   className="rounded p-0.5 text-[#8b949e] hover:bg-[#21262d] hover:text-sky-300"
                 >
                   <FolderPlus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  data-tree-dir-delete={node.path}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenDeleteFolder(node.path, node.fileCount)
+                  }}
+                  title={lang === 'en' ? 'Delete folder' : '删除文件夹'}
+                  className="rounded p-0.5 text-[#8b949e] hover:bg-red-500/15 hover:text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
                 </button>
               </div>
             </div>

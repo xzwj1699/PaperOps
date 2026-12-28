@@ -885,10 +885,11 @@ export const api = {
     )
   },
 
-  deleteRepoFile(repoId: string, path: string): Promise<DeleteFileResponse> {
-    const qs = new URLSearchParams({ path }).toString()
+  deleteRepoFile(repoId: string, path: string, recursive = false): Promise<DeleteFileResponse> {
+    const params = new URLSearchParams({ path })
+    if (recursive) params.set('recursive', 'true')
     return request<DeleteFileResponse>(
-      `/api/repos/${encodeURIComponent(repoId)}/files?${qs}`,
+      `/api/repos/${encodeURIComponent(repoId)}/files?${params.toString()}`,
       { method: 'DELETE' },
     )
   },

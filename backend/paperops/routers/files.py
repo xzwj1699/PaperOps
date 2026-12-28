@@ -163,21 +163,32 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.delete("/api/repos/{repo_id}/files")
     def delete_repo_file_endpoint(
         repo_id: str,
+        request: Request,
         path: str = Query(..., min_length=1),
+        recursive: bool = Query(default=False),
     ) -> dict[str, str]:
+        ctx.assert_repo_role(request, repo_id, "editor")
         store, repo = ctx.require_repo(repo_id)
 
         try:
             deleted = delete_repo_file(
-                repo_path=repo.path, rel_path=path, main_tex=repo.main_tex
+                repo_path=repo.path,
+                rel_path=path,
+                main_tex=repo.main_tex,
+                recursive=recursive,
             )
         except AssetNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except AssetError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        if deleted.lower().endswith(".tex"):
+        if deleted.lower().endswith(".tex") or recursive:
             store.sync_sections(repo)
+        ctx.broadcast_workspace_event(
+            repo.id,
+            "workspace_mutated",
+            {"reason": "file_deleted", "path": deleted},
+        )
         return {"deleted": deleted}
 
     @router.post("/api/repos/{repo_id}/files/mkdir")

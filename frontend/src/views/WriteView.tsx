@@ -303,7 +303,11 @@ export function WriteView({
   const [renameUpdateRefs, setRenameUpdateRefs] = useState(true)
   const [submittingRename, setSubmittingRename] = useState(false)
 
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    path: string
+    isDir?: boolean
+    fileCount?: number
+  } | null>(null)
   const [submittingDelete, setSubmittingDelete] = useState(false)
 
   // Math Symbols, Live KaTeX Preview, Templates & Table Builder
@@ -1665,12 +1669,16 @@ export function WriteView({
   const handleConfirmDelete = async () => {
     if (!deleteTarget || submittingDelete) return
     const target = deleteTarget
+    const targetPath = target.path
+    const isDir = Boolean(target.isDir)
     setSubmittingDelete(true)
     try {
-      await api.deleteRepoFile(repoId, target)
+      await api.deleteRepoFile(repoId, targetPath, isDir)
       setDeleteTarget(null)
-      if (previewFigure === target) setPreviewFigure(null)
-      if (activeFileRef.current === target) {
+      const matchesDeleted = (p: string | null) =>
+        Boolean(p && (p === targetPath || (isDir && p.startsWith(`${targetPath}/`))))
+      if (matchesDeleted(previewFigure)) setPreviewFigure(null)
+      if (matchesDeleted(activeFileRef.current)) {
         setActiveFile(null)
         setDirty(false)
         savedContentRef.current = ''
@@ -1683,11 +1691,20 @@ export function WriteView({
       await refreshFileTree(false)
       void loadSymbols()
       void loadOutline()
-      onToast('info', lang === 'en' ? `Deleted ${target}` : `已删除文件 ${target}`)
+      onToast(
+        'info',
+        isDir
+          ? lang === 'en'
+            ? `Deleted folder ${targetPath}/`
+            : `已删除文件夹 ${targetPath}/`
+          : lang === 'en'
+            ? `Deleted ${targetPath}`
+            : `已删除文件 ${targetPath}`,
+      )
     } catch (err) {
       onToast(
         'error',
-        lang === 'en' ? 'Delete failed' : '删除文件失败',
+        lang === 'en' ? 'Delete failed' : '删除失败',
         err instanceof Error ? err.message : undefined,
       )
     } finally {
@@ -2052,7 +2069,10 @@ export function WriteView({
                 onInsertFigure={handleInsertIncludeGraphics}
                 onCopyFigure={(fig) => void handleCopyIncludeGraphics(fig)}
                 onOpenRename={openRenameDialog}
-                onOpenDelete={setDeleteTarget}
+                onOpenDelete={(path) => setDeleteTarget({ path, isDir: false })}
+                onOpenDeleteFolder={(path, fileCount) =>
+                  setDeleteTarget({ path, isDir: true, fileCount })
+                }
               />
             )}
           </aside>
@@ -2598,9 +2618,20 @@ export function WriteView({
             </div>
 
             <div className="space-y-2 text-xs text-[#c9d1d9]">
-              <p>{t('write.deleteConfirmDesc')}</p>
+              <p>
+                {deleteTarget.isDir
+                  ? deleteTarget.fileCount && deleteTarget.fileCount > 0
+                    ? lang === 'en'
+                      ? `Delete this folder and all ${deleteTarget.fileCount} file(s) inside? This cannot be undone.`
+                      : `确认删除该文件夹及其中的 ${deleteTarget.fileCount} 个文件？此操作不可撤销。`
+                    : lang === 'en'
+                      ? 'Delete this empty folder?'
+                      : '确认删除这个空文件夹？'
+                  : t('write.deleteConfirmDesc')}
+              </p>
               <div className="rounded border border-red-500/30 bg-[#0d1117] px-3 py-2 font-mono text-red-200">
-                {deleteTarget}
+                {deleteTarget.path}
+                {deleteTarget.isDir ? '/' : ''}
               </div>
             </div>
 
