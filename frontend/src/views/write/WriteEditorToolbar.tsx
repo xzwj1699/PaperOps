@@ -231,7 +231,7 @@ export function WriteEditorToolbar({
                 }`}
               >
                 <Zap className="h-3 w-3" />
-                {lang === 'en' ? 'Auto' : '自动编'}
+                {lang === 'en' ? 'Auto Compile' : '自动编译'}
               </button>
 
               <button
