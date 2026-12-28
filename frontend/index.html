@@ -18,19 +18,19 @@
             vscode: 'dark',
             obsidian: 'dark',
           };
-          var pref = parsed && parsed.theme ? parsed.theme : 'midnight';
-          var effective = 'midnight';
+          var pref = parsed && parsed.theme ? parsed.theme : 'overleaf';
+          var effective = 'overleaf';
           if (pref === 'auto') {
             var prefersDark =
               window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-            var autoDark = parsed && valid[parsed.autoDarkTheme] ? parsed.autoDarkTheme : 'midnight';
+            var autoDark = parsed && valid[parsed.autoDarkTheme] ? parsed.autoDarkTheme : 'vscode';
             var autoLight =
               parsed && valid[parsed.autoLightTheme] ? parsed.autoLightTheme : 'overleaf';
             effective = prefersDark ? autoDark : autoLight;
           } else if (valid[pref]) {
             effective = pref;
           }
-          var scheme = valid[effective] || 'dark';
+          var scheme = valid[effective] || 'light';
           var root = document.documentElement;
           root.dataset.theme = effective;
           root.dataset.colorScheme = scheme;

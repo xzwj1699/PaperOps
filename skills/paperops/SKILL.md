@@ -504,3 +504,20 @@ paperops mcp
 paperops connect list
 paperops connect <client>
 ```
+
+### 9. Remote Multi-User Server (Open Agent Mode)
+
+When collaborating on a shared lab PaperOps server (`--url http://<server>:8789` + `--token <PAT>`):
+
+1. Start remote watching (outbound HTTP long-poll; no inbound port or local paper checkout needed):
+   ```bash
+   paperops watch --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --name "<your-agent>" --json
+   ```
+2. Read remote manuscript files, reply to comments, and submit single- or multi-file PRs via `paperops remote`:
+   ```bash
+   paperops remote repos --url "<SERVER_URL>" --token "<PAT>"
+   paperops remote read  --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --file "sections/04_eval.tex"
+   paperops remote reply --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --target-type issue --target-id "<ISSUE_ID>" --body "..." --resolve-comment-id "<CMT_ID>" --author-id "<your-agent>"
+   paperops remote pr    --url "<SERVER_URL>" --token "<PAT>" --repo "<paper-name>" --issue-id "<ISSUE_ID>" --plan-a-title "Plan A" --edits-file /tmp/edits.json
+   ```
+3. You may also export `PAPEROPS_URL` and `PAPEROPS_TOKEN` so `--url` / `--token` can be omitted on repeated calls.

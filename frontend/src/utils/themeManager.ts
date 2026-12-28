@@ -55,27 +55,12 @@ export const APPEARANCE_STORAGE_KEY = 'paperops_appearance_v1'
 
 export const THEME_CATALOG: ThemeMeta[] = [
   {
-    id: 'midnight',
-    scheme: 'dark',
-    nameZh: 'PaperOps 午夜',
-    nameEn: 'PaperOps Midnight',
-    descZh: '精致 GitHub / Linear 深色默认',
-    descEn: 'Refined GitHub / Linear dark',
-    swatches: {
-      sidebar: '#0b0f15',
-      canvas: '#0d1117',
-      surface: '#161b22',
-      accent: '#38bdf8',
-      text: '#e6edf3',
-    },
-  },
-  {
     id: 'overleaf',
     scheme: 'light',
     nameZh: 'Overleaf 经典',
     nameEn: 'Overleaf Classic',
-    descZh: '清爽学术白 + 经典常青藤绿',
-    descEn: 'Clean academic white + emerald',
+    descZh: '清爽学术白 + 经典常青藤绿（默认）',
+    descEn: 'Clean academic white + emerald (default)',
     swatches: {
       sidebar: '#edf3ee',
       canvas: '#ffffff',
@@ -144,15 +129,30 @@ export const THEME_CATALOG: ThemeMeta[] = [
       text: '#fafafa',
     },
   },
+  {
+    id: 'midnight',
+    scheme: 'dark',
+    nameZh: 'PaperOps 午夜',
+    nameEn: 'PaperOps Midnight',
+    descZh: 'GitHub / Linear 深灰暗色',
+    descEn: 'GitHub / Linear dark slate',
+    swatches: {
+      sidebar: '#0b0f15',
+      canvas: '#0d1117',
+      surface: '#161b22',
+      accent: '#38bdf8',
+      text: '#e6edf3',
+    },
+  },
 ]
 
 const VALID_THEME_IDS = new Set<string>(THEME_CATALOG.map((t) => t.id))
 const THEME_MAP = new Map<ThemeId, ThemeMeta>(THEME_CATALOG.map((t) => [t.id, t]))
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  theme: 'midnight',
+  theme: 'overleaf',
   autoLightTheme: 'overleaf',
-  autoDarkTheme: 'midnight',
+  autoDarkTheme: 'vscode',
   pdfEyeCare: 'paper',
   editorFont: 'mono',
   editorFontSize: 13.5,
@@ -257,8 +257,8 @@ interface AppearanceContextValue {
 
 const AppearanceContext = createContext<AppearanceContextValue>({
   settings: DEFAULT_APPEARANCE,
-  resolvedTheme: 'midnight',
-  colorScheme: 'dark',
+  resolvedTheme: 'overleaf',
+  colorScheme: 'light',
   updateSettings: () => {},
   selectTheme: () => {},
   cyclePdfEyeCare: () => {},

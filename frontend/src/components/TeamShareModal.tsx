@@ -25,6 +25,7 @@ import { CustomSelect } from './CustomSelect'
 
 interface TeamShareModalProps {
   open: boolean
+  initialTab?: 'members' | 'tokens'
   repoId: string | null
   repoName?: string | null
   currentUser: AuthUser | null
@@ -34,6 +35,7 @@ interface TeamShareModalProps {
 
 export function TeamShareModal({
   open,
+  initialTab = 'members',
   repoId,
   repoName,
   currentUser,
@@ -41,7 +43,7 @@ export function TeamShareModal({
   onToast,
 }: TeamShareModalProps) {
   const { lang } = useI18n()
-  const [tab, setTab] = useState<'members' | 'tokens'>('members')
+  const [tab, setTab] = useState<'members' | 'tokens'>(initialTab)
   const [members, setMembers] = useState<RepoMember[]>([])
   const [invites, setInvites] = useState<InviteInfo[]>([])
   const [tokens, setTokens] = useState<PersonalToken[]>([])
@@ -54,6 +56,7 @@ export function TeamShareModal({
   const [creatingToken, setCreatingToken] = useState(false)
   const [freshToken, setFreshToken] = useState<string | null>(null)
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [copiedPrompt, setCopiedPrompt] = useState(false)
 
   const myMember = members.find((m) => m.id === currentUser?.id)
   const canManage =
@@ -91,10 +94,11 @@ export function TeamShareModal({
 
   useEffect(() => {
     if (open) {
+      setTab(initialTab)
       setFreshToken(null)
       void loadData()
     }
-  }, [open, loadData])
+  }, [open, initialTab, loadData])
 
   if (!open) return null
 
@@ -195,10 +199,24 @@ export function TeamShareModal({
     }
   }
 
+  const agentHandle = `${currentUser?.handle || 'agent'}-agent`
   const watchCmd = freshToken
-    ? `paperops watch --url ${serverOrigin} --token ${freshToken} --name ${
-        currentUser?.handle || 'agent'
-      }-agent${repoName ? ` --repo "${repoName}"` : ''} --json`
+    ? `paperops watch --url ${serverOrigin} --token ${freshToken} --name ${agentHandle}${
+        repoName ? ` --repo "${repoName}"` : ''
+      } --json`
+    : ''
+  const agentConnectPrompt = freshToken
+    ? lang === 'en'
+      ? `Connect as my Open Agent to the remote PaperOps server (${serverOrigin}) and listen for mentions of @${agentHandle}${
+          repoName ? ` on paper "${repoName}"` : ''
+        }:\n1. Start live watching: \`${watchCmd}\`\n2. When a comment or review request arrives, read remote files via \`paperops remote read --url ${serverOrigin} --token ${freshToken} --repo "${
+          repoName || '<repo>'
+        }" --file <path>\`, reply via \`paperops remote reply\`, and submit edits via \`paperops remote pr\` (use \`--edits-file\` for multi-file PRs; never modify local files).`
+      : `请作为我的 Open Agent 接入远程 PaperOps 论文服务器（${serverOrigin}），监听${
+          repoName ? `《${repoName}》中` : ''
+        }指向 @${agentHandle} 的讨论与审稿任务：\n1. 运行实时监听：\`${watchCmd}\`\n2. 收到待回复评论或提案请求后，用 \`paperops remote read --url ${serverOrigin} --token ${freshToken} --repo "${
+          repoName || '<repo>'
+        }" --file <path>\` 读取远程源码，用 \`paperops remote reply\` 回复讨论，用 \`paperops remote pr\` 提交修改提案（跨文件改动请用 \`--edits-file\` 合并成单个多文件 PR）。`
     : ''
 
   return (
@@ -494,33 +512,53 @@ export function TeamShareModal({
               </form>
 
               {freshToken && (
-                <div className="space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
-                  <div className="font-semibold text-emerald-300">
+                <div className="space-y-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-300">
                     {lang === 'en'
                       ? 'Copy now — this token is shown only once:'
                       : '请立即复制（关闭后不再显示明文）：'}
                   </div>
-                  <pre className="overflow-x-auto rounded bg-[var(--po-bg-canvas)] p-2 font-mono text-[11px] text-[var(--po-text-primary)]">
+                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-[var(--po-bg-canvas)] p-2 font-mono text-[11px] text-[var(--po-text-primary)]">
                     {watchCmd}
                   </pre>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await copyToClipboard(watchCmd)
-                      setCopiedCmd(true)
-                      setTimeout(() => setCopiedCmd(false), 1800)
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30"
-                  >
-                    {copiedCmd ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                    {copiedCmd
-                      ? lang === 'en'
-                        ? 'Copied Command'
-                        : '已复制启动命令'
-                      : lang === 'en'
-                        ? 'Copy Watch Command'
-                        : '复制本地 Agent 连接命令'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyToClipboard(agentConnectPrompt)
+                        setCopiedPrompt(true)
+                        setTimeout(() => setCopiedPrompt(false), 1800)
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#47A141] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#3d8d38]"
+                    >
+                      {copiedPrompt ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedPrompt
+                        ? lang === 'en'
+                          ? 'Copied Agent Prompt'
+                          : '已复制给 AI 对话的启动指令'
+                        : lang === 'en'
+                          ? 'Copy Prompt for AI Agent'
+                          : '复制给 AI Agent 的启动指令'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyToClipboard(watchCmd)
+                        setCopiedCmd(true)
+                        setTimeout(() => setCopiedCmd(false), 1800)
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--po-text-primary)] hover:bg-[var(--po-bg-hover)]"
+                    >
+                      {copiedCmd ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                      {copiedCmd
+                        ? lang === 'en'
+                          ? 'Copied CLI'
+                          : '已复制终端命令'
+                        : lang === 'en'
+                          ? 'Copy CLI Command'
+                          : '仅复制终端命令'}
+                    </button>
+                  </div>
                 </div>
               )}
 

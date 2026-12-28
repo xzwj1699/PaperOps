@@ -205,6 +205,7 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([])
   const [teamModalOpen, setTeamModalOpen] = useState(false)
+  const [teamModalTab, setTeamModalTab] = useState<'members' | 'tokens'>('members')
   const workspaceWsRef = useRef<WebSocket | null>(null)
   const activeWriteFileRef = useRef<string | null>(null)
   const initialInviteCode = useMemo(() => {
@@ -1291,13 +1292,19 @@ export default function App() {
   )
 
   const handleCopyWatchCommand = useCallback(async () => {
+    if (isServerMode) {
+      setPendingMenuOpen(false)
+      setTeamModalTab('tokens')
+      setTeamModalOpen(true)
+      return
+    }
     await copyToClipboard(WATCH_TRIGGER_CMD)
     setPendingMenuOpen(false)
     pushToast(
       'success',
       '已复制监听命令，粘贴到当前 AI 对话即可开启实时监听。',
     )
-  }, [pushToast])
+  }, [isServerMode, pushToast])
 
   const handleDispatchPending = async () => {
     if (!activeRepoId) return
@@ -1635,7 +1642,10 @@ export default function App() {
               <div className="flex items-center justify-between gap-2 border-t border-[#262c36] px-3 py-2.5">
                 <button
                   type="button"
-                  onClick={() => setTeamModalOpen(true)}
+                  onClick={() => {
+                    setTeamModalTab('members')
+                    setTeamModalOpen(true)
+                  }}
                   className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-[#161b22]"
                 >
                   <span
@@ -1900,7 +1910,10 @@ export default function App() {
                 <button
                   type="button"
                   data-topbar-team-btn="true"
-                  onClick={() => setTeamModalOpen(true)}
+                  onClick={() => {
+                    setTeamModalTab('members')
+                    setTeamModalOpen(true)
+                  }}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#30363d] bg-[#21262d] px-2.5 py-1.5 text-xs font-medium text-[#e6edf3] transition hover:border-emerald-500/50 hover:bg-[#2a313c]"
                 >
                   <Users className="h-3.5 w-3.5 text-[#47A141]" />
@@ -2293,6 +2306,7 @@ export default function App() {
       {isServerMode && (
         <TeamShareModal
           open={teamModalOpen}
+          initialTab={teamModalTab}
           repoId={activeRepoId}
           repoName={activeRepo?.name}
           currentUser={authStatus?.user ?? null}
