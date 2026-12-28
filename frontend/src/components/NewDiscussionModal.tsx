@@ -127,9 +127,7 @@ export function NewDiscussionModal({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={
-                lang === 'en'
-                  ? 'e.g. Align benchmark counts across eval & conclusion'
-                  : '如：统一实验与结论中的基准数量 / 讨论第 2 节叙事结构'
+                lang === 'en' ? 'Title' : '输入标题'
               }
               className="w-full rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-3 py-2 text-xs text-[var(--po-text-primary)] placeholder-[var(--po-text-faint)] focus:border-[#47A141] focus:outline-none"
             />
@@ -152,8 +150,8 @@ export function NewDiscussionModal({
               }}
               placeholder={
                 lang === 'en'
-                  ? 'Describe the question or change... Type @handle to notify a collaborator or Agent.'
-                  : '写下想讨论的问题或修改思路，输入 @ 可直接提及合作者或 Agent...'
+                  ? 'Write a comment, type @ to mention...'
+                  : '输入内容，@ 提及协作者或 Agent...'
               }
               className="w-full resize-y rounded-lg border border-[var(--po-border-strong)] bg-[var(--po-bg-canvas)] px-3 py-2 text-xs leading-relaxed text-[var(--po-text-primary)] placeholder-[var(--po-text-faint)] focus:border-[#47A141] focus:outline-none"
             />
