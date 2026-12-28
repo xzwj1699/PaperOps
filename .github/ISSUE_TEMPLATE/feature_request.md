@@ -20,7 +20,7 @@ Describe the workflow, CLI/MCP interface, or UI behavior you envision.
 - [ ] Deterministic Auditor (`backend/paperops/auditors/`)
 - [ ] Reviewer Persona Preset (`presets/personas/`)
 - [ ] UI Theme / Appearance (`themes.css` / `cmThemes.ts`)
-- [ ] Agent Integration (MCP / CLI / BYOA template)
+- [ ] Agent Integration (MCP / CLI / Open Agent template)
 - [ ] Git History / Submission Export / Packaging
 
 ## Additional Context

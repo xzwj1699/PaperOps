@@ -110,7 +110,7 @@ paperops/
 ├── presets/
 │   ├── personas/              # Community-sharable SKILL.md-compatible reviewer persona presets
 │   └── rules/                 # Opt-in YAML style rule packs (concise-academic, de-ai-writing, quantitative-claims)
-├── integrations/              # BYOA templates for Claude Code, Cursor, Codex CLI, OpenCode
+├── integrations/              # Open Agent templates for Claude Code, Cursor, Codex CLI, OpenCode
 ├── skills/paperops/SKILL.md   # Open-source Agent Skill
 ├── tests/                     # Pytest unit & integration test suite
 ├── scripts/                   # build_dist.sh, install_launchd.sh, uninstall_launchd.sh
