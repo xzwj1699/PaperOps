@@ -15,7 +15,7 @@ shift
 
 BIND_HOST="0.0.0.0"
 PORT="8789"
-REMOTE_DIR="\$HOME/paperops-server"
+REMOTE_DIR=""
 PYTHON_BIN="python3.11"
 
 while [ $# -gt 0 ]; do
@@ -27,6 +27,13 @@ while [ $# -gt 0 ]; do
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+REMOTE_HOME="$(ssh "${SSH_HOST}" 'printf %s "$HOME"')"
+if [ -z "${REMOTE_DIR}" ]; then
+  REMOTE_DIR="${REMOTE_HOME}/paperops-server"
+else
+  REMOTE_DIR="${REMOTE_DIR/#\~/${REMOTE_HOME}}"
+fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIST="$(mktemp -d)"
@@ -63,8 +70,17 @@ WS_DIR="${BASE_DIR}/workspaces"
 LOG_FILE="${BASE_DIR}/logs/paperops.log"
 PID_FILE="${BASE_DIR}/paperops.pid"
 
-if [ ! -d "${VENV_DIR}" ]; then
-  "${PYTHON_BIN}" -m venv "${VENV_DIR}"
+if [ ! -d "${VENV_DIR}" ] || [ ! -x "${VENV_DIR}/bin/pip" ]; then
+  rm -rf "${VENV_DIR}"
+  if ! "${PYTHON_BIN}" -m venv "${VENV_DIR}" 2>/dev/null; then
+    rm -rf "${VENV_DIR}"
+    if command -v virtualenv >/dev/null 2>&1; then
+      virtualenv -p "${PYTHON_BIN}" "${VENV_DIR}"
+    else
+      "${PYTHON_BIN}" -m venv --without-pip "${VENV_DIR}"
+      "${PYTHON_BIN}" -m pip --python "${VENV_DIR}/bin/python" install --quiet pip
+    fi
+  fi
 fi
 
 "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
