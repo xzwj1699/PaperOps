@@ -1459,7 +1459,7 @@ function WorkspaceApp() {
         isDraggingSidebar={isDraggingSidebar}
         activeDiscussionCount={activeDiscussionCount}
         openCheckCount={openCheckCount}
-        rulesCount={rules.length}
+        rulesCount={personas.length}
         isServerMode={isServerMode}
         authStatus={authStatus}
         canDeleteActiveRepo={canDeleteActiveRepo}

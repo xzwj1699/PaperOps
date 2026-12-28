@@ -19,7 +19,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'nav.write': '写作',
     'nav.issues': '讨论区',
     'nav.bibAnon': '投稿检查',
-    'nav.rules': '角色与规则',
+    'nav.rules': '审稿角色',
 
     // Top bar
     'topbar.noRepo': '未选择论文仓库',
@@ -488,7 +488,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'bib.arxivUpgrades': 'arXiv / DBLP 升级建议',
 
     // Rules Studio & Pluggable Personas
-    'rules.title': '角色与规则',
+    'rules.title': '审稿角色',
     'personas.subtabPersonas': '审稿角色',
     'personas.subtabRules': '确定性规则',
     'personas.newBtn': '新建角色',
@@ -722,7 +722,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'nav.write': 'Write',
     'nav.issues': 'Discussions',
     'nav.bibAnon': 'Checks',
-    'nav.rules': 'Personas & Rules',
+    'nav.rules': 'Reviewers',
 
     // Top bar
     'topbar.noRepo': 'No Repository Selected',
@@ -1190,7 +1190,7 @@ const DICT: Record<UILanguage, Record<string, string>> = {
     'bib.arxivUpgrades': 'arXiv / DBLP Upgrades',
 
     // Rules Studio & Pluggable Personas
-    'rules.title': 'Personas & Rules',
+    'rules.title': 'Reviewer Personas',
     'personas.subtabPersonas': 'Reviewer Personas',
     'personas.subtabRules': 'Deterministic Rules',
     'personas.newBtn': 'New Persona',

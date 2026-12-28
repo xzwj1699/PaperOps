@@ -332,7 +332,7 @@ export function AgentPromptModal({
           ) : loading && !prompt ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#8b949e]">
               <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-              {lang === 'en' ? 'Assembling context and style rules...' : '正在拼装上下文与品味规则...'}
+              {lang === 'en' ? 'Assembling paper context...' : '正在拼装论文上下文...'}
             </div>
           ) : (
             <pre className="whitespace-pre-wrap rounded-lg border border-[#30363d] bg-[#0d1117] p-4 font-mono text-[12px] leading-relaxed text-[#c9d1d9]">

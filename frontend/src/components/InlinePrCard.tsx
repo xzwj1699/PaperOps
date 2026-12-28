@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
-  BookmarkPlus,
   Check,
   CheckCircle2,
   GitMerge,
@@ -53,7 +52,6 @@ export function InlinePrCard({
   onApplyPR,
   onRejectPR,
   onRevertPR,
-  onSaveDistilledRule,
 }: InlinePrCardProps) {
   const { lang, t } = useI18n()
   const [activeOptionLabel, setActiveOptionLabel] = useState(
@@ -67,10 +65,6 @@ export function InlinePrCard({
 
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
-  const [distillRule, setDistillRule] = useState(true)
-  const [proposedRule, setProposedRule] = useState<CreateRulePayload | null>(null)
-  const [savingRule, setSavingRule] = useState(false)
-  const [savedRule, setSavedRule] = useState(false)
 
   useEffect(() => {
     setActiveOptionLabel(pr.selected_option || pr.options[0]?.label || 'A')
@@ -80,8 +74,6 @@ export function InlinePrCard({
     setEditedHunks([])
     setRejectOpen(false)
     setRejectReason('')
-    setProposedRule(null)
-    setSavedRule(false)
   }, [pr.id, pr.selected_option])
 
   const activeOption = useMemo(() => {
@@ -151,38 +143,11 @@ export function InlinePrCard({
     if (!rejectReason.trim()) return
     setBusy('reject')
     try {
-      const distilled = await onRejectPR(pr.id, rejectReason.trim(), distillRule)
+      await onRejectPR(pr.id, rejectReason.trim(), false)
       setRejectOpen(false)
       setRejectReason('')
-      if (distilled) {
-        setProposedRule({
-          scope: distilled.scope || 'personal',
-          category: distilled.category || 'custom',
-          pattern: distilled.pattern || '',
-          description: distilled.description || rejectReason.trim(),
-          severity: distilled.severity || 'style',
-          enabled: true,
-          source_note: distilled.source_note || `Distilled from rejected PR ${pr.id}`,
-        })
-        setSavedRule(false)
-      }
     } finally {
       setBusy(null)
-    }
-  }
-
-  const handleSaveRule = async () => {
-    if (!proposedRule) return
-    setSavingRule(true)
-    try {
-      await onSaveDistilledRule(proposedRule)
-      setSavedRule(true)
-      setTimeout(() => {
-        setProposedRule(null)
-        setSavedRule(false)
-      }, 1600)
-    } finally {
-      setSavingRule(false)
     }
   }
 
@@ -399,36 +364,6 @@ export function InlinePrCard({
           )
         })()}
 
-        {/* Distilled Rule 1-Click Confirmation */}
-        {proposedRule && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/45 bg-sky-500/10 px-3 py-2 text-xs">
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold text-sky-200">
-                {lang === 'en' ? 'Distilled style rule draft:' : '已提炼风格规则草稿：'}
-              </div>
-              <div className="truncate text-[11px] text-[#c9d1d9]">{proposedRule.description}</div>
-            </div>
-            <button
-              type="button"
-              disabled={savingRule || savedRule}
-              onClick={() => void handleSaveRule()}
-              className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-60"
-            >
-              {savedRule ? (
-                <>
-                  <Check className="h-3 w-3" />
-                  {lang === 'en' ? 'Saved' : '已沉淀'}
-                </>
-              ) : (
-                <>
-                  <BookmarkPlus className="h-3 w-3" />
-                  {lang === 'en' ? 'Save Rule' : '沉淀为新规则'}
-                </>
-              )}
-            </button>
-          </div>
-        )}
-
         {/* Inline Reject Reason Form */}
         {rejectOpen && pr.status === 'open' && (
           <form
@@ -441,39 +376,28 @@ export function InlinePrCard({
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder={
                 lang === 'en'
-                  ? 'Why reject this proposal? (used to distill a taste rule)'
-                  : '填写拒绝理由（将自动提炼为个人规则，避免后续重复建议）...'
+                  ? 'Why reject this proposal?'
+                  : '填写拒绝理由（方便 Agent 按你的意见调整）...'
               }
               className="w-full rounded border border-[#30363d] bg-[#161b22] px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder-[#6e7681] focus:border-sky-500 focus:outline-none"
               required
             />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-sky-200">
-                <input
-                  type="checkbox"
-                  checked={distillRule}
-                  onChange={(e) => setDistillRule(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-sky-500"
-                />
-                {lang === 'en' ? 'Distill into style rule' : '自动提炼为风格规则'}
-              </label>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setRejectOpen(false)}
-                  className="rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] text-[#c9d1d9]"
-                >
-                  {lang === 'en' ? 'Cancel' : '取消'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy === 'reject' || !rejectReason.trim()}
-                  className="inline-flex items-center gap-1 rounded bg-red-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-                >
-                  {busy === 'reject' && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {lang === 'en' ? 'Confirm Reject' : '确认拒绝'}
-                </button>
-              </div>
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRejectOpen(false)}
+                className="rounded border border-[#30363d] bg-[#21262d] px-2.5 py-1 text-[11px] text-[#c9d1d9]"
+              >
+                {lang === 'en' ? 'Cancel' : '取消'}
+              </button>
+              <button
+                type="submit"
+                disabled={busy === 'reject' || !rejectReason.trim()}
+                className="inline-flex items-center gap-1 rounded bg-red-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {busy === 'reject' && <Loader2 className="h-3 w-3 animate-spin" />}
+                {lang === 'en' ? 'Confirm Reject' : '确认拒绝'}
+              </button>
             </div>
           </form>
         )}

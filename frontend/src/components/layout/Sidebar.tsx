@@ -9,8 +9,8 @@ import {
   Plus,
   Shield,
   ShieldCheck,
-  Sliders,
   Trash2,
+  Users,
 } from 'lucide-react'
 import { CustomSelect } from '../CustomSelect'
 import { PaperOpsLogo } from '../PaperOpsLogo'
@@ -26,7 +26,7 @@ const NAV_ITEMS: Array<{
   { id: 'write', labelKey: 'nav.write', icon: PenLine },
   { id: 'issues', labelKey: 'nav.issues', icon: MessageSquare },
   { id: 'bib-anon', labelKey: 'nav.bibAnon', icon: ShieldCheck },
-  { id: 'rules', labelKey: 'nav.rules', icon: Sliders },
+  { id: 'rules', labelKey: 'nav.rules', icon: Users },
 ]
 
 interface SidebarProps {
