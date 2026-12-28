@@ -256,3 +256,13 @@ def test_yjs_crdt_coediting_and_workspace_presence(tmp_path: Path) -> None:
         msg = w_ws.receive_json()
         assert msg["type"] == "presence"
         assert any(u["handle"] == "alice" for u in msg["users"])
+
+    # Self-bootstrapping /agent-guide.md is publicly readable without auth (zero-skill Open Agent onboarding)
+    unauth = TestClient(app)
+    r_guide = unauth.get("/agent-guide.md")
+    assert r_guide.status_code == 200
+    assert "PaperOps Open Agent Guide" in r_guide.text
+    assert "/watch/wait" in r_guide.text
+    r_guide_api = unauth.get("/api/agent-guide")
+    assert r_guide_api.status_code == 200
+    assert "Zero-Install HTTP Mode" in r_guide_api.text

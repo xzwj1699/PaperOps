@@ -205,18 +205,19 @@ export function TeamShareModal({
         repoName ? ` --repo "${repoName}"` : ''
       } --json`
     : ''
+  const agentGuideUrl = `${serverOrigin}/agent-guide.md`
   const agentConnectPrompt = freshToken
     ? lang === 'en'
-      ? `Connect as my Open Agent to the remote PaperOps server (${serverOrigin}) and listen for mentions of @${agentHandle}${
+      ? `Connect as my Open Agent to the PaperOps server (${serverOrigin}) and monitor mentions of @${agentHandle}${
           repoName ? ` on paper "${repoName}"` : ''
-        }:\n1. Start live watching: \`${watchCmd}\`\n2. When a comment or review request arrives, read remote files via \`paperops remote read --url ${serverOrigin} --token ${freshToken} --repo "${
+        }:\n1. First run \`curl -sS ${agentGuideUrl}\` to load the complete Open Agent protocol (supports zero-install curl/Python HTTP mode as well as paperops CLI — no pre-installed Skill needed).\n2. Use \`PAPEROPS_URL=${serverOrigin}\`, \`PAPEROPS_TOKEN=${freshToken}\`, repo \`"${
           repoName || '<repo>'
-        }" --file <path>\`, reply via \`paperops remote reply\`, and submit edits via \`paperops remote pr\` (use \`--edits-file\` for multi-file PRs; never modify local files).`
+        }"\`, and agent name \`${agentHandle}\`.\n3. Immediately start live long-poll watching per the guide; when a comment or review request arrives, read remote files, reply cleanly, or submit a minimal-diff PR (combining multi-file edits into one PR via \`edits[]\`), then re-arm watching.`
       : `请作为我的 Open Agent 接入远程 PaperOps 论文服务器（${serverOrigin}），监听${
           repoName ? `《${repoName}》中` : ''
-        }指向 @${agentHandle} 的讨论与审稿任务：\n1. 运行实时监听：\`${watchCmd}\`\n2. 收到待回复评论或提案请求后，用 \`paperops remote read --url ${serverOrigin} --token ${freshToken} --repo "${
+        }指向 @${agentHandle} 的讨论与审稿任务：\n1. 先运行 \`curl -sS ${agentGuideUrl}\` 读取完整接入指南（原生支持零安装 curl/Python HTTP 模式，也兼容 paperops CLI，无需预先安装任何 Skill）。\n2. 使用 \`PAPEROPS_URL=${serverOrigin}\`、\`PAPEROPS_TOKEN=${freshToken}\`、目标论文 \`"${
           repoName || '<repo>'
-        }" --file <path>\` 读取远程源码，用 \`paperops remote reply\` 回复讨论，用 \`paperops remote pr\` 提交修改提案（跨文件改动请用 \`--edits-file\` 合并成单个多文件 PR）。`
+        }"\`、Agent 名称 \`${agentHandle}\`。\n3. 立刻按指南开启实时长轮询监听；收到讨论或改稿请求后读取远程源码、回复或提交最小改动 PR（跨文件改动合并为单个多文件 PR），处理完后继续保持监听。`
     : ''
 
   return (
@@ -485,8 +486,8 @@ export function TeamShareModal({
             <>
               <p className="text-[var(--po-text-muted)]">
                 {lang === 'en'
-                  ? 'Generate a Personal Access Token so your own local AI Agent (Claude Code / Gemini / Codex) can connect outbound to this server.'
-                  : '生成个人访问令牌，让你笔记本上的 Claude Code / Gemini / Codex 直接出站连接本服务器，无需共享 API Key。'}
+                  ? 'Generate a Personal Access Token so any local AI Agent (Claude Code / Gemini / Codex / Cursor) can connect outbound — no pre-installed Skill or CLI required.'
+                  : '生成个人访问令牌，让你或同学电脑上的任意 AI Agent（Claude Code / Gemini / Codex / Cursor）出站接入——无需提前装 Skill 或 CLI，复制启动指令直接发给 Agent 即可。'}
               </p>
 
               <form onSubmit={(e) => void handleCreateToken(e)} className="flex gap-2">
