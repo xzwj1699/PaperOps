@@ -247,7 +247,7 @@ export function CommentThread({
       opts.push({
         value: 'agent',
         label: '@agent',
-        sublabel: lang === 'en' ? 'Offline (queue)' : '离线（入队等待）',
+        sublabel: lang === 'en' ? 'Offline' : '离线',
         icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400/70" />,
       })
     }
@@ -277,7 +277,7 @@ export function CommentThread({
             {
               handle: 'agent',
               name: 'PaperOps Agent',
-              role: lang === 'en' ? 'Offline (will queue)' : '离线（发送后入队）',
+              role: lang === 'en' ? 'Offline' : '离线',
               status: 'offline',
             },
           ]
@@ -467,10 +467,10 @@ export function CommentThread({
         } else {
           onToast?.(
             'info',
-            lang === 'en' ? 'Comment queued (live watch offline)' : '评论已入队（尚未开启实时监听）',
+            lang === 'en' ? 'Saved — waiting for Agent' : '已保存，等待 Agent 处理',
             lang === 'en'
-              ? 'Copy the watch command to your AI chat to enable live replies.'
-              : '复制启动命令发给 AI 对话即可开启实时回复。',
+              ? 'Start live watch in your AI chat for automatic replies.'
+              : '在 AI 对话中开启实时监听后将自动回复。',
           )
         }
       } else {
@@ -693,10 +693,7 @@ export function CommentThread({
               {isWatcherLive ? (
                 <>
                   <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-cyan-300" />
-                  <p className="leading-relaxed">
-                    <span className="font-medium">{t('comment.liveBanner')}</span>{' '}
-                    <span className="text-[10px] text-cyan-200/75">{t('comment.livePolling')}</span>
-                  </p>
+                  <p className="font-medium leading-relaxed">{t('comment.liveBanner')}</p>
                 </>
               ) : (
                 <>

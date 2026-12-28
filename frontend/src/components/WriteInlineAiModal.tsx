@@ -124,8 +124,8 @@ export function WriteInlineAiModal({
         woke
           ? rangeLabel
           : lang === 'en'
-            ? `${rangeLabel} · Queued (start live watch for automatic replies)`
-            : `${rangeLabel} · 已入队（开启实时监听后自动回复）`,
+            ? `${rangeLabel} · Start live watch for automatic replies`
+            : `${rangeLabel} · 开启实时监听后将自动回复`,
         onOpenThread
           ? {
               label: t('write.aiViewThread'),

@@ -1237,7 +1237,7 @@ export function WriteView({
     } catch (err) {
       onToast(
         'error',
-        lang === 'en' ? 'Could not locate line in PDF' : '无法通过 SyncTeX 定位该行',
+        lang === 'en' ? 'Could not locate line in PDF' : '无法在 PDF 中定位该行',
         err instanceof Error ? err.message : undefined,
       )
     } finally {

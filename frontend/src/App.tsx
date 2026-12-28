@@ -806,11 +806,11 @@ export default function App() {
         payload.trigger_agent
           ? res.watcher_connected
             ? lang === 'en'
-              ? 'Live Gemini watcher woke up and is replying.'
-              : '已实时唤醒当前 Gemini 对话，正在阅读上下文并回复。'
+              ? 'Sent to Agent — reply will appear automatically.'
+              : '已发送给 Agent，回复将自动同步。'
             : lang === 'en'
-              ? 'Comment queued (start live watch to auto-reply).'
-              : '评论已入队（开启实时监听后将自动回复）。'
+              ? 'Saved — start live watch for automatic replies.'
+              : '已保存，开启实时监听后将自动回复。'
           : `${res.issue.file}:${res.issue.line_start}`,
       )
     } catch (err) {
@@ -1234,12 +1234,10 @@ export default function App() {
       setActiveTab('issues')
       pushToast(
         'success',
+        lang === 'en' ? 'AI review started' : '已开始 AI 审稿',
         lang === 'en'
-          ? 'Woke active Gemini session for deep review!'
-          : '已唤醒当前 Gemini 对话开始深度审阅！',
-        lang === 'en'
-          ? 'New review threads will appear automatically when finished.'
-          : '审稿完成后将自动刷新线索列表。',
+          ? 'Review threads will appear automatically when finished.'
+          : '审稿完成后将自动同步到讨论区。',
       )
     }
   }
