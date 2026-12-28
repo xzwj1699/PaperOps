@@ -46,6 +46,7 @@ if [ -x "${ROOT_DIR}/.venv/bin/pip" ]; then
 else
   PIP_BIN="pip"
 fi
+rm -rf "${ROOT_DIR}/build"
 "${PIP_BIN}" wheel --no-deps --wheel-dir "${TMP_DIST}" "${ROOT_DIR}"
 WHEEL_FILE="$(ls "${TMP_DIST}"/paperops-*.whl | head -n 1)"
 WHEEL_NAME="$(basename "${WHEEL_FILE}")"

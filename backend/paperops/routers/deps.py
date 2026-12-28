@@ -188,7 +188,7 @@ def distill_rejection_safe(
 class AppContext:
     """Per-app isolated state container: data_dir, SQLite store factory, and live watcher hub."""
 
-    WATCHER_TTL_SECONDS = 180.0
+    WATCHER_TTL_SECONDS = 45.0
     WATCHER_WORKING_TTL_SECONDS = 900.0
 
     def __init__(

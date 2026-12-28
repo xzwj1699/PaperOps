@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import signal
 import sys
 import time
 from typing import Any
@@ -1607,11 +1608,40 @@ def watch_cmd(
         else f"{base_url}/api/repos/{watch_key}/watch/wait"
     )
 
+    def _send_offline() -> None:
+        try:
+            httpx.post(
+                f"{base_url}/api/watch/heartbeat",
+                json={
+                    "repo_id": watch_key,
+                    "state": "offline",
+                    "agent_name": normalized_name,
+                },
+                headers=headers,
+                timeout=2.0,
+            )
+        except Exception:
+            pass
+
+    def _handle_terminate(signum: int, _frame: Any) -> None:
+        _send_offline()
+        sys.exit(0)
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sighup = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None
+    try:
+        signal.signal(signal.SIGTERM, _handle_terminate)
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, _handle_terminate)
+    except (ValueError, OSError):
+        pass
+
     try:
         with httpx.Client(timeout=poll_timeout + 10.0, headers=headers) as client:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    _send_offline()
                     payload = {
                         "event": "timeout",
                         "repo_id": watch_key,
@@ -1663,6 +1693,7 @@ def watch_cmd(
                         time.sleep(2.0)
                 except httpx.HTTPError:
                     if time.monotonic() + 2.0 >= deadline:
+                        _send_offline()
                         _emit_json(
                             {
                                 "event": "timeout",
@@ -1674,20 +1705,15 @@ def watch_cmd(
                         return
                     time.sleep(2.0)
     except KeyboardInterrupt:
-        try:
-            httpx.post(
-                f"{base_url}/api/watch/heartbeat",
-                json={
-                    "repo_id": watch_key,
-                    "state": "offline",
-                    "agent_name": normalized_name,
-                },
-                headers=headers,
-                timeout=2.0,
-            )
-        except Exception:
-            pass
+        _send_offline()
         sys.exit(0)
+    finally:
+        try:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+            if prev_sighup is not None and hasattr(signal, "SIGHUP"):
+                signal.signal(signal.SIGHUP, prev_sighup)
+        except (ValueError, OSError):
+            pass
 
 
 # --- Section subcommand ---
