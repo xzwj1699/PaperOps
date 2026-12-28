@@ -531,7 +531,7 @@ export default function App() {
     return () => window.removeEventListener('mousedown', handleClick)
   }, [pendingMenuOpen])
 
-  // Persist active repo & reload its data
+  // Persist active repo & reset per-repo PDF viewport state when switching repos
   useEffect(() => {
     try {
       if (activeRepoId) localStorage.setItem(STORAGE_REPO_KEY, activeRepoId)
@@ -544,10 +544,15 @@ export default function App() {
     setPdfFocusLabel(null)
     setHighlightBoxes([])
     setPdfNonce((n) => n + 1)
-    if (activeRepoId && authChecked && isAuthenticated) {
+  }, [activeRepoId])
+
+  // Load workspace data whenever auth finishes or activeRepoId changes
+  useEffect(() => {
+    if (!authChecked || !isAuthenticated) return
+    if (activeRepoId) {
       void loadRepoWorkspace(activeRepoId)
       void loadPersonas(activeRepoId)
-    } else if (!activeRepoId) {
+    } else {
       setOverview(null)
       setIssues([])
       setPrs([])
@@ -556,7 +561,7 @@ export default function App() {
       setRepoComments([])
       void loadPersonas(null)
     }
-  }, [activeRepoId, loadRepoWorkspace, loadPersonas])
+  }, [authChecked, isAuthenticated, activeRepoId, loadRepoWorkspace, loadPersonas])
 
   // Poll pending AI review requests every 3s and refresh Issues the instant one completes
   const pendingReviewIdsKey = useMemo(
