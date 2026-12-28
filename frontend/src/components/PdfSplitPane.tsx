@@ -401,7 +401,7 @@ export function PdfSplitPane({
   totalPages,
   pdfNonce,
   boxAnnotateSignal = 0,
-  focusLabel,
+  focusLabel: _focusLabel,
   highlightBoxes = [],
   isDragging = false,
   compiling = false,
@@ -1333,14 +1333,6 @@ export function PdfSplitPane({
             <FileText className="h-3 w-3 text-purple-300" />
             {pageBadgeText}
           </span>
-          {focusLabel && (
-            <span
-              className="max-w-[130px] truncate rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-[#8b949e]"
-              title={focusLabel}
-            >
-              {focusLabel}
-            </span>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
