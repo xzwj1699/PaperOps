@@ -354,6 +354,7 @@ export function WriteView({
   const phrasesCompartmentRef = useRef<Compartment>(new Compartment())
   const collabCompartmentRef = useRef<Compartment>(new Compartment())
   const yjsSessionRef = useRef<YjsFileSession | null>(null)
+  const yjsBoundFileRef = useRef<string | null>(null)
   const [yjsStatus, setYjsStatus] = useState<'off' | 'connecting' | 'connected' | 'disconnected'>('off')
 
   const savedContentRef = useRef<string>('')
@@ -1022,6 +1023,7 @@ export function WriteView({
   // Real-time Yjs CRDT co-editing room binding in multiplayer server mode
   useEffect(() => {
     const view = editorViewRef.current
+    yjsBoundFileRef.current = null
     if (!serverMode || !activeFile || !currentUser || previewFigure || !view) {
       if (yjsSessionRef.current) {
         yjsSessionRef.current.destroy()
@@ -1057,12 +1059,23 @@ export function WriteView({
         if (!curView) return
         savedContentRef.current = initialText
         setDirty(false)
+        setWordCounts({ total: countLatexWords(initialText), selected: 0 })
+        // CRITICAL: Never combine document replacement (`changes`) and `yCollab` attachment
+        // in the same CodeMirror dispatch! Doing so causes y-codemirror.next's ViewPlugin to
+        // observe the synthetic insert and push a duplicate copy of the file into Y.Text.
+        curView.dispatch({
+          effects: collabCompartmentRef.current.reconfigure([]),
+        })
         curView.dispatch({
           changes: { from: 0, to: curView.state.doc.length, insert: initialText },
+        })
+        curView.dispatch({
           effects: collabCompartmentRef.current.reconfigure(
             yCollab(session.text, session.awareness, { undoManager: session.undoManager }),
           ),
         })
+        yjsBoundFileRef.current = activeFile
+
         const peek = pendingSilentPeekRef.current
         if (peek && peek.file === activeFile) {
           pendingSilentPeekRef.current = null
@@ -1076,6 +1089,7 @@ export function WriteView({
 
     return () => {
       cancelled = true
+      yjsBoundFileRef.current = null
       if (editorViewRef.current) {
         editorViewRef.current.dispatch({
           effects: collabCompartmentRef.current.reconfigure([]),
@@ -1097,6 +1111,8 @@ export function WriteView({
       setPreviewFigure(null)
       try {
         const res = await api.getRepoFile(repoId, path)
+        // Guard against stale async HTTP response after switching files
+        if (activeFileRef.current !== path) return
         savedContentRef.current = res.content
         setDirty(false)
         setWordCounts({ total: countLatexWords(res.content), selected: 0 })
@@ -1104,10 +1120,14 @@ export function WriteView({
         setActiveMath(null)
         const view = editorViewRef.current
         if (view) {
-          view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: res.content },
-            ...(silent ? {} : { selection: { anchor: 0 } }),
-          })
+          // If Yjs CRDT has already synced & bound this exact file, do NOT overwrite the
+          // live collaborative editor via HTTP — that would emit a full-file Yjs mutation!
+          if (!(serverMode && yjsBoundFileRef.current === path)) {
+            view.dispatch({
+              changes: { from: 0, to: view.state.doc.length, insert: res.content },
+              ...(silent ? {} : { selection: { anchor: 0 } }),
+            })
+          }
           const pending = pendingJumpLineRef.current
           pendingJumpLineRef.current = null
           const lineToGo = targetLine ?? pending?.line ?? null
