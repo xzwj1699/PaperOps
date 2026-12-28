@@ -96,6 +96,7 @@ interface IssuesViewProps {
     option: string,
     force: boolean,
     overrideText?: string,
+    overrideEdits?: string[],
   ) => Promise<void>
   onRejectPR: (
     prId: string,
@@ -846,7 +847,10 @@ export function IssuesView({
     if (activeIssue) {
       const ctx = contextMap[activeIssue.id]
       const chronologicalPrs = chronologicalPrsByIssueId.get(activeIssue.id) ?? []
-      const latestOpenPr = [...chronologicalPrs].reverse().find((p) => p.status === 'open') ?? null
+      const openPrs = chronologicalPrs.filter((p) => p.status === 'open')
+      const nonOpenPrs = chronologicalPrs.filter((p) => p.status !== 'open')
+      const hasMultipleOpenPrs = openPrs.length > 1
+      const latestOpenPr = openPrs.length > 0 ? openPrs[openPrs.length - 1] : null
       const latestAppliedPr =
         [...chronologicalPrs].reverse().find((p) => p.status === 'applied') ?? null
       const defaultActivePr = latestOpenPr ?? latestAppliedPr
@@ -1073,8 +1077,81 @@ export function IssuesView({
                 onToast={onToast}
               />
 
-              {/* 3. Single Active Versioned Proposal Slot (v1 → v2 → v3) */}
-              {displayedPr &&
+              {/* 3. Proposals: stack parallel open PRs cleanly, or show versioned single slot */}
+              {hasMultipleOpenPrs ? (
+                <div className="space-y-3" data-parallel-open-prs="true">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.08] px-3.5 py-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-indigo-200">
+                      <GitPullRequest className="h-3.5 w-3.5 text-indigo-300" />
+                      <span>
+                        {lang === 'en'
+                          ? `${openPrs.length} parallel proposals ready to review`
+                          : `共 ${openPrs.length} 个并行待批提案`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={batchBusy !== null}
+                      onClick={() => void onBatchApplyPRs(openPrs.map((p) => p.id), 'plan_a')}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <GitMerge className="h-3 w-3" />
+                      {lang === 'en' ? 'Apply All' : '一键全部应用'}
+                    </button>
+                  </div>
+                  {openPrs.map((openPr) => (
+                    <InlinePrCard
+                      key={openPr.id}
+                      pr={openPr}
+                      repoId={repoId}
+                      onOpenPR={onOpenPR}
+                      onApplyPR={onApplyPR}
+                      onRejectPR={onRejectPR}
+                      onRevertPR={onRevertPR}
+                      onSaveDistilledRule={onSaveDistilledRule}
+                    />
+                  ))}
+                  {nonOpenPrs.length > 0 && (
+                    <div className="overflow-hidden rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-surface)]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedPastPrsByIssue((prev) => ({
+                            ...prev,
+                            [activeIssue.id]: !prev[activeIssue.id],
+                          }))
+                        }
+                        className="flex w-full items-center gap-1.5 px-3.5 py-2 text-left text-xs font-medium text-[var(--po-text-muted)] transition hover:text-[var(--po-text-primary)]"
+                      >
+                        {showPastPrs ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t('pr.pastProposals', { n: nonOpenPrs.length })}</span>
+                      </button>
+                      {showPastPrs && (
+                        <div className="space-y-3 border-t border-[var(--po-border)] p-3">
+                          {nonOpenPrs.map((pastPr) => (
+                            <InlinePrCard
+                              key={pastPr.id}
+                              pr={pastPr}
+                              repoId={repoId}
+                              onOpenPR={onOpenPR}
+                              onApplyPR={onApplyPR}
+                              onRejectPR={onRejectPR}
+                              onRevertPR={onRevertPR}
+                              onSaveDistilledRule={onSaveDistilledRule}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                displayedPr &&
                 (hasOnlyPastPrs ? (() => {
                   const supMatch = (displayedPr.reject_reason ?? '').match(
                     /#(pr_[A-Za-z0-9_-]+)/,
@@ -1163,7 +1240,8 @@ export function IssuesView({
                     onRevertPR={onRevertPR}
                     onSaveDistilledRule={onSaveDistilledRule}
                   />
-                ))}
+                ))
+              )}
 
               {/* 4. Direct Applied Change Receipts */}
               {linkedChanges.map((chg) => (

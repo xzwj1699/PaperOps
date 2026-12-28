@@ -183,7 +183,30 @@ paperops issue dismiss <ISSUE_ID> --status dismissed --json
 
 Always read the exact target lines first and keep `--original` verbatim.
 Prefer file flags (`--original-file`, `--plan-a-file`, `--plan-b-file`) for
-multi-line LaTeX edits:
+multi-line LaTeX edits.
+
+**Multi-File / Multi-Hunk Rule**: Whenever one discussion requires coordinated
+edits across **multiple files or non-contiguous locations** (e.g., updating a
+benchmark count in `04_eval.tex`, `06_conclusion.tex`, and `appendix.tex`),
+submit **ONE Multi-Hunk PR** via `--edits-file` / `--edits-json` (or MCP
+`paperops_create_pr(..., edits=[...])`, or `paperops remote pr --edits-file`)
+instead of creating 3–4 separate PRs on the same issue. All hunks render like
+GitHub "Files Changed" and apply/revert atomically in 1 click:
+
+```bash
+paperops pr create \
+  --repo "<paper-name>" \
+  --issue-id "<ISSUE_ID>" \
+  --persona pc \
+  --plan-a-title "Plan A（跨文件同步更新基准数量）" \
+  --plan-a-summary "同步更新 04_eval、06_conclusion 与 appendix 共 3 处引用。" \
+  --edits-file /tmp/edits.json \
+  --json
+# /tmp/edits.json: [{"file":"sections/04_eval.tex","line_start":12,"line_end":12,"original_text":"...","proposed_text":"..."}, ...]
+# Or with Plan B: {"plan_a": [...], "plan_b": [...]}
+```
+
+For single-hunk edits:
 
 ```bash
 paperops pr create \

@@ -32,6 +32,7 @@ from ..models import (
     Issue,
     IssueCreateRequest,
     IssuePatchRequest,
+    PREditHunk,
     PROption,
     PRApplyRequest,
     PRBatchApplyRequest,
@@ -53,7 +54,9 @@ from ..patcher import (
     PatchNotFoundError,
     apply_pr,
     compute_unified_diff,
+    evaluate_multi_hunk_protection,
     evaluate_pr_protection,
+    get_option_hunks,
     record_change_receipt,
     revert_change_receipt,
     revert_pr,
@@ -236,7 +239,6 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(
                 status_code=400, detail="PR proposal must include at least one option."
             )
-        rel_file, _ = resolve_safe_source_path(repo, body.file)
         if body.issue_id:
             linked_issue = store.get_issue(body.issue_id)
             if linked_issue is None or linked_issue.repo_id != repo_id:
@@ -245,46 +247,110 @@ def build_router(ctx: AppContext) -> APIRouter:
                     detail=f"Linked issue not found in repo: {body.issue_id}",
                 )
 
+        # Determine primary file (fallback to first hunk's file for multi-hunk PRs)
+        primary_raw_file = body.file.strip()
+        primary_line_start = body.line_start
+        primary_line_end = body.line_end
+        if not primary_raw_file:
+            first_edits = body.options[0].edits
+            if not first_edits:
+                raise HTTPException(
+                    status_code=400,
+                    detail="PR proposal must specify file or option edits.",
+                )
+            primary_raw_file = first_edits[0].file
+            primary_line_start = first_edits[0].line_start
+            primary_line_end = max(first_edits[0].line_start, first_edits[0].line_end)
+
+        rel_file, _ = resolve_safe_source_path(repo, primary_raw_file)
+
+        file_lines_cache: dict[str, list[str]] = {}
+
+        def _extract_orig(fpath: str, l_start: int, l_end: int) -> str:
+            if fpath not in file_lines_cache:
+                _, abs_p = resolve_safe_source_path(repo, fpath)
+                file_lines_cache[fpath] = abs_p.read_text(encoding="utf-8").splitlines()
+            lines = file_lines_cache[fpath]
+            s = min(max(1, l_start), max(1, len(lines)))
+            e = min(len(lines), max(s, l_end))
+            return "\n".join(lines[s - 1 : e])
+
         options: list[PROption] = []
         for opt in body.options:
-            diff = opt.unified_diff or compute_unified_diff(
-                rel_file, opt.original_text, opt.proposed_text
-            )
-            options.append(
-                PROption(
-                    label=opt.label,
-                    title=opt.title,
-                    summary=opt.summary,
-                    original_text=opt.original_text,
-                    proposed_text=opt.proposed_text,
-                    unified_diff=diff,
+            if opt.edits:
+                norm_edits: list[PREditHunk] = []
+                for raw_h in opt.edits:
+                    h_rel, _ = resolve_safe_source_path(repo, raw_h.file)
+                    h_ls = max(1, raw_h.line_start)
+                    h_le = max(h_ls, raw_h.line_end)
+                    h_orig = raw_h.original_text or _extract_orig(h_rel, h_ls, h_le)
+                    h_diff = raw_h.unified_diff or compute_unified_diff(
+                        h_rel, h_orig, raw_h.proposed_text
+                    )
+                    norm_edits.append(
+                        PREditHunk(
+                            file=h_rel,
+                            line_start=h_ls,
+                            line_end=h_le,
+                            original_text=h_orig,
+                            proposed_text=raw_h.proposed_text,
+                            unified_diff=h_diff,
+                        )
+                    )
+                combined_diff = opt.unified_diff or "\n".join(
+                    e.unified_diff for e in norm_edits if e.unified_diff
                 )
-            )
+                first_h = norm_edits[0]
+                options.append(
+                    PROption(
+                        label=opt.label,
+                        title=opt.title,
+                        summary=opt.summary,
+                        original_text=opt.original_text or first_h.original_text,
+                        proposed_text=opt.proposed_text or first_h.proposed_text,
+                        unified_diff=combined_diff,
+                        edits=norm_edits,
+                    )
+                )
+            else:
+                diff = opt.unified_diff or compute_unified_diff(
+                    rel_file, opt.original_text, opt.proposed_text
+                )
+                options.append(
+                    PROption(
+                        label=opt.label,
+                        title=opt.title,
+                        summary=opt.summary,
+                        original_text=opt.original_text,
+                        proposed_text=opt.proposed_text,
+                        unified_diff=diff,
+                    )
+                )
 
         selected = next(
             (o for o in options if o.label == body.selected_option), options[0]
         )
-        hit, ratio, blocked = evaluate_pr_protection(
-            repo=repo,
-            file=rel_file,
-            line_start=body.line_start,
-            line_end=max(body.line_start, body.line_end),
-            original_text=selected.original_text,
-            proposed_text=selected.proposed_text,
-        )
-
-        pr = PRProposal(
+        draft_pr = PRProposal(
             repo_id=repo_id,
             issue_id=body.issue_id,
             file=rel_file,
-            line_start=body.line_start,
-            line_end=max(body.line_start, body.line_end),
+            line_start=primary_line_start,
+            line_end=max(primary_line_start, primary_line_end),
             author_persona=body.author_persona,
             options=options,
             selected_option=selected.label,
-            protected_lines_hit=hit,
-            protected_ratio=ratio,
-            guard_blocked=blocked,
+        )
+        selected_hunks = get_option_hunks(draft_pr, selected)
+        hit, ratio, blocked = evaluate_multi_hunk_protection(
+            repo=repo,
+            hunks=selected_hunks,
+        )
+        pr = draft_pr.model_copy(
+            update={
+                "protected_lines_hit": hit,
+                "protected_ratio": ratio,
+                "guard_blocked": blocked,
+            }
         )
         created = store.create_pr(pr)
         if body.supersedes:
@@ -385,17 +451,33 @@ def build_router(ctx: AppContext) -> APIRouter:
                     updated.options[0] if updated.options else None,
                 )
                 pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
+                touched_files = list(
+                    dict.fromkeys(
+                        h.file
+                        for h in (
+                            get_option_hunks(updated, chosen_opt)
+                            if chosen_opt
+                            else []
+                        )
+                    )
+                ) or [updated.file]
                 record_change_receipt(
                     store=store,
                     repo=repo,
                     summary=f"已应用 Plan {updated.selected_option}: {pr_title}",
-                    files_changed=[updated.file],
+                    files_changed=touched_files,
                     issue_id=updated.issue_id,
                     pr_id=updated.id,
                     author="user",
                     diff_text=chosen_opt.unified_diff if chosen_opt else None,
                     resolve_issue=True,
                 )
+                for fpath in touched_files:
+                    try:
+                        updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                        ctx.sync_file_to_collab(repo.id, fpath, updated_text)
+                    except OSError:
+                        pass
                 applied.append(updated.id)
 
         return {"applied": applied, "skipped": skipped, "errors": errors}
@@ -431,6 +513,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 option_label=body.option,
                 force=body.force,
                 override_text=body.override_text,
+                override_edits=body.override_edits,
             )
         except (GuardBlockedError, PatchConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -442,13 +525,31 @@ def build_router(ctx: AppContext) -> APIRouter:
             updated.options[0] if updated.options else None,
         )
         pr_title = chosen_opt.title if chosen_opt else f"PR {updated.id}"
-        was_overridden = (
+        hunks = get_option_hunks(updated, chosen_opt) if chosen_opt else []
+        touched_files = list(dict.fromkeys(h.file for h in hunks)) or [updated.file]
+
+        if body.override_edits is not None and hunks:
+            was_overridden = any(
+                body.override_edits[i] != h.proposed_text
+                for i, h in enumerate(hunks)
+                if i < len(body.override_edits)
+            )
+            effective_diff: str | None = "\n".join(
+                compute_unified_diff(h.file, h.original_text, body.override_edits[i])
+                for i, h in enumerate(hunks)
+                if i < len(body.override_edits)
+            )
+            summary = (
+                f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
+                if was_overridden
+                else f"已应用 Plan {updated.selected_option}: {pr_title}"
+            )
+        elif (
             body.override_text is not None
             and chosen_opt is not None
             and body.override_text != chosen_opt.proposed_text
-        )
-        if was_overridden and chosen_opt is not None:
-            effective_diff: str | None = compute_unified_diff(
+        ):
+            effective_diff = compute_unified_diff(
                 updated.file, chosen_opt.original_text, body.override_text or ""
             )
             summary = f"已微调并应用 Plan {updated.selected_option}: {pr_title}"
@@ -460,18 +561,19 @@ def build_router(ctx: AppContext) -> APIRouter:
             store=store,
             repo=repo,
             summary=summary,
-            files_changed=[updated.file],
+            files_changed=touched_files,
             issue_id=updated.issue_id,
             pr_id=updated.id,
             author="user",
             diff_text=effective_diff,
             resolve_issue=True,
         )
-        try:
-            updated_text = (Path(repo.path) / updated.file).read_text(encoding="utf-8")
-            ctx.sync_file_to_collab(repo.id, updated.file, updated_text)
-        except OSError:
-            pass
+        for fpath in touched_files:
+            try:
+                updated_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                ctx.sync_file_to_collab(repo.id, fpath, updated_text)
+            except OSError:
+                pass
         ctx.broadcast_workspace_event(
             repo.id, "workspace_mutated", {"reason": "pr_applied", "pr_id": updated.id}
         )
@@ -538,11 +640,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         except PatchNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-        try:
-            reverted_text = (Path(repo.path) / updated.file).read_text(encoding="utf-8")
-            ctx.sync_file_to_collab(repo.id, updated.file, reverted_text)
-        except OSError:
-            pass
+        chosen_opt = next(
+            (o for o in updated.options if o.label == updated.selected_option),
+            updated.options[0] if updated.options else None,
+        )
+        touched_files = list(
+            dict.fromkeys(
+                h.file
+                for h in (
+                    get_option_hunks(updated, chosen_opt) if chosen_opt else []
+                )
+            )
+        ) or [updated.file]
+        for fpath in touched_files:
+            try:
+                reverted_text = (Path(repo.path) / fpath).read_text(encoding="utf-8")
+                ctx.sync_file_to_collab(repo.id, fpath, reverted_text)
+            except OSError:
+                pass
         ctx.broadcast_workspace_event(
             repo.id, "workspace_mutated", {"reason": "pr_reverted", "pr_id": updated.id}
         )

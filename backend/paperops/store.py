@@ -864,37 +864,50 @@ class PaperOpsStore:
         return pr
 
     @staticmethod
+    def _pr_ranges(pr: PRProposal) -> list[tuple[str, int, int]]:
+        """Extract all (file, line_start, line_end) spans touched by a PR's selected option."""
+        chosen = next(
+            (o for o in pr.options if o.label == pr.selected_option),
+            pr.options[0] if pr.options else None,
+        )
+        if chosen and chosen.edits:
+            return [
+                (e.file, e.line_start, max(e.line_start, e.line_end))
+                for e in chosen.edits
+            ]
+        return [(pr.file, pr.line_start, max(pr.line_start, pr.line_end))]
+
+    @classmethod
     def _compute_overlapping_pr_ids(
+        cls,
         open_prs: list[PRProposal],
     ) -> dict[str, list[str]]:
-        """For every open PR, compute other open PR IDs in the same file with overlapping line ranges."""
-        by_file: dict[str, list[PRProposal]] = {}
+        """For every open PR, compute other open PR IDs with any overlapping file + line range."""
+        by_file: dict[str, list[tuple[str, int, int]]] = {}
         for pr in open_prs:
-            if pr.status == "open":
-                by_file.setdefault(pr.file, []).append(pr)
+            if pr.status != "open":
+                continue
+            for fpath, ls, le in cls._pr_ranges(pr):
+                by_file.setdefault(fpath, []).append((pr.id, ls, le))
 
-        overlaps: dict[str, list[str]] = {}
-        for file_prs in by_file.values():
-            ordered = sorted(
-                file_prs,
-                key=lambda p: (p.line_start, max(p.line_start, p.line_end), p.id),
-            )
+        overlaps_set: dict[str, set[str]] = {
+            pr.id: set() for pr in open_prs if pr.status == "open"
+        }
+        for spans in by_file.values():
+            ordered = sorted(spans, key=lambda s: (s[1], s[2], s[0]))
             n = len(ordered)
             for i in range(n):
-                a = ordered[i]
-                a_start = a.line_start
-                a_end = max(a.line_start, a.line_end)
-                hits: list[str] = []
-                for j in range(n):
-                    if i == j:
+                a_id, a_start, a_end = ordered[i]
+                for j in range(i + 1, n):
+                    b_id, b_start, b_end = ordered[j]
+                    if a_id == b_id:
                         continue
-                    b = ordered[j]
-                    b_start = b.line_start
-                    b_end = max(b.line_start, b.line_end)
+                    if b_start > a_end:
+                        break
                     if a_start <= b_end and b_start <= a_end:
-                        hits.append(b.id)
-                overlaps[a.id] = hits
-        return overlaps
+                        overlaps_set.setdefault(a_id, set()).add(b_id)
+                        overlaps_set.setdefault(b_id, set()).add(a_id)
+        return {pid: sorted(hits) for pid, hits in overlaps_set.items()}
 
     def get_pr(self, pr_id: str) -> PRProposal | None:
         with self._conn() as conn:
@@ -905,8 +918,8 @@ class PaperOpsStore:
             if pr.status != "open":
                 return pr
             sibling_rows = conn.execute(
-                "SELECT * FROM prs WHERE repo_id = ? AND file = ? AND status = 'open'",
-                (pr.repo_id, pr.file),
+                "SELECT * FROM prs WHERE repo_id = ? AND status = 'open'",
+                (pr.repo_id,),
             ).fetchall()
             open_siblings = [self._row_to_pr(r) for r in sibling_rows]
             overlaps = self._compute_overlapping_pr_ids(open_siblings)

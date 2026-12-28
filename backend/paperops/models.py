@@ -110,13 +110,23 @@ class Issue(BaseModel):
         return classify_issue_kind(self.source, self.severity, self.rule_id)
 
 
+class PREditHunk(BaseModel):
+    file: str
+    line_start: int = 1
+    line_end: int = 1
+    original_text: str = ""
+    proposed_text: str = ""
+    unified_diff: str = ""
+
+
 class PROption(BaseModel):
     label: PROptionLabel = "A"
     title: str
     summary: str = ""
-    original_text: str
-    proposed_text: str
+    original_text: str = ""
+    proposed_text: str = ""
     unified_diff: str = ""
+    edits: list[PREditHunk] = Field(default_factory=list)
 
 
 class PRProposal(BaseModel):
@@ -301,14 +311,15 @@ class PROptionInput(BaseModel):
     label: PROptionLabel = "A"
     title: str
     summary: str = ""
-    original_text: str
-    proposed_text: str
+    original_text: str = ""
+    proposed_text: str = ""
     unified_diff: str = ""
+    edits: list[PREditHunk] = Field(default_factory=list)
 
 
 class PRCreateRequest(BaseModel):
     issue_id: str | None = None
-    file: str
+    file: str = ""
     line_start: int = 1
     line_end: int = 1
     author_persona: str = "agent"
@@ -332,6 +343,7 @@ class PRApplyRequest(BaseModel):
     option: PROptionLabel | None = None
     force: bool = False
     override_text: str | None = None
+    override_edits: list[str] | None = None
 
 
 ApplyPRRequest = PRApplyRequest

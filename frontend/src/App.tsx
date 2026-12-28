@@ -950,15 +950,17 @@ export default function App() {
     option: string,
     force: boolean,
     overrideText?: string,
+    overrideEdits?: string[],
   ) => {
     if (!activeRepoId) return
     try {
-      await api.applyPR(prId, option, force, overrideText)
+      await api.applyPR(prId, option, force, overrideText, overrideEdits)
       await loadRepoWorkspace(activeRepoId, { silent: true })
       setPdfNonce((n) => n + 1)
+      const wasEdited = overrideText !== undefined || overrideEdits !== undefined
       pushToast(
         'success',
-        overrideText !== undefined
+        wasEdited
           ? lang === 'en'
             ? `Applied edited PR #${prId} (Plan ${option})`
             : `已应用微调后的 PR #${prId} (Plan ${option})`

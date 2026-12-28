@@ -14,7 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useI18n } from '../i18n'
-import type { CreateRulePayload, PRProposal, StyleRule } from '../types'
+import type { CreateRulePayload, PREditHunk, PRProposal, StyleRule } from '../types'
 import { PRStatusBadge, SourceBadge } from './Badge'
 import { CustomSelect } from './CustomSelect'
 import { DiffViewer } from './DiffViewer'
@@ -31,6 +31,7 @@ interface InlinePrCardProps {
     option: string,
     force: boolean,
     overrideText?: string,
+    overrideEdits?: string[],
   ) => Promise<void>
   onRejectPR: (
     prId: string,
@@ -60,6 +61,7 @@ export function InlinePrCard({
   const [busy, setBusy] = useState<'apply' | 'reject' | 'revert' | null>(null)
   const [editingBeforeApply, setEditingBeforeApply] = useState(false)
   const [editedText, setEditedText] = useState('')
+  const [editedHunks, setEditedHunks] = useState<string[]>([])
 
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
@@ -73,6 +75,7 @@ export function InlinePrCard({
     setForceApply(false)
     setEditingBeforeApply(false)
     setEditedText('')
+    setEditedHunks([])
   }, [pr.id, pr.selected_option])
 
   const activeOption = useMemo(() => {
@@ -80,14 +83,37 @@ export function InlinePrCard({
     return pr.options.find((o) => o.label === activeOptionLabel) ?? pr.options[0]
   }, [pr.options, activeOptionLabel])
 
+  const activeHunks = useMemo<PREditHunk[]>(() => {
+    if (!activeOption) return []
+    if (activeOption.edits && activeOption.edits.length > 0) {
+      return activeOption.edits
+    }
+    return [
+      {
+        file: pr.file,
+        line_start: pr.line_start,
+        line_end: pr.line_end,
+        original_text: activeOption.original_text,
+        proposed_text: activeOption.proposed_text,
+        unified_diff: activeOption.unified_diff,
+      },
+    ]
+  }, [activeOption, pr.file, pr.line_start, pr.line_end])
+
+  const isMultiHunk = activeHunks.length > 1
+  const uniqueFiles = useMemo(
+    () => Array.from(new Set(activeHunks.map((h) => h.file))),
+    [activeHunks],
+  )
+
   const protectedPct = Math.round((pr.protected_ratio || 0) * 100)
   const showGuard = pr.guard_blocked || pr.protected_lines_hit > 0
 
-  const handleApply = async (overrideText?: string) => {
+  const handleApply = async (overrideText?: string, overrideEdits?: string[]) => {
     if (!activeOption) return
     setBusy('apply')
     try {
-      await onApplyPR(pr.id, activeOption.label, forceApply, overrideText)
+      await onApplyPR(pr.id, activeOption.label, forceApply, overrideText, overrideEdits)
       setEditingBeforeApply(false)
     } finally {
       setBusy(null)
@@ -97,7 +123,11 @@ export function InlinePrCard({
   const openEditBeforeApply = () => {
     if (!activeOption) return
     setRejectOpen(false)
-    setEditedText(activeOption.proposed_text)
+    if (isMultiHunk) {
+      setEditedHunks(activeHunks.map((h) => h.proposed_text))
+    } else {
+      setEditedText(activeOption.proposed_text)
+    }
     setEditingBeforeApply(true)
   }
 
@@ -163,6 +193,17 @@ export function InlinePrCard({
           <span className="font-mono text-xs font-semibold text-[#e6edf3]">PR #{pr.id}</span>
           <PRStatusBadge status={pr.status} />
           <SourceBadge source={pr.author_persona} />
+
+          {isMultiHunk && (
+            <span
+              data-multi-hunk-badge="true"
+              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-200"
+            >
+              {lang === 'en'
+                ? `${uniqueFiles.length} ${uniqueFiles.length === 1 ? 'file' : 'files'} · ${activeHunks.length} hunks`
+                : `${uniqueFiles.length} 个文件 · ${activeHunks.length} 处改动`}
+            </span>
+          )}
 
           {/* Version Switcher when multiple PR versions exist on this thread */}
           {allVersions && allVersions.length > 1 && onSelectVersion && (
@@ -261,16 +302,21 @@ export function InlinePrCard({
           </div>
         )}
 
-        {/* Side-by-Side / Unified Diff */}
-        {activeOption && (
-          <DiffViewer
-            file={pr.file}
-            lineStart={pr.line_start}
-            lineEnd={pr.line_end}
-            originalText={activeOption.original_text}
-            proposedText={activeOption.proposed_text}
-            unifiedFallback={activeOption.unified_diff}
-          />
+        {/* Side-by-Side / Unified Diff (single hunk or multi-file Files Changed stack) */}
+        {activeOption && activeHunks.length > 0 && (
+          <div className="space-y-3" data-pr-hunks-container="true">
+            {activeHunks.map((hunk, idx) => (
+              <DiffViewer
+                key={`${pr.id}:${activeOption.label}:${idx}:${hunk.file}:${hunk.line_start}`}
+                file={hunk.file}
+                lineStart={hunk.line_start}
+                lineEnd={hunk.line_end}
+                originalText={hunk.original_text}
+                proposedText={hunk.proposed_text}
+                unifiedFallback={hunk.unified_diff}
+              />
+            ))}
+          </div>
         )}
 
         {/* Applied / Rejected Banners */}
@@ -280,18 +326,30 @@ export function InlinePrCard({
             <p className="min-w-0 flex-1 leading-relaxed">
               {lang === 'en' ? (
                 <>
-                  Applied Plan {pr.selected_option} to
-                  <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
-                    {pr.file}
-                  </code>
-                  . Use Undo to cleanly revert this hunk without touching other edits.
+                  Applied Plan {pr.selected_option} to{' '}
+                  {uniqueFiles.map((f, i) => (
+                    <span key={f}>
+                      {i > 0 ? ', ' : ''}
+                      <code className="rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
+                        {f}
+                      </code>
+                    </span>
+                  ))}
+                  {isMultiHunk ? ` (${activeHunks.length} hunks)` : ''}. Use Undo to cleanly revert
+                  without touching other edits.
                 </>
               ) : (
                 <>
-                  已将 Plan {pr.selected_option} 应用到
-                  <code className="mx-1 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
-                    {pr.file}
-                  </code>
+                  已将 Plan {pr.selected_option} 应用到{' '}
+                  {uniqueFiles.map((f, i) => (
+                    <span key={f}>
+                      {i > 0 ? '、' : ''}
+                      <code className="rounded bg-purple-500/20 px-1.5 py-0.5 font-mono whitespace-nowrap text-purple-100">
+                        {f}
+                      </code>
+                    </span>
+                  ))}
+                  {isMultiHunk ? `（共 ${activeHunks.length} 处改动）` : ''}
                   ，支持随时精确撤销本次改动（不影响同文件其他手改）。
                 </>
               )}
@@ -418,23 +476,55 @@ export function InlinePrCard({
         {editingBeforeApply && pr.status === 'open' && activeOption && (
           <div
             data-pr-edit-apply-panel="true"
-            className="space-y-2 rounded-lg border border-sky-500/45 bg-[var(--po-bg-canvas)] p-3"
+            className="space-y-2.5 rounded-lg border border-sky-500/45 bg-[var(--po-bg-canvas)] p-3"
           >
             <div className="flex items-center justify-between text-[11px] font-medium text-[var(--po-text-secondary)]">
               <span>
                 {t('pr.editApply')} (Plan {activeOption.label})
               </span>
               <span className="font-mono text-[10px] text-[var(--po-text-muted)]">
-                {pr.file}:L{pr.line_start}–L{pr.line_end}
+                {isMultiHunk
+                  ? lang === 'en'
+                    ? `${uniqueFiles.length} files · ${activeHunks.length} hunks`
+                    : `${uniqueFiles.length} 个文件 · ${activeHunks.length} 处改动`
+                  : `${pr.file}:L${pr.line_start}–L${pr.line_end}`}
               </span>
             </div>
-            <textarea
-              data-pr-edit-apply-textarea="true"
-              rows={Math.min(12, Math.max(4, editedText.split('\n').length + 1))}
-              value={editedText}
-              onChange={(e) => setEditedText(e.target.value)}
-              className="w-full resize-y rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--po-text-primary)] focus:border-sky-500 focus:outline-none"
-            />
+
+            {isMultiHunk ? (
+              <div className="space-y-2.5">
+                {activeHunks.map((hunk, idx) => (
+                  <div key={`${hunk.file}:${hunk.line_start}:${idx}`} className="space-y-1">
+                    <div className="font-mono text-[10px] text-[var(--po-text-muted)]">
+                      #{idx + 1} · {hunk.file}:L{hunk.line_start}–L{hunk.line_end}
+                    </div>
+                    <textarea
+                      data-pr-edit-apply-textarea="true"
+                      rows={Math.min(
+                        10,
+                        Math.max(3, (editedHunks[idx] ?? hunk.proposed_text).split('\n').length + 1),
+                      )}
+                      value={editedHunks[idx] ?? hunk.proposed_text}
+                      onChange={(e) => {
+                        const next = [...editedHunks]
+                        next[idx] = e.target.value
+                        setEditedHunks(next)
+                      }}
+                      className="w-full resize-y rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--po-text-primary)] focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <textarea
+                data-pr-edit-apply-textarea="true"
+                rows={Math.min(12, Math.max(4, editedText.split('\n').length + 1))}
+                value={editedText}
+                onChange={(e) => setEditedText(e.target.value)}
+                className="w-full resize-y rounded-md border border-[var(--po-border-strong)] bg-[var(--po-bg-surface)] px-3 py-2 font-mono text-xs leading-relaxed text-[var(--po-text-primary)] focus:border-sky-500 focus:outline-none"
+              />
+            )}
+
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
@@ -447,7 +537,9 @@ export function InlinePrCard({
                 type="button"
                 data-pr-confirm-edit-apply="true"
                 disabled={busy !== null || (pr.guard_blocked && !forceApply)}
-                onClick={() => void handleApply(editedText)}
+                onClick={() =>
+                  void (isMultiHunk ? handleApply(undefined, editedHunks) : handleApply(editedText))
+                }
                 className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy === 'apply' ? (

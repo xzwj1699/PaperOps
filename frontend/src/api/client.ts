@@ -320,9 +320,12 @@ export const api = {
     option: string,
     force: boolean,
     overrideText?: string,
+    overrideEdits?: string[],
   ): Promise<{ pr: PRProposal }> {
     const body: Record<string, unknown> = { option, force }
-    if (overrideText !== undefined) {
+    if (overrideEdits !== undefined) {
+      body.override_edits = overrideEdits
+    } else if (overrideText !== undefined) {
       body.override_text = overrideText
     }
     return request<{ pr: PRProposal }>(`/api/prs/${encodeURIComponent(prId)}/apply`, {

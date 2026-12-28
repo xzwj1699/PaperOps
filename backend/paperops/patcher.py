@@ -11,7 +11,15 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .models import ChangeAuthor, ChangeReceipt, PROption, PROptionLabel, PRProposal, PaperRepo
+from .models import (
+    ChangeAuthor,
+    ChangeReceipt,
+    PREditHunk,
+    PROption,
+    PROptionLabel,
+    PRProposal,
+    PaperRepo,
+)
 from .rules import get_allowed_image_roots, save_attachment
 from .store import PaperOpsStore
 
@@ -220,6 +228,51 @@ def _reverse_replace_hunk(
     return content[:chosen] + original_text + content[chosen + len(new_text) :]
 
 
+def get_option_hunks(pr: PRProposal, option: PROption) -> list[PREditHunk]:
+    """Return the normalized list of edit hunks for a PR option (1 hunk for legacy PRs, N for multi-hunk PRs)."""
+    if option.edits:
+        return list(option.edits)
+    return [
+        PREditHunk(
+            file=pr.file,
+            line_start=pr.line_start,
+            line_end=max(pr.line_start, pr.line_end),
+            original_text=option.original_text,
+            proposed_text=option.proposed_text,
+            unified_diff=option.unified_diff,
+        )
+    ]
+
+
+def evaluate_multi_hunk_protection(
+    repo: PaperRepo,
+    hunks: list[PREditHunk],
+    override_proposed: list[str] | None = None,
+) -> tuple[int, float, bool]:
+    """Aggregate advisor git-blame protection across all hunks of a PR option."""
+    total_hit = 0
+    max_ratio = 0.0
+    any_blocked = False
+    for idx, h in enumerate(hunks):
+        prop = (
+            override_proposed[idx]
+            if override_proposed is not None and idx < len(override_proposed)
+            else h.proposed_text
+        )
+        hit, ratio, blocked = evaluate_pr_protection(
+            repo=repo,
+            file=h.file,
+            line_start=h.line_start,
+            line_end=max(h.line_start, h.line_end),
+            original_text=h.original_text,
+            proposed_text=prop,
+        )
+        total_hit += hit
+        max_ratio = max(max_ratio, ratio)
+        any_blocked = any_blocked or blocked
+    return total_hit, max_ratio, any_blocked
+
+
 def _select_option(pr: PRProposal, option_label: PROptionLabel | None) -> PROption:
     wanted = option_label or pr.selected_option
     for opt in pr.options:
@@ -237,8 +290,9 @@ def apply_pr(
     option_label: PROptionLabel | None = None,
     force: bool = False,
     override_text: str | None = None,
+    override_edits: list[str] | None = None,
 ) -> PRProposal:
-    """Apply a PR proposal atomically with conflict check, protection guard, optional override_text, and exact reverse-hunk Undo metadata."""
+    """Apply a single-hunk or multi-hunk PR atomically with conflict checks, advisor guard, and exact reverse-hunk Undo."""
     pr = store.get_pr(pr_id)
     if pr is None:
         raise PatchNotFoundError(f"PR not found: {pr_id}")
@@ -246,19 +300,34 @@ def apply_pr(
         raise PatchConflictError(f"PR {pr_id} is already applied.")
 
     chosen = _select_option(pr, option_label)
-    effective_proposed = chosen.proposed_text if override_text is None else override_text
-    is_overridden = override_text is not None and override_text != chosen.proposed_text
+    hunks = get_option_hunks(pr, chosen)
+    if not hunks:
+        raise PatchNotFoundError(f"PR {pr.id} option {chosen.label} has no edit hunks.")
 
-    # Re-evaluate protection for the effective replacement text (if auditors module is installed)
-    hit, ratio, blocked = evaluate_pr_protection(
+    if override_edits is not None and len(override_edits) != len(hunks):
+        raise PatchConflictError(
+            f"override_edits length ({len(override_edits)}) does not match hunk count ({len(hunks)})."
+        )
+
+    effective_proposed_list: list[str] = []
+    any_overridden = False
+    for idx, h in enumerate(hunks):
+        if override_edits is not None:
+            prop = override_edits[idx]
+        elif override_text is not None and len(hunks) == 1:
+            prop = override_text
+        else:
+            prop = h.proposed_text
+        if prop != h.proposed_text:
+            any_overridden = True
+        effective_proposed_list.append(prop)
+
+    # Re-evaluate protection across all hunks before touching disk
+    hit, ratio, blocked = evaluate_multi_hunk_protection(
         repo=repo,
-        file=pr.file,
-        line_start=pr.line_start,
-        line_end=pr.line_end,
-        original_text=chosen.original_text,
-        proposed_text=effective_proposed,
+        hunks=hunks,
+        override_proposed=effective_proposed_list,
     )
-    # Preserve persisted guard_blocked if the PR was already flagged on creation
     effective_hit = max(pr.protected_lines_hit, hit)
     effective_ratio = max(pr.protected_ratio, ratio)
     effective_blocked = pr.guard_blocked or blocked
@@ -272,39 +341,81 @@ def apply_pr(
             protected_ratio=effective_ratio,
         )
 
-    target = _resolve_repo_file(repo, pr.file)
-    if not target.exists():
-        raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
+    # Stage all target files in memory first (all-or-nothing atomicity across multi-file hunks)
+    staged_targets: dict[str, Path] = {}
+    staged_contents: dict[str, str] = {}
+    for h in hunks:
+        if h.file not in staged_targets:
+            target = _resolve_repo_file(repo, h.file)
+            if not target.exists():
+                raise PatchNotFoundError(f"Target file does not exist: {h.file}")
+            staged_targets[h.file] = target
+            staged_contents[h.file] = target.read_text(encoding="utf-8")
 
-    before_content = target.read_text(encoding="utf-8")
-    after_content, actual_line_start, chosen_offset = _replace_nearest_occurrence(
-        content=before_content,
-        original_text=chosen.original_text,
-        proposed_text=effective_proposed,
-        hint_line=pr.line_start,
-    )
+    # Group hunks by file and apply in descending hint_line order within each file so line shifts don't disturb earlier hunks
+    indexed_by_file: dict[str, list[tuple[int, PREditHunk, str]]] = {}
+    for idx, h in enumerate(hunks):
+        indexed_by_file.setdefault(h.file, []).append(
+            (idx, h, effective_proposed_list[idx])
+        )
 
-    context_before = before_content[max(0, chosen_offset - 48) : chosen_offset]
-    orig_end_offset = chosen_offset + len(chosen.original_text)
-    context_after = before_content[orig_end_offset : orig_end_offset + 48]
+    applied_hunk_metas: list[dict[str, Any]] = []
+    for rel_file, items in indexed_by_file.items():
+        # Descending by line_start keeps earlier line hints stable within the same file
+        ordered = sorted(
+            items,
+            key=lambda it: (it[1].line_start, max(it[1].line_start, it[1].line_end), it[0]),
+            reverse=True,
+        )
+        content = staged_contents[rel_file]
+        for _orig_idx, h, eff_prop in ordered:
+            before_step = content
+            content, actual_line_start, chosen_offset = _replace_nearest_occurrence(
+                content=before_step,
+                original_text=h.original_text,
+                proposed_text=eff_prop,
+                hint_line=h.line_start,
+            )
+            context_before = before_step[max(0, chosen_offset - 48) : chosen_offset]
+            orig_end_offset = chosen_offset + len(h.original_text)
+            context_after = before_step[orig_end_offset : orig_end_offset + 48]
 
-    # Store ONLY minimal reverse-hunk metadata (never duplicate full file contents or write disk snapshots!)
-    hunk_meta_dict: dict[str, Any] = {
-        "mode": "reverse_hunk",
-        "option": chosen.label,
-        "line_start": actual_line_start,
-        "new_line_end": actual_line_start + effective_proposed.count("\n"),
-        "original_text": chosen.original_text,
-        "new_text": effective_proposed,
-        "overridden": is_overridden,
-    }
-    if not effective_proposed:
-        hunk_meta_dict["context_before"] = context_before
-        hunk_meta_dict["context_after"] = context_after
+            entry: dict[str, Any] = {
+                "file": rel_file,
+                "line_start": actual_line_start,
+                "new_line_end": actual_line_start + eff_prop.count("\n"),
+                "original_text": h.original_text,
+                "new_text": eff_prop,
+                "overridden": eff_prop != h.proposed_text,
+            }
+            if not eff_prop:
+                entry["context_before"] = context_before
+                entry["context_after"] = context_after
+            applied_hunk_metas.append(entry)
+        staged_contents[rel_file] = content
 
+    # Persist minimal reverse-hunk metadata (single-hunk keeps legacy JSON schema for compatibility)
+    if len(applied_hunk_metas) == 1 and applied_hunk_metas[0]["file"] == pr.file:
+        single = dict(applied_hunk_metas[0])
+        single.pop("file", None)
+        hunk_meta_dict: dict[str, Any] = {
+            "mode": "reverse_hunk",
+            "option": chosen.label,
+            **single,
+        }
+    else:
+        hunk_meta_dict = {
+            "mode": "reverse_hunks_multi",
+            "option": chosen.label,
+            "overridden": any_overridden,
+            "hunks": applied_hunk_metas,
+        }
     hunk_meta = json.dumps(hunk_meta_dict, ensure_ascii=False)
 
-    _atomic_write_text(target, after_content)
+    # All hunks validated cleanly in memory — now atomically write every touched file
+    for rel_file, target in staged_targets.items():
+        _atomic_write_text(target, staged_contents[rel_file])
+
     updated = store.update_pr(
         pr.id,
         selected_option=chosen.label,
@@ -323,7 +434,7 @@ def apply_pr(
 
 
 def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
-    """Revert an applied PR using exact reverse-hunk replacement, preserving all other manual edits."""
+    """Revert an applied single-hunk or multi-hunk PR atomically, preserving all other manual edits."""
     pr = store.get_pr(pr_id)
     if pr is None:
         raise PatchNotFoundError(f"PR not found: {pr_id}")
@@ -332,43 +443,77 @@ def revert_pr(store: PaperOpsStore, repo: PaperRepo, pr_id: str) -> PRProposal:
             f"PR {pr_id} cannot be reverted because its status is '{pr.status}'."
         )
 
-    target = _resolve_repo_file(repo, pr.file)
-    if not target.exists():
-        raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
-
-    original_text: str | None = None
-    new_text: str | None = None
-    expected_line_start = pr.line_start
-    context_before = ""
-    context_after = ""
-
+    meta: dict[str, Any] | None = None
     if pr.backup_snapshot:
         try:
-            meta = json.loads(pr.backup_snapshot)
-            if isinstance(meta, dict) and meta.get("mode") == "reverse_hunk":
-                original_text = str(meta["original_text"])
-                new_text = str(meta["new_text"])
-                expected_line_start = int(meta.get("line_start") or pr.line_start)
-                context_before = str(meta.get("context_before") or "")
-                context_after = str(meta.get("context_after") or "")
+            parsed = json.loads(pr.backup_snapshot)
+            if isinstance(parsed, dict):
+                meta = parsed
         except (ValueError, KeyError, TypeError):
-            pass
+            meta = None
 
-    if original_text is None or new_text is None:
-        chosen = _select_option(pr, pr.selected_option)
-        original_text = chosen.original_text
-        new_text = chosen.proposed_text
+    if meta is not None and meta.get("mode") == "reverse_hunks_multi":
+        raw_hunks = meta.get("hunks") or []
+        if not isinstance(raw_hunks, list) or not raw_hunks:
+            raise PatchConflictError(_REVERSE_HUNK_CONFLICT_MSG)
+        staged_targets: dict[str, Path] = {}
+        staged_contents: dict[str, str] = {}
+        for item in raw_hunks:
+            rel_file = str(item["file"])
+            if rel_file not in staged_targets:
+                target = _resolve_repo_file(repo, rel_file)
+                if not target.exists():
+                    raise PatchNotFoundError(f"Target file does not exist: {rel_file}")
+                staged_targets[rel_file] = target
+                staged_contents[rel_file] = target.read_text(encoding="utf-8")
 
-    current_content = target.read_text(encoding="utf-8")
-    reverted_content = _reverse_replace_hunk(
-        content=current_content,
-        new_text=new_text,
-        original_text=original_text,
-        expected_line_start=expected_line_start,
-        context_before=context_before,
-        context_after=context_after,
-    )
-    _atomic_write_text(target, reverted_content)
+        # Undo in strict LIFO reverse order in memory (all-or-nothing)
+        for item in reversed(raw_hunks):
+            rel_file = str(item["file"])
+            staged_contents[rel_file] = _reverse_replace_hunk(
+                content=staged_contents[rel_file],
+                new_text=str(item["new_text"]),
+                original_text=str(item["original_text"]),
+                expected_line_start=int(item.get("line_start") or 1),
+                context_before=str(item.get("context_before") or ""),
+                context_after=str(item.get("context_after") or ""),
+            )
+
+        for rel_file, target in staged_targets.items():
+            _atomic_write_text(target, staged_contents[rel_file])
+    else:
+        target = _resolve_repo_file(repo, pr.file)
+        if not target.exists():
+            raise PatchNotFoundError(f"Target file does not exist: {pr.file}")
+
+        original_text: str | None = None
+        new_text: str | None = None
+        expected_line_start = pr.line_start
+        context_before = ""
+        context_after = ""
+
+        if meta is not None and meta.get("mode") == "reverse_hunk":
+            original_text = str(meta["original_text"])
+            new_text = str(meta["new_text"])
+            expected_line_start = int(meta.get("line_start") or pr.line_start)
+            context_before = str(meta.get("context_before") or "")
+            context_after = str(meta.get("context_after") or "")
+
+        if original_text is None or new_text is None:
+            chosen = _select_option(pr, pr.selected_option)
+            original_text = chosen.original_text
+            new_text = chosen.proposed_text
+
+        current_content = target.read_text(encoding="utf-8")
+        reverted_content = _reverse_replace_hunk(
+            content=current_content,
+            new_text=new_text,
+            original_text=original_text,
+            expected_line_start=expected_line_start,
+            context_before=context_before,
+            context_after=context_after,
+        )
+        _atomic_write_text(target, reverted_content)
 
     updated = store.update_pr(pr.id, status="reverted")
     if pr.issue_id:

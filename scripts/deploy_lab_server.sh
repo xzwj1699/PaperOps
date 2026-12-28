@@ -83,8 +83,12 @@ if [ ! -d "${VENV_DIR}" ] || [ ! -x "${VENV_DIR}/bin/pip" ]; then
   fi
 fi
 
-"${VENV_DIR}/bin/pip" install --quiet --upgrade pip
-"${VENV_DIR}/bin/pip" install --quiet --force-reinstall --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"
+if "${VENV_DIR}/bin/python" -c "import paperops" >/dev/null 2>&1; then
+  "${VENV_DIR}/bin/pip" install --quiet --no-deps --force-reinstall --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"
+else
+  "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
+  "${VENV_DIR}/bin/pip" install --quiet --no-cache-dir "${BASE_DIR}/wheels/${WHEEL_NAME}"
+fi
 
 # Stop any previous instance cleanly
 if [ -f "${PID_FILE}" ]; then
@@ -146,7 +150,7 @@ CHECK_HOST="${BIND_HOST}"
 if [ "${CHECK_HOST}" = "0.0.0.0" ]; then
   CHECK_HOST="127.0.0.1"
 fi
-curl -sf "http://${CHECK_HOST}:${PORT}/api/health" && echo ""
+curl --noproxy "*" -sf "http://${CHECK_HOST}:${PORT}/api/health" && echo ""
 echo "[PaperOps Deploy] Server running at http://${BIND_HOST}:${PORT} (mode=$([ "${USE_SYSTEMD}" = "1" ] && echo systemd || echo nohup))"
 REMOTE_EOF
 

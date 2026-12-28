@@ -117,6 +117,15 @@ export interface AppSettings {
   agent_edit_policy?: AgentEditPolicy
 }
 
+export interface PREditHunk {
+  file: string
+  line_start: number
+  line_end: number
+  original_text: string
+  proposed_text: string
+  unified_diff: string
+}
+
 export interface PROption {
   label: 'A' | 'B' | string
   title: string
@@ -124,6 +133,7 @@ export interface PROption {
   original_text: string
   proposed_text: string
   unified_diff: string
+  edits?: PREditHunk[]
 }
 
 export interface PRProposal {

@@ -21,14 +21,16 @@ from .latex_compiler import (
     discover_tex_environment,
     get_tex_install_command,
 )
-from .models import Issue, PROption, PRProposal, PaperRepo, ReviewComment
+from .models import Issue, PREditHunk, PROption, PRProposal, PaperRepo, ReviewComment
 from .patcher import (
     GuardBlockedError,
     PatchConflictError,
     PatchNotFoundError,
     apply_pr,
     compute_unified_diff,
+    evaluate_multi_hunk_protection,
     evaluate_pr_protection,
+    get_option_hunks,
     record_change_receipt,
     revert_pr,
 )
@@ -571,10 +573,62 @@ def pr_list(repo_ref: str | None, status: str | None, as_json: bool) -> None:
     console.print(table)
 
 
+def _build_hunks_from_dicts(
+    repo: PaperRepo, raw_hunks: list[dict[str, Any]]
+) -> list[PREditHunk]:
+    """Validate and convert JSON hunk dicts into PREditHunk objects, auto-extracting original_text if omitted."""
+    if not raw_hunks:
+        raise click.ClickException("edits list must contain at least one hunk.")
+    repo_root = Path(repo.path).expanduser().resolve()
+    file_lines_cache: dict[str, list[str]] = {}
+    hunks: list[PREditHunk] = []
+    for idx, item in enumerate(raw_hunks):
+        if not isinstance(item, dict) or not item.get("file"):
+            raise click.ClickException(f"Hunk #{idx + 1} is missing required 'file' field.")
+        raw_rel = str(item["file"]).strip()
+        target = (repo_root / raw_rel).resolve()
+        try:
+            rel_clean = target.relative_to(repo_root).as_posix()
+        except ValueError as exc:
+            raise click.ClickException(
+                f"Hunk #{idx + 1} path escapes repo root: {raw_rel}"
+            ) from exc
+        if not target.is_file():
+            raise click.ClickException(f"Hunk #{idx + 1} target file not found: {rel_clean}")
+        l_start = max(1, int(item.get("line_start") or 1))
+        orig = item.get("original_text")
+        if orig is None or orig == "":
+            if rel_clean not in file_lines_cache:
+                file_lines_cache[rel_clean] = target.read_text(encoding="utf-8").splitlines()
+            lines = file_lines_cache[rel_clean]
+            l_end = max(l_start, int(item.get("line_end") or l_start))
+            s = min(l_start, max(1, len(lines)))
+            e = min(len(lines), max(s, l_end))
+            orig = "\n".join(lines[s - 1 : e])
+        else:
+            orig = str(orig)
+            l_end = max(
+                l_start,
+                int(item.get("line_end") or (l_start + max(0, orig.count("\n")))),
+            )
+        prop = str(item.get("proposed_text", ""))
+        hunks.append(
+            PREditHunk(
+                file=rel_clean,
+                line_start=l_start,
+                line_end=l_end,
+                original_text=orig,
+                proposed_text=prop,
+                unified_diff=compute_unified_diff(rel_clean, orig, prop),
+            )
+        )
+    return hunks
+
+
 @pr.command("create")
 @click.option("--repo", "repo_ref", default=None, help="Repository ID or name.")
 @click.option("--issue-id", default=None, help="Optional linked issue ID.")
-@click.option("--file", "rel_file", required=True, help="Relative file path in repo.")
+@click.option("--file", "rel_file", default=None, help="Relative file path in repo (optional when --edits-file/--edits-json is used).")
 @click.option("--line-start", type=int, default=1, show_default=True)
 @click.option("--line-end", type=int, default=None)
 @click.option("--persona", default="agent", show_default=True, help="Author persona (advisor|pc|de_ai|agent).")
@@ -588,6 +642,17 @@ def pr_list(repo_ref: str | None, status: str | None, as_json: bool) -> None:
 @click.option("--plan-b-file", type=click.Path(exists=True), default=None, help="Read Plan B text from file.")
 @click.option("--plan-b-title", default="Plan B (Alternative)", show_default=True)
 @click.option("--plan-b-summary", default="", help="Summary for Plan B.")
+@click.option(
+    "--edits-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help='JSON file with multi-hunk edits: either [{"file":...,"line_start":...,"original_text":...,"proposed_text":...}] or {"plan_a":[...],"plan_b":[...]}.',
+)
+@click.option(
+    "--edits-json",
+    default=None,
+    help="Inline JSON string for multi-hunk edits (same schema as --edits-file).",
+)
 @click.option("--selected", type=click.Choice(["A", "B"]), default="A", show_default=True)
 @click.option(
     "--supersedes",
@@ -599,7 +664,7 @@ def pr_list(repo_ref: str | None, status: str | None, as_json: bool) -> None:
 def pr_create(
     repo_ref: str | None,
     issue_id: str | None,
-    rel_file: str,
+    rel_file: str | None,
     line_start: int,
     line_end: int | None,
     persona: str,
@@ -613,65 +678,125 @@ def pr_create(
     plan_b_file: str | None,
     plan_b_title: str,
     plan_b_summary: str,
+    edits_file: Path | None,
+    edits_json: str | None,
     selected: str,
     supersedes_raw: tuple[str, ...],
     as_json: bool,
 ) -> None:
-    """Create a minimal-diff PR proposal (supporting Plan A and optional Plan B)."""
+    """Create a minimal-diff PR proposal (single-hunk or multi-file multi-hunk, Plan A and optional Plan B)."""
     store = PaperOpsStore()
     repo = _resolve_repo(store, repo_ref)
-    orig_text = _read_text_arg(original, original_file, "original")
-    prop_a = _read_text_arg(plan_a, plan_a_file, "plan-a")
 
-    options = [
-        PROption(
-            label="A",
-            title=plan_a_title,
-            summary=plan_a_summary,
-            original_text=orig_text,
-            proposed_text=prop_a,
-            unified_diff=compute_unified_diff(rel_file, orig_text, prop_a),
+    options: list[PROption] = []
+    if edits_file is not None or edits_json is not None:
+        raw_str = (
+            edits_file.read_text(encoding="utf-8")
+            if edits_file is not None
+            else (edits_json or "")
         )
-    ]
+        try:
+            parsed = json.loads(raw_str)
+        except ValueError as exc:
+            raise click.ClickException(f"Invalid edits JSON: {exc}") from exc
 
-    if plan_b is not None or plan_b_file is not None:
-        prop_b = _read_text_arg(plan_b, plan_b_file, "plan-b")
+        if isinstance(parsed, list):
+            plan_a_raw = parsed
+            plan_b_raw = None
+        elif isinstance(parsed, dict):
+            plan_a_raw = parsed.get("plan_a") or parsed.get("A") or parsed.get("edits")
+            plan_b_raw = parsed.get("plan_b") or parsed.get("B")
+        else:
+            raise click.ClickException("edits JSON must be a list of hunks or an object with plan_a/plan_b.")
+
+        if not isinstance(plan_a_raw, list) or not plan_a_raw:
+            raise click.ClickException("edits JSON must provide a non-empty list of hunks for Plan A.")
+
+        hunks_a = _build_hunks_from_dicts(repo, plan_a_raw)
         options.append(
             PROption(
-                label="B",
-                title=plan_b_title,
-                summary=plan_b_summary,
+                label="A",
+                title=plan_a_title,
+                summary=plan_a_summary,
+                original_text=hunks_a[0].original_text,
+                proposed_text=hunks_a[0].proposed_text,
+                unified_diff="\n".join(h.unified_diff for h in hunks_a if h.unified_diff),
+                edits=hunks_a,
+            )
+        )
+        if isinstance(plan_b_raw, list) and plan_b_raw:
+            hunks_b = _build_hunks_from_dicts(repo, plan_b_raw)
+            options.append(
+                PROption(
+                    label="B",
+                    title=plan_b_title,
+                    summary=plan_b_summary,
+                    original_text=hunks_b[0].original_text,
+                    proposed_text=hunks_b[0].proposed_text,
+                    unified_diff="\n".join(h.unified_diff for h in hunks_b if h.unified_diff),
+                    edits=hunks_b,
+                )
+            )
+        primary_file = rel_file or hunks_a[0].file
+        primary_start = hunks_a[0].line_start
+        primary_end = hunks_a[0].line_end
+    else:
+        if not rel_file:
+            raise click.ClickException("Provide --file (or --edits-file / --edits-json for multi-hunk PRs).")
+        orig_text = _read_text_arg(original, original_file, "original")
+        prop_a = _read_text_arg(plan_a, plan_a_file, "plan-a")
+
+        options.append(
+            PROption(
+                label="A",
+                title=plan_a_title,
+                summary=plan_a_summary,
                 original_text=orig_text,
-                proposed_text=prop_b,
-                unified_diff=compute_unified_diff(rel_file, orig_text, prop_b),
+                proposed_text=prop_a,
+                unified_diff=compute_unified_diff(rel_file, orig_text, prop_a),
             )
         )
 
+        if plan_b is not None or plan_b_file is not None:
+            prop_b = _read_text_arg(plan_b, plan_b_file, "plan-b")
+            options.append(
+                PROption(
+                    label="B",
+                    title=plan_b_title,
+                    summary=plan_b_summary,
+                    original_text=orig_text,
+                    proposed_text=prop_b,
+                    unified_diff=compute_unified_diff(rel_file, orig_text, prop_b),
+                )
+            )
+        primary_file = rel_file
+        primary_start = line_start
+        primary_end = line_end or (line_start + max(0, orig_text.count("\n")))
+
     chosen = next((o for o in options if o.label == selected), options[0])
-    resolved_end = line_end or (line_start + max(0, orig_text.count("\n")))
-    hit, ratio, blocked = evaluate_pr_protection(
+    draft_pr = PRProposal(
+        repo_id=repo.id,
+        issue_id=issue_id,
+        file=primary_file,
+        line_start=primary_start,
+        line_end=max(primary_start, primary_end),
+        author_persona=persona,
+        options=options,
+        selected_option=chosen.label,
+    )
+    hit, ratio, blocked = evaluate_multi_hunk_protection(
         repo=repo,
-        file=rel_file,
-        line_start=line_start,
-        line_end=resolved_end,
-        original_text=chosen.original_text,
-        proposed_text=chosen.proposed_text,
+        hunks=get_option_hunks(draft_pr, chosen),
     )
 
     store.touch_working_watcher(repo.id)
     created = store.create_pr(
-        PRProposal(
-            repo_id=repo.id,
-            issue_id=issue_id,
-            file=rel_file,
-            line_start=line_start,
-            line_end=resolved_end,
-            author_persona=persona,
-            options=options,
-            selected_option=chosen.label,
-            protected_lines_hit=hit,
-            protected_ratio=ratio,
-            guard_blocked=blocked,
+        draft_pr.model_copy(
+            update={
+                "protected_lines_hit": hit,
+                "protected_ratio": ratio,
+                "guard_blocked": blocked,
+            }
         )
     )
     superseded = (
@@ -684,8 +809,10 @@ def pr_create(
         _emit_json(refreshed)
         return
     sup_note = f", superseded={len(superseded)}" if superseded else ""
+    hunk_count = len(get_option_hunks(refreshed, chosen))
+    hunk_note = f", hunks={hunk_count}" if hunk_count > 1 else ""
     console.print(
-        f"[green]Created PR[/green] {refreshed.id} ({len(refreshed.options)} option(s), guard_blocked={refreshed.guard_blocked}{sup_note})"
+        f"[green]Created PR[/green] {refreshed.id} ({len(refreshed.options)} option(s){hunk_note}, guard_blocked={refreshed.guard_blocked}{sup_note})"
     )
 
 
@@ -1999,70 +2126,118 @@ def remote_reply(
 @click.option("--token", envvar="PAPEROPS_TOKEN", default=None)
 @click.option("--repo", "repo_ref", required=True)
 @click.option("--issue-id", default=None)
-@click.option("--file", "rel_file", required=True)
-@click.option("--line-start", type=int, required=True)
-@click.option("--line-end", type=int, required=True)
+@click.option("--file", "rel_file", default=None)
+@click.option("--line-start", type=int, default=1)
+@click.option("--line-end", type=int, default=1)
 @click.option("--persona", default="advisor")
-@click.option("--original-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--original-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
 @click.option("--plan-a-title", required=True)
 @click.option("--plan-a-summary", default="")
-@click.option("--plan-a-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True)
+@click.option("--plan-a-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
 @click.option("--plan-b-title", default=None)
 @click.option("--plan-b-summary", default="")
 @click.option("--plan-b-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
+@click.option("--edits-file", type=click.Path(exists=True, dir_okay=False, path_type=Path), default=None)
 @click.option("--supersedes", multiple=True)
 def remote_pr(
     url: str,
     token: str | None,
     repo_ref: str,
     issue_id: str | None,
-    rel_file: str,
+    rel_file: str | None,
     line_start: int,
     line_end: int,
     persona: str,
-    original_file: Path,
+    original_file: Path | None,
     plan_a_title: str,
     plan_a_summary: str,
-    plan_a_file: Path,
+    plan_a_file: Path | None,
     plan_b_title: str | None,
     plan_b_summary: str,
     plan_b_file: Path | None,
+    edits_file: Path | None,
     supersedes: tuple[str, ...],
 ) -> None:
-    """Submit a minimal-diff Plan A / Plan B PR proposal to a remote PaperOps server."""
+    """Submit a single-hunk or multi-hunk Plan A / Plan B PR proposal to a remote PaperOps server."""
     base = url.rstrip("/")
     hdrs = _remote_headers(token)
     rid = _remote_resolve_repo_id(base, repo_ref, hdrs)
-    orig = original_file.read_text(encoding="utf-8")
-    options: list[dict[str, Any]] = [
-        {
-            "label": "A",
-            "title": plan_a_title,
-            "summary": plan_a_summary,
-            "original_text": orig,
-            "proposed_text": plan_a_file.read_text(encoding="utf-8"),
-        }
-    ]
-    if plan_b_file is not None:
+
+    options: list[dict[str, Any]] = []
+    if edits_file is not None:
+        parsed = json.loads(edits_file.read_text(encoding="utf-8"))
+        if isinstance(parsed, list):
+            edits_a = parsed
+            edits_b = None
+        elif isinstance(parsed, dict):
+            edits_a = parsed.get("plan_a") or parsed.get("A") or parsed.get("edits")
+            edits_b = parsed.get("plan_b") or parsed.get("B")
+        else:
+            raise click.ClickException("edits-file must be a JSON array or {plan_a, plan_b} object.")
+        if not isinstance(edits_a, list) or not edits_a:
+            raise click.ClickException("edits-file must include at least one hunk for Plan A.")
         options.append(
             {
-                "label": "B",
-                "title": plan_b_title or "Plan B",
-                "summary": plan_b_summary,
-                "original_text": orig,
-                "proposed_text": plan_b_file.read_text(encoding="utf-8"),
+                "label": "A",
+                "title": plan_a_title,
+                "summary": plan_a_summary,
+                "edits": edits_a,
             }
         )
-    payload: dict[str, Any] = {
-        "issue_id": issue_id,
-        "file": rel_file,
-        "line_start": line_start,
-        "line_end": line_end,
-        "author_persona": persona,
-        "options": options,
-        "selected_option": "A",
-        "supersedes": list(supersedes),
-    }
+        if isinstance(edits_b, list) and edits_b:
+            options.append(
+                {
+                    "label": "B",
+                    "title": plan_b_title or "Plan B",
+                    "summary": plan_b_summary,
+                    "edits": edits_b,
+                }
+            )
+        payload: dict[str, Any] = {
+            "issue_id": issue_id,
+            "file": rel_file or str(edits_a[0].get("file") or ""),
+            "line_start": int(edits_a[0].get("line_start") or 1),
+            "line_end": int(edits_a[0].get("line_end") or edits_a[0].get("line_start") or 1),
+            "author_persona": persona,
+            "options": options,
+            "selected_option": "A",
+            "supersedes": list(supersedes),
+        }
+    else:
+        if not rel_file or original_file is None or plan_a_file is None:
+            raise click.ClickException(
+                "Provide --file, --original-file, and --plan-a-file (or use --edits-file for multi-hunk PRs)."
+            )
+        orig = original_file.read_text(encoding="utf-8")
+        options.append(
+            {
+                "label": "A",
+                "title": plan_a_title,
+                "summary": plan_a_summary,
+                "original_text": orig,
+                "proposed_text": plan_a_file.read_text(encoding="utf-8"),
+            }
+        )
+        if plan_b_file is not None:
+            options.append(
+                {
+                    "label": "B",
+                    "title": plan_b_title or "Plan B",
+                    "summary": plan_b_summary,
+                    "original_text": orig,
+                    "proposed_text": plan_b_file.read_text(encoding="utf-8"),
+                }
+            )
+        payload = {
+            "issue_id": issue_id,
+            "file": rel_file,
+            "line_start": line_start,
+            "line_end": line_end,
+            "author_persona": persona,
+            "options": options,
+            "selected_option": "A",
+            "supersedes": list(supersedes),
+        }
     resp = httpx.post(f"{base}/api/repos/{rid}/prs", json=payload, headers=hdrs, timeout=20.0)
     resp.raise_for_status()
     _emit_json(resp.json())

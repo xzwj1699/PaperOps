@@ -17,10 +17,12 @@ from .latex_compiler import (
     find_existing_pdf,
     tex_to_pdf_boxes,
 )
-from .models import PROption, PRProposal, PaperRepo, ReviewComment
+from .models import PREditHunk, PROption, PRProposal, PaperRepo, ReviewComment
 from .patcher import (
     compute_unified_diff,
+    evaluate_multi_hunk_protection,
     evaluate_pr_protection,
+    get_option_hunks,
     record_change_receipt,
 )
 from .personas import resolve_persona_prompts
@@ -133,13 +135,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "paperops_create_pr",
-        "description": "Create a minimal-diff PR proposal (Plan A and optional Plan B) in SQLite without editing any .tex file on disk. Automatically checks Advisor git-blame protection locks.",
+        "description": "Create a minimal-diff PR proposal (single-hunk or multi-file multi-hunk, Plan A and optional Plan B) in SQLite without editing any .tex file on disk. Automatically checks Advisor git-blame protection locks across all hunks.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "repo": {"type": "string", "description": "Repository ID or name."},
                 "issue_id": {"type": "string"},
-                "file": {"type": "string", "description": "Relative path to target file."},
+                "file": {"type": "string", "description": "Relative path to target file (optional when edits[] is provided)."},
                 "line_start": {"type": "integer", "minimum": 1},
                 "line_end": {"type": "integer", "minimum": 1},
                 "original_text": {
@@ -149,9 +151,39 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "plan_a_title": {"type": "string"},
                 "plan_a_summary": {"type": "string", "default": ""},
                 "plan_a_text": {"type": "string"},
+                "edits": {
+                    "type": "array",
+                    "description": "Multi-file / multi-hunk edits for Plan A (atomic single PR across multiple files/locations).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string"},
+                            "line_start": {"type": "integer", "minimum": 1},
+                            "line_end": {"type": "integer", "minimum": 1},
+                            "original_text": {"type": "string"},
+                            "proposed_text": {"type": "string"},
+                        },
+                        "required": ["file", "line_start", "proposed_text"],
+                    },
+                },
                 "plan_b_title": {"type": "string"},
                 "plan_b_summary": {"type": "string", "default": ""},
                 "plan_b_text": {"type": "string"},
+                "plan_b_edits": {
+                    "type": "array",
+                    "description": "Optional multi-file / multi-hunk edits for Plan B.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string"},
+                            "line_start": {"type": "integer", "minimum": 1},
+                            "line_end": {"type": "integer", "minimum": 1},
+                            "original_text": {"type": "string"},
+                            "proposed_text": {"type": "string"},
+                        },
+                        "required": ["file", "line_start", "proposed_text"],
+                    },
+                },
                 "persona": {"type": "string", "default": "agent"},
                 "supersedes": {
                     "type": "array",
@@ -159,7 +191,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "Optional old open PR ID(s) in the same repo to auto-close as superseded by this replacement PR.",
                 },
             },
-            "required": ["repo", "file", "line_start", "plan_a_title", "plan_a_text"],
+            "required": ["repo", "plan_a_title"],
         },
     },
     {
@@ -482,63 +514,125 @@ def dispatch_tool_call(
 
     if name == "paperops_create_pr":
         repo = _resolve_repo_or_raise(store, str(args["repo"]))
-        rel_clean, all_lines = _read_safe_file_lines(repo, str(args["file"]))
-        l_start = max(1, int(args["line_start"]))
-        l_end = max(
-            l_start,
-            int(args["line_end"]) if args.get("line_end") is not None else l_start,
-        )
-        original_text = args.get("original_text")
-        if not original_text:
-            slice_end = min(len(all_lines), l_end)
-            slice_start = min(max(1, l_start), max(1, len(all_lines)))
-            original_text = "\n".join(all_lines[slice_start - 1 : slice_end])
 
-        plan_a_text = str(args["plan_a_text"])
-        options = [
-            PROption(
-                label="A",
-                title=str(args["plan_a_title"]),
-                summary=str(args.get("plan_a_summary", "")),
-                original_text=original_text,
-                proposed_text=plan_a_text,
-                unified_diff=compute_unified_diff(rel_clean, original_text, plan_a_text),
-            )
-        ]
-        if args.get("plan_b_text"):
-            plan_b_text = str(args["plan_b_text"])
-            options.append(
-                PROption(
-                    label="B",
-                    title=str(args.get("plan_b_title") or "Plan B"),
-                    summary=str(args.get("plan_b_summary", "")),
-                    original_text=original_text,
-                    proposed_text=plan_b_text,
-                    unified_diff=compute_unified_diff(rel_clean, original_text, plan_b_text),
+        def _normalize_mcp_hunks(raw_list: list[dict[str, Any]]) -> list[PREditHunk]:
+            hunks_out: list[PREditHunk] = []
+            for h in raw_list:
+                h_rel, h_lines = _read_safe_file_lines(repo, str(h["file"]))
+                h_ls = max(1, int(h["line_start"]))
+                h_le = max(
+                    h_ls,
+                    int(h["line_end"]) if h.get("line_end") is not None else h_ls,
                 )
-            )
+                h_orig = h.get("original_text")
+                if not h_orig:
+                    se = min(len(h_lines), h_le)
+                    ss = min(max(1, h_ls), max(1, len(h_lines)))
+                    h_orig = "\n".join(h_lines[ss - 1 : se])
+                else:
+                    h_orig = str(h_orig)
+                h_prop = str(h["proposed_text"])
+                hunks_out.append(
+                    PREditHunk(
+                        file=h_rel,
+                        line_start=h_ls,
+                        line_end=h_le,
+                        original_text=h_orig,
+                        proposed_text=h_prop,
+                        unified_diff=compute_unified_diff(h_rel, h_orig, h_prop),
+                    )
+                )
+            return hunks_out
 
-        hit, ratio, blocked = evaluate_pr_protection(
-            repo=repo,
+        raw_edits = args.get("edits")
+        if isinstance(raw_edits, list) and raw_edits:
+            hunks_a = _normalize_mcp_hunks(raw_edits)
+            rel_clean = hunks_a[0].file
+            l_start = hunks_a[0].line_start
+            l_end = hunks_a[0].line_end
+            options = [
+                PROption(
+                    label="A",
+                    title=str(args["plan_a_title"]),
+                    summary=str(args.get("plan_a_summary", "")),
+                    original_text=hunks_a[0].original_text,
+                    proposed_text=hunks_a[0].proposed_text,
+                    unified_diff="\n".join(h.unified_diff for h in hunks_a if h.unified_diff),
+                    edits=hunks_a,
+                )
+            ]
+            raw_edits_b = args.get("plan_b_edits")
+            if isinstance(raw_edits_b, list) and raw_edits_b:
+                hunks_b = _normalize_mcp_hunks(raw_edits_b)
+                options.append(
+                    PROption(
+                        label="B",
+                        title=str(args.get("plan_b_title") or "Plan B"),
+                        summary=str(args.get("plan_b_summary", "")),
+                        original_text=hunks_b[0].original_text,
+                        proposed_text=hunks_b[0].proposed_text,
+                        unified_diff="\n".join(h.unified_diff for h in hunks_b if h.unified_diff),
+                        edits=hunks_b,
+                    )
+                )
+        else:
+            rel_clean, all_lines = _read_safe_file_lines(repo, str(args["file"]))
+            l_start = max(1, int(args["line_start"]))
+            l_end = max(
+                l_start,
+                int(args["line_end"]) if args.get("line_end") is not None else l_start,
+            )
+            original_text = args.get("original_text")
+            if not original_text:
+                slice_end = min(len(all_lines), l_end)
+                slice_start = min(max(1, l_start), max(1, len(all_lines)))
+                original_text = "\n".join(all_lines[slice_start - 1 : slice_end])
+
+            plan_a_text = str(args["plan_a_text"])
+            options = [
+                PROption(
+                    label="A",
+                    title=str(args["plan_a_title"]),
+                    summary=str(args.get("plan_a_summary", "")),
+                    original_text=original_text,
+                    proposed_text=plan_a_text,
+                    unified_diff=compute_unified_diff(rel_clean, original_text, plan_a_text),
+                )
+            ]
+            if args.get("plan_b_text"):
+                plan_b_text = str(args["plan_b_text"])
+                options.append(
+                    PROption(
+                        label="B",
+                        title=str(args.get("plan_b_title") or "Plan B"),
+                        summary=str(args.get("plan_b_summary", "")),
+                        original_text=original_text,
+                        proposed_text=plan_b_text,
+                        unified_diff=compute_unified_diff(rel_clean, original_text, plan_b_text),
+                    )
+                )
+
+        draft_pr = PRProposal(
+            repo_id=repo.id,
+            issue_id=args.get("issue_id"),
             file=rel_clean,
             line_start=l_start,
             line_end=l_end,
-            original_text=original_text,
-            proposed_text=plan_a_text,
+            author_persona=str(args.get("persona", "agent")),
+            options=options,
+            selected_option="A",
+        )
+        hit, ratio, blocked = evaluate_multi_hunk_protection(
+            repo=repo,
+            hunks=get_option_hunks(draft_pr, options[0]),
         )
         created = store.create_pr(
-            PRProposal(
-                repo_id=repo.id,
-                issue_id=args.get("issue_id"),
-                file=rel_clean,
-                line_start=l_start,
-                line_end=l_end,
-                author_persona=str(args.get("persona", "agent")),
-                options=options,
-                selected_option="A",
-                protected_lines_hit=hit,
-                protected_ratio=ratio,
-                guard_blocked=blocked,
+            draft_pr.model_copy(
+                update={
+                    "protected_lines_hit": hit,
+                    "protected_ratio": ratio,
+                    "guard_blocked": blocked,
+                }
             )
         )
         raw_supersedes = args.get("supersedes")
