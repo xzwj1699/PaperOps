@@ -12,6 +12,7 @@ import { GitSyncModal } from './components/GitSyncModal'
 import { HistoryModal } from './components/HistoryModal'
 import { PdfSplitPane } from './components/PdfSplitPane'
 import { ProjectSettingsModal } from './components/ProjectSettingsModal'
+import { SharePreviewView } from './components/SharePreviewView'
 import { SummonReviewModal } from './components/SummonReviewModal'
 import { TeamShareModal } from './components/TeamShareModal'
 import { TexSetupModal } from './components/TexSetupModal'
@@ -89,6 +90,21 @@ function readStoredBool(key: string, fallback: boolean): boolean {
 }
 
 export default function App() {
+  const publicShareToken = useMemo(() => {
+    const m = window.location.pathname.match(/^\/share\/([^/?#]+)/)
+    if (m?.[1]) return decodeURIComponent(m[1])
+    const qs = new URLSearchParams(window.location.search).get('share')
+    return qs?.trim() || null
+  }, [])
+
+  if (publicShareToken) {
+    return <SharePreviewView token={publicShareToken} />
+  }
+
+  return <WorkspaceApp />
+}
+
+function WorkspaceApp() {
   const { lang, t } = useI18n()
   const { settings: appearance } = useAppearance()
   const autoCompileRef = useRef(appearance.autoCompileOnApply)
@@ -1676,6 +1692,17 @@ export default function App() {
                 onMuteRule={handleMuteRule}
                 onGeneratePRPrompt={(issueIds) => openPromptModal('pr', { issueIds })}
                 onOpenExport={() => setExportModalOpen(true)}
+                onJumpToWrite={(file, line) => {
+                  setWriteJumpTarget({ file, line: line ?? 1, nonce: Date.now() })
+                  setActiveTab('write')
+                }}
+                onOpenPr={(prId, issueId) => {
+                  if (activeRepoId) void loadRepoWorkspace(activeRepoId)
+                  setFocusPrId(prId)
+                  setFocusIssueId(issueId ?? null)
+                  setActiveTab('issues')
+                }}
+                onToast={pushToast}
                 onJumpToPdf={handleJumpToPdf}
               />
             ) : (

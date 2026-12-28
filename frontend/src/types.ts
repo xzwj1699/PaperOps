@@ -1054,3 +1054,158 @@ export interface LatexdiffGenerateResponse {
   warnings_count: number
 }
 
+// ExperimentOps (Phase 1): Cross-section numbers & raw-data lineage
+export interface NumberMentionItem {
+  file: string
+  line: number
+  section: string
+  raw_match: string
+  value: number
+  unit: string
+  snippet: string
+  keywords: string[]
+}
+
+export interface NumberInconsistencyAlert {
+  id: string
+  unit: string
+  shared_keywords: string[]
+  relative_diff_pct: number
+  a: {
+    file: string
+    line: number
+    section: string
+    raw_match: string
+    value: number
+    snippet: string
+  }
+  b: {
+    file: string
+    line: number
+    section: string
+    raw_match: string
+    value: number
+    snippet: string
+  }
+}
+
+export interface DataBindingHistoryEntry {
+  value: string
+  raw_value: string
+  sha256: string
+  snapshot_path: string
+  recorded_at: string
+}
+
+export interface DataBindingOccurrence {
+  file: string
+  line: number
+  line_text: string
+}
+
+export interface DataBindingItem {
+  id: string
+  repo_id: string
+  label: string
+  data_file: string
+  selector: string
+  format_spec: string
+  target_file: string
+  target_line: number
+  last_value: string
+  last_raw_value: string
+  last_file_sha256: string
+  snapshot_path: string
+  history: DataBindingHistoryEntry[]
+  status: 'synced' | 'paper_stale' | 'data_changed' | 'unmatched' | 'missing_source'
+  current_value: string | null
+  current_raw_value?: string | null
+  current_file_sha256?: string | null
+  data_changed?: boolean
+  stale_occurrences: DataBindingOccurrence[]
+  matched_occurrences: DataBindingOccurrence[]
+  error?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ExperimentsOverviewResponse {
+  repo_id: string
+  data_files: string[]
+  bindings: DataBindingItem[]
+  stale_bindings_count: number
+  number_scan: {
+    total_mentions: number
+    sections_summary: Record<string, number>
+    inconsistency_alerts: NumberInconsistencyAlert[]
+    mentions: NumberMentionItem[]
+  }
+}
+
+// LaTeX-aware English prose & typo checker
+export interface ProseCheckFinding {
+  file: string
+  line_start: number
+  line_end: number
+  source: string
+  severity: string
+  rule_id: string
+  title: string
+  rationale: string
+  snippet: string
+  suggestion?: string
+}
+
+export interface ProseCheckResponse {
+  repo_id: string
+  path: string | null
+  count: number
+  findings: ProseCheckFinding[]
+}
+
+// Zero-login read-only share links
+export interface ShareLinkInfo {
+  id: string
+  repo_id: string
+  token: string
+  label: string
+  allow_comments: boolean
+  created_by: string
+  expires_at: string | null
+  revoked: boolean
+  view_count: number
+  created_at: string
+}
+
+export interface PublicShareNoteReply {
+  id: string
+  author: string
+  author_name: string
+  body: string
+  created_at: string
+}
+
+export interface PublicShareNote {
+  id: string
+  title: string
+  body: string
+  author_name: string
+  status: string
+  created_at: string
+  replies: PublicShareNoteReply[]
+}
+
+export interface PublicShareInfoResponse {
+  paper_name: string
+  venue: string
+  label: string
+  allow_comments: boolean
+  expires_at: string | null
+  view_count: number
+  pdf_available: boolean
+  pages: number | null
+  compiled_at: string | null
+  sections: Array<{ file: string; title: string; status: string }>
+  guest_notes: PublicShareNote[]
+}
+

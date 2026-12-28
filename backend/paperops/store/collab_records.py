@@ -767,3 +767,211 @@ class CollabRecordsStoreMixin:
                     )
             return int(cur.rowcount or 0)
 
+    # --- ExperimentOps Data Lineage Bindings ---
+
+    @staticmethod
+    def _row_to_data_binding(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            history = json.loads(row["history_json"] or "[]")
+            if not isinstance(history, list):
+                history = []
+        except Exception:
+            history = []
+        return {
+            "id": str(row["id"]),
+            "repo_id": str(row["repo_id"]),
+            "label": str(row["label"]),
+            "data_file": str(row["data_file"]),
+            "selector": str(row["selector"]),
+            "format_spec": str(row["format_spec"] or "{value}"),
+            "target_file": str(row["target_file"] or ""),
+            "target_line": int(row["target_line"] or 0),
+            "last_value": str(row["last_value"] or ""),
+            "last_raw_value": str(row["last_raw_value"] or ""),
+            "last_file_sha256": str(row["last_file_sha256"] or ""),
+            "snapshot_path": str(row["snapshot_path"] or ""),
+            "history": history,
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    def create_data_binding(self, binding: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        history_json = json.dumps(binding.get("history") or [], ensure_ascii=False)
+        with self._conn(immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO data_bindings (
+                    id, repo_id, label, data_file, selector, format_spec,
+                    target_file, target_line, last_value, last_raw_value,
+                    last_file_sha256, snapshot_path, history_json, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    binding["id"],
+                    binding["repo_id"],
+                    binding["label"],
+                    binding["data_file"],
+                    binding["selector"],
+                    binding.get("format_spec") or "{value}",
+                    binding.get("target_file") or "",
+                    int(binding.get("target_line") or 0),
+                    binding.get("last_value") or "",
+                    binding.get("last_raw_value") or "",
+                    binding.get("last_file_sha256") or "",
+                    binding.get("snapshot_path") or "",
+                    history_json,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM data_bindings WHERE id = ?", (binding["id"],)
+            ).fetchone()
+            return self._row_to_data_binding(row)
+
+    def list_data_bindings(self, repo_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM data_bindings WHERE repo_id = ? ORDER BY created_at DESC",
+                (repo_id,),
+            ).fetchall()
+            return [self._row_to_data_binding(r) for r in rows]
+
+    def get_data_binding(self, binding_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM data_bindings WHERE id = ?", (binding_id,)
+            ).fetchone()
+            return self._row_to_data_binding(row) if row else None
+
+    def update_data_binding(
+        self, binding_id: str, **updates: Any
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "label",
+            "data_file",
+            "selector",
+            "format_spec",
+            "target_file",
+            "target_line",
+            "last_value",
+            "last_raw_value",
+            "last_file_sha256",
+            "snapshot_path",
+            "history_json",
+        }
+        fields = {k: v for k, v in updates.items() if k in allowed and v is not None}
+        if not fields:
+            return self.get_data_binding(binding_id)
+        fields["updated_at"] = utc_now_iso()
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        params = list(fields.values()) + [binding_id]
+        with self._conn(immediate=True) as conn:
+            cur = conn.execute(
+                f"UPDATE data_bindings SET {set_clause} WHERE id = ?", params
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM data_bindings WHERE id = ?", (binding_id,)
+            ).fetchone()
+            return self._row_to_data_binding(row) if row else None
+
+    def delete_data_binding(self, binding_id: str, repo_id: str) -> bool:
+        with self._conn(immediate=True) as conn:
+            cur = conn.execute(
+                "DELETE FROM data_bindings WHERE id = ? AND repo_id = ?",
+                (binding_id, repo_id),
+            )
+            return cur.rowcount > 0
+
+    # --- Zero-Login Read-Only Share Links ---
+
+    @staticmethod
+    def _row_to_share_link(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "repo_id": str(row["repo_id"]),
+            "token": str(row["token"]),
+            "label": str(row["label"] or ""),
+            "allow_comments": bool(row["allow_comments"]),
+            "created_by": str(row["created_by"] or "local"),
+            "expires_at": row["expires_at"],
+            "revoked": bool(row["revoked"]),
+            "view_count": int(row["view_count"] or 0),
+            "created_at": str(row["created_at"]),
+        }
+
+    def create_share_link(
+        self,
+        *,
+        link_id: str,
+        repo_id: str,
+        token: str,
+        label: str = "",
+        allow_comments: bool = True,
+        created_by: str = "local",
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._conn(immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO share_links (
+                    id, repo_id, token, label, allow_comments,
+                    created_by, expires_at, revoked, view_count, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+                """,
+                (
+                    link_id,
+                    repo_id,
+                    token,
+                    label.strip(),
+                    1 if allow_comments else 0,
+                    created_by,
+                    expires_at,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM share_links WHERE id = ?", (link_id,)
+            ).fetchone()
+            return self._row_to_share_link(row)
+
+    def list_share_links(
+        self, repo_id: str, *, include_revoked: bool = False
+    ) -> list[dict[str, Any]]:
+        clause = "repo_id = ?" if include_revoked else "repo_id = ? AND revoked = 0"
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM share_links WHERE {clause} ORDER BY created_at DESC",
+                (repo_id,),
+            ).fetchall()
+            return [self._row_to_share_link(r) for r in rows]
+
+    def get_share_link_by_token(self, token: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM share_links WHERE token = ?", (token,)
+            ).fetchone()
+            return self._row_to_share_link(row) if row else None
+
+    def increment_share_link_views(self, link_id: str) -> None:
+        with self._conn(immediate=True) as conn:
+            conn.execute(
+                "UPDATE share_links SET view_count = view_count + 1 WHERE id = ?",
+                (link_id,),
+            )
+
+    def revoke_share_link(self, link_id: str, repo_id: str) -> bool:
+        with self._conn(immediate=True) as conn:
+            cur = conn.execute(
+                "UPDATE share_links SET revoked = 1 WHERE id = ? AND repo_id = ? AND revoked = 0",
+                (link_id, repo_id),
+            )
+            return cur.rowcount > 0
+
+

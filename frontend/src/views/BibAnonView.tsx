@@ -21,6 +21,7 @@ import {
 import { api } from '../api/client'
 import { IssueStatusBadge, SeverityBadge, SourceBadge } from '../components/Badge'
 import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect'
+import { ExperimentOpsPanel } from '../components/ExperimentOpsPanel'
 import { MarkdownBody } from '../components/MarkdownBody'
 import { useI18n } from '../i18n'
 import type {
@@ -33,7 +34,7 @@ import type {
 } from '../types'
 import { getIssueKind } from '../utils/issueKind'
 
-type ChecksSubTab = 'format' | 'anon' | 'bib' | 'style'
+type ChecksSubTab = 'format' | 'anon' | 'bib' | 'style' | 'numbers'
 
 interface BibAnonViewProps {
   repoId: string
@@ -49,6 +50,9 @@ interface BibAnonViewProps {
   onMuteRule: (ruleId: string) => Promise<void>
   onGeneratePRPrompt: (issueIds: string[]) => void
   onOpenExport?: () => void
+  onJumpToWrite?: (file: string, line?: number) => void
+  onOpenPr?: (prId: string, issueId?: string | null) => void
+  onToast?: (type: 'success' | 'error' | 'info', title: string, detail?: string) => void
   onJumpToPdf: (
     page: number | null | undefined,
     opts?: { openPane?: boolean; label?: string; highlightBoxes?: HighlightBox[] },
@@ -69,6 +73,9 @@ export function BibAnonView({
   onMuteRule,
   onGeneratePRPrompt,
   onOpenExport,
+  onJumpToWrite,
+  onOpenPr,
+  onToast,
   onJumpToPdf,
 }: BibAnonViewProps) {
   const { lang, t } = useI18n()
@@ -457,6 +464,12 @@ export function BibAnonView({
       label: t('checks.tabStyle'),
       count: openCounts.style,
       allClear: openCounts.style === 0,
+    },
+    {
+      id: 'numbers',
+      label: lang === 'en' ? 'Numbers & Data' : '数值与数据核对',
+      count: 0,
+      allClear: false,
     },
   ]
 
@@ -939,6 +952,16 @@ export function BibAnonView({
             })
           )}
         </div>
+      )}
+
+      {/* ==================== TAB 5: NUMBERS & EXPERIMENTOPS ==================== */}
+      {activeSubTab === 'numbers' && (
+        <ExperimentOpsPanel
+          repoId={repoId}
+          onJumpToWrite={onJumpToWrite}
+          onOpenPr={onOpenPr}
+          onToast={onToast}
+        />
       )}
     </div>
   )

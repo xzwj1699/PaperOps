@@ -7,6 +7,7 @@ from .anon_audit import run_anon_audit
 from .bib_audit import run_bib_audit
 from .blame_guard import check_pr_protection, format_protection_warning
 from .latex_audit import run_latex_audit
+from .prose_audit import audit_tex_content_prose, run_prose_audit
 
 __all__ = [
     "run_all_audits",
@@ -15,6 +16,8 @@ __all__ = [
     "run_latex_audit",
     "run_bib_audit",
     "run_anon_audit",
+    "run_prose_audit",
+    "audit_tex_content_prose",
 ]
 
 _REQUIRED_KEYS = (
@@ -40,6 +43,7 @@ def run_all_audits(
     raw_issues.extend(run_latex_audit(repo, rules))
     raw_issues.extend(run_bib_audit(repo, check_dblp=check_dblp))
     raw_issues.extend(run_anon_audit(repo))
+    raw_issues.extend(run_prose_audit(repo))
 
     deduped: list[dict] = []
     seen: set[tuple[str, int, int, str, str]] = set()

@@ -198,6 +198,42 @@ export function WriteView({
     readBool(STORAGE_AUTOCOMPILE_KEY, false),
   )
   const [citationModalOpen, setCitationModalOpen] = useState(false)
+  const [proseChecking, setProseChecking] = useState(false)
+  const [proseOpen, setProseOpen] = useState(false)
+  const [proseFindings, setProseFindings] = useState<
+    import('../types').ProseCheckFinding[] | null
+  >(null)
+
+  useEffect(() => {
+    setProseFindings(null)
+    setProseOpen(false)
+  }, [repoId, activeFile])
+
+  const handleRunProseCheck = async () => {
+    if (!activeFile || !activeFile.toLowerCase().endsWith('.tex')) return
+    setProseChecking(true)
+    try {
+      const res = await api.getProseCheck(repoId, activeFile)
+      setProseFindings(res.findings)
+      setProseOpen(true)
+      if (res.count === 0) {
+        onToast?.(
+          'success',
+          lang === 'en'
+            ? `No prose/typo issues in ${activeFile}`
+            : `${activeFile} 未发现英文拼写或重复词问题`,
+        )
+      }
+    } catch (err) {
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Prose check failed' : '英文纠错检查失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setProseChecking(false)
+    }
+  }
 
   // Left pane tabs: Files | Outline | Search
   const [leftTab, setLeftTab] = useState<'files' | 'outline' | 'search'>('files')
@@ -1974,9 +2010,57 @@ export function WriteView({
             setEnvMenuOpen(false)
             setCitationModalOpen(true)
           }}
+          onRunProseCheck={() => void handleRunProseCheck()}
+          proseChecking={proseChecking}
+          proseCount={proseFindings ? proseFindings.length : null}
           onOpenInlineAi={handleOpenInlineAi}
           onToggleMathPreview={() => setMathPreviewEnabled((v) => !v)}
         />
+
+        {/* Collapsible Live Prose / Typo Findings Strip */}
+        {!previewFigure && proseOpen && proseFindings && proseFindings.length > 0 && (
+          <div
+            data-write-prose-strip="true"
+            className="max-h-36 shrink-0 overflow-y-auto border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px]"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="font-semibold text-amber-700 dark:text-amber-300">
+                {lang === 'en'
+                  ? `Prose Check (${proseFindings.length} item${proseFindings.length > 1 ? 's' : ''} in ${activeFile})`
+                  : `英文纠错（${activeFile} 共发现 ${proseFindings.length} 处）`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setProseOpen(false)}
+                className="rounded px-1.5 py-0.5 text-[10px] text-[var(--po-text-muted)] hover:bg-black/10"
+              >
+                {lang === 'en' ? 'Dismiss' : '收起'}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {proseFindings.slice(0, 20).map((f, idx) => (
+                <button
+                  key={`${f.file}:${f.line_start}:${idx}`}
+                  type="button"
+                  onClick={() => scrollEditorToLine(f.line_start, true)}
+                  className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left transition hover:bg-amber-500/15"
+                >
+                  <span className="truncate text-[var(--po-text-primary)]">
+                    <span className="mr-1.5 font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                      L{f.line_start}
+                    </span>
+                    {f.title}
+                  </span>
+                  {f.suggestion && (
+                    <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                      → {f.suggestion}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* CodeMirror 6 Host (kept mounted while previewing figures to preserve edits & cursor) */}
         <div

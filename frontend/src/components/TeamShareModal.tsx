@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Check,
   Copy,
+  Eye,
   KeyRound,
   Link2,
   Loader2,
@@ -19,6 +20,7 @@ import type {
   PersonalToken,
   RepoMember,
   RepoMemberRole,
+  ShareLinkInfo,
 } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
 import { CustomSelect } from './CustomSelect'
@@ -46,6 +48,9 @@ export function TeamShareModal({
   const [tab, setTab] = useState<'members' | 'tokens'>(initialTab)
   const [members, setMembers] = useState<RepoMember[]>([])
   const [invites, setInvites] = useState<InviteInfo[]>([])
+  const [shareLinks, setShareLinks] = useState<ShareLinkInfo[]>([])
+  const [shareAllowComments, setShareAllowComments] = useState(true)
+  const [busyShare, setBusyShare] = useState(false)
   const [tokens, setTokens] = useState<PersonalToken[]>([])
   const [loading, setLoading] = useState(false)
 
@@ -74,11 +79,24 @@ export function TeamShareModal({
         const isOwner =
           currentUser?.role === 'admin' ||
           memList.some((m) => m.id === currentUser?.id && m.repo_role === 'owner')
+        const canShare =
+          isOwner ||
+          memList.some((m) => m.id === currentUser?.id && m.repo_role === 'editor')
         if (isOwner) {
           const invList = await api.listRepoInvites(repoId)
           setInvites(invList)
         } else {
           setInvites([])
+        }
+        if (canShare) {
+          try {
+            const links = await api.listShareLinks(repoId)
+            setShareLinks(links)
+          } catch {
+            setShareLinks([])
+          }
+        } else {
+          setShareLinks([])
         }
       }
     } catch (err) {
@@ -113,6 +131,63 @@ export function TeamShareModal({
 
   const serverOrigin = window.location.origin
   const buildInviteUrl = (code: string) => `${serverOrigin}/invite/${code}`
+  const buildShareUrl = (token: string) => `${serverOrigin}/share/${token}`
+  const activeShareLink = shareLinks[0] ?? null
+  const canEditRepo =
+    canManage || myMember?.repo_role === 'editor'
+
+  const handleEnableShareLink = async (resetExisting: boolean) => {
+    if (!repoId) return
+    setBusyShare(true)
+    try {
+      if (resetExisting && shareLinks.length > 0) {
+        await Promise.all(shareLinks.map((l) => api.revokeShareLink(repoId, l.id)))
+      }
+      const created = await api.createShareLink(repoId, {
+        allow_comments: shareAllowComments,
+        expires_days: 30,
+      })
+      setShareLinks([created])
+      await copyToClipboard(buildShareUrl(created.token))
+      setCopiedCode(created.token)
+      onToast?.(
+        'success',
+        lang === 'en'
+          ? 'Read-only preview link created & copied'
+          : '已生成并复制免注册只读预览链接',
+      )
+      setTimeout(() => setCopiedCode(null), 2000)
+    } catch (err) {
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to create preview link' : '生成只读链接失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setBusyShare(false)
+    }
+  }
+
+  const handleRevokeShareLink = async () => {
+    if (!repoId || !activeShareLink) return
+    setBusyShare(true)
+    try {
+      await api.revokeShareLink(repoId, activeShareLink.id)
+      setShareLinks([])
+      onToast?.(
+        'info',
+        lang === 'en' ? 'Read-only preview link turned off' : '已关闭只读预览链接',
+      )
+    } catch (err) {
+      onToast?.(
+        'error',
+        lang === 'en' ? 'Failed to revoke preview link' : '关闭只读链接失败',
+        err instanceof Error ? err.message : undefined,
+      )
+    } finally {
+      setBusyShare(false)
+    }
+  }
 
   const editorInvites = invites.filter((inv) => inv.project_role === 'editor')
   const commenterInvites = invites.filter((inv) => inv.project_role === 'commenter')
@@ -409,6 +484,123 @@ export function TeamShareModal({
                       </div>
                     )
                   })}
+                </div>
+              )}
+
+              {/* Zero-Login Read-Only Guest Preview Link */}
+              {canEditRepo && repoId && (
+                <div className="space-y-2 rounded-lg border border-[var(--po-border)] bg-[var(--po-bg-canvas)] p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-medium text-[var(--po-text-primary)]">
+                        <Eye className="h-3.5 w-3.5 text-[#47A141]" />
+                        {lang === 'en'
+                          ? 'Zero-login read-only preview'
+                          : '免注册只读预览链接（发给导师 / 外部审稿）'}
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--po-text-muted)]">
+                        {lang === 'en'
+                          ? 'Anyone with this link can view/download the compiled PDF without signing up.'
+                          : '无需注册登录即可在线看最新 PDF；可选允许访客直接留批注。'}
+                      </p>
+                    </div>
+                    {!activeShareLink && (
+                      <button
+                        type="button"
+                        data-share-link-enable="true"
+                        disabled={busyShare}
+                        onClick={() => void handleEnableShareLink(false)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#47A141] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3d8d38] disabled:opacity-50"
+                      >
+                        {busyShare ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Link2 className="h-3 w-3" />
+                        )}
+                        {lang === 'en' ? 'Turn on & copy' : '开启并复制'}
+                      </button>
+                    )}
+                  </div>
+
+                  {!activeShareLink && (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--po-text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={shareAllowComments}
+                        onChange={(e) => setShareAllowComments(e.target.checked)}
+                        className="rounded border-[var(--po-border)] accent-[#47A141]"
+                      />
+                      {lang === 'en'
+                        ? 'Allow guests to leave review notes'
+                        : '允许访客免登录留批注（同步进讨论区）'}
+                    </label>
+                  )}
+
+                  {activeShareLink && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <div className="min-w-0 flex-1 truncate rounded border border-[var(--po-border)] bg-[var(--po-bg-surface)] px-2.5 py-1 font-mono text-[11px] text-[var(--po-text-secondary)]">
+                          {buildShareUrl(activeShareLink.token)}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyToClipboard(buildShareUrl(activeShareLink.token))
+                            setCopiedCode(activeShareLink.token)
+                            setTimeout(() => setCopiedCode(null), 1800)
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#47A141] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#3d8d38]"
+                        >
+                          {copiedCode === activeShareLink.token ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              {lang === 'en' ? 'Copied' : '已复制'}
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              {lang === 'en' ? 'Copy' : '复制'}
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyShare}
+                          title={lang === 'en' ? 'Reset link' : '重置链接'}
+                          onClick={() => void handleEnableShareLink(true)}
+                          className="rounded-md border border-[var(--po-border)] p-1 text-[var(--po-text-muted)] hover:bg-[var(--po-bg-hover)] hover:text-[var(--po-text-primary)] disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyShare}
+                          title={lang === 'en' ? 'Revoke link' : '关闭只读链接'}
+                          onClick={() => void handleRevokeShareLink()}
+                          className="rounded-md border border-[var(--po-border)] p-1 text-[var(--po-text-muted)] hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-400 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-3 text-[10px] text-[var(--po-text-muted)]">
+                        <span>
+                          {activeShareLink.allow_comments
+                            ? lang === 'en'
+                              ? 'Guest notes enabled'
+                              : '已开启访客批注'
+                            : lang === 'en'
+                              ? 'PDF view only'
+                              : '仅查看 PDF'}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {lang === 'en'
+                            ? `${activeShareLink.view_count} view(s)`
+                            : `累计访问 ${activeShareLink.view_count} 次`}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

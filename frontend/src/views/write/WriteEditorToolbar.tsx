@@ -12,6 +12,7 @@ import {
   Save,
   Sigma,
   Sparkles,
+  SpellCheck2,
   Table2,
   WrapText,
   Zap,
@@ -56,6 +57,9 @@ interface WriteEditorToolbarProps {
   onSelectEnvTemplate: (env: LatexTemplateEnv) => void
   onOpenTableModal: () => void
   onOpenCitationModal: () => void
+  onRunProseCheck: () => void
+  proseChecking?: boolean
+  proseCount?: number | null
   onOpenInlineAi: () => void
   onToggleMathPreview: () => void
 }
@@ -104,6 +108,9 @@ export function WriteEditorToolbar({
   onSelectEnvTemplate,
   onOpenTableModal,
   onOpenCitationModal,
+  onRunProseCheck,
+  proseChecking,
+  proseCount,
   onOpenInlineAi,
   onToggleMathPreview,
 }: WriteEditorToolbarProps) {
@@ -427,6 +434,35 @@ export function WriteEditorToolbar({
           >
             <BookMarked className="h-3.5 w-3.5 text-[#47A141]" />
             <span>{lang === 'en' ? 'Cite' : '文献'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-write-prose-btn="true"
+            disabled={!activeFile || !activeFile.toLowerCase().endsWith('.tex') || Boolean(proseChecking)}
+            onClick={onRunProseCheck}
+            title={
+              lang === 'en'
+                ? 'LaTeX-aware English typo, repeated word & a/an check'
+                : 'LaTeX 感知英文拼写、重复词与冠词检查（自动跳过公式与命令）'
+            }
+            className={`inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 font-medium transition disabled:opacity-40 ${
+              proseCount && proseCount > 0
+                ? 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/35'
+                : 'text-[#c9d1d9] hover:bg-[#21262d] hover:text-amber-300'
+            }`}
+          >
+            {proseChecking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+            ) : (
+              <SpellCheck2 className="h-3.5 w-3.5 text-amber-400" />
+            )}
+            <span>{lang === 'en' ? 'Prose' : '纠错'}</span>
+            {typeof proseCount === 'number' && proseCount > 0 && (
+              <span className="rounded-full bg-amber-500/25 px-1 font-mono text-[9.5px] font-semibold">
+                {proseCount}
+              </span>
+            )}
           </button>
 
           <span className="mx-1 h-4 w-px shrink-0 bg-[#262c36]" />

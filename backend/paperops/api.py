@@ -19,6 +19,7 @@ from .routers import (
     auth as auth_router,
     collab as collab_router,
     distill_rejection_safe as _distill_rejection_safe,
+    experiments_share as experiments_share_router,
     files as files_router,
     git_export as git_export_router,
     latex as latex_router,
@@ -264,6 +265,8 @@ def create_app(
                 return await call_next(request)
             if request.method == "GET" and path.startswith("/api/auth/invites/"):
                 return await call_next(request)
+            if path.startswith("/api/share/"):
+                return await call_next(request)
 
             raw_tok = extract_request_token(request)
             if not raw_tok:
@@ -288,6 +291,7 @@ def create_app(
     app.include_router(reviews_router.build_router(ctx))
     app.include_router(git_export_router.build_router(ctx))
     app.include_router(personas_rules_router.build_router(ctx))
+    app.include_router(experiments_share_router.build_router(ctx))
 
     @app.get("/agent-guide.md", include_in_schema=False)
     @app.get("/api/agent-guide", include_in_schema=False)

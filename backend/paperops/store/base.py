@@ -479,6 +479,43 @@ class BaseStore:
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS data_bindings (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    data_file TEXT NOT NULL,
+                    selector TEXT NOT NULL,
+                    format_spec TEXT NOT NULL DEFAULT '{value}',
+                    target_file TEXT NOT NULL DEFAULT '',
+                    target_line INTEGER NOT NULL DEFAULT 0,
+                    last_value TEXT NOT NULL DEFAULT '',
+                    last_raw_value TEXT NOT NULL DEFAULT '',
+                    last_file_sha256 TEXT NOT NULL DEFAULT '',
+                    snapshot_path TEXT NOT NULL DEFAULT '',
+                    history_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_data_bindings_repo
+                    ON data_bindings(repo_id);
+
+                CREATE TABLE IF NOT EXISTS share_links (
+                    id TEXT PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    token TEXT NOT NULL UNIQUE,
+                    label TEXT NOT NULL DEFAULT '',
+                    allow_comments INTEGER NOT NULL DEFAULT 1,
+                    created_by TEXT NOT NULL DEFAULT 'local',
+                    expires_at TEXT,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    view_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (repo_id) REFERENCES repos(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_share_links_repo
+                    ON share_links(repo_id);
                 """
             )
             # Idempotent migration for compile_reports extra columns

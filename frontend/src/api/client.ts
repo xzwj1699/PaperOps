@@ -1209,6 +1209,110 @@ export const api = {
       `/api/repos/${encodeURIComponent(repoId)}/format-check${qs ? `?${qs}` : ''}`,
     )
   },
+
+  // ExperimentOps (Phase 1): Cross-section numbers & raw-data lineage
+  getExperimentsOverview(
+    repoId: string,
+  ): Promise<import('../types').ExperimentsOverviewResponse> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/experiments/overview`)
+  },
+
+  createExperimentBinding(
+    repoId: string,
+    payload: {
+      label: string
+      data_file: string
+      selector: string
+      format_spec?: string
+      target_file?: string
+      target_line?: number
+    },
+  ): Promise<import('../types').DataBindingItem> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/experiments/bindings`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  deleteExperimentBinding(
+    repoId: string,
+    bindingId: string,
+  ): Promise<{ deleted: boolean; binding_id: string }> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/experiments/bindings/${encodeURIComponent(bindingId)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  createBindingSyncPr(
+    repoId: string,
+    bindingId: string,
+  ): Promise<{ issue: Issue; pr: PRProposal; updated_lines: number }> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/experiments/bindings/${encodeURIComponent(bindingId)}/sync-pr`,
+      { method: 'POST' },
+    )
+  },
+
+  acknowledgeBindingUpdate(
+    repoId: string,
+    bindingId: string,
+  ): Promise<import('../types').DataBindingItem> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/experiments/bindings/${encodeURIComponent(bindingId)}/ack`,
+      { method: 'POST' },
+    )
+  },
+
+  // Live LaTeX-aware English prose & typo check
+  getProseCheck(
+    repoId: string,
+    path?: string,
+  ): Promise<import('../types').ProseCheckResponse> {
+    const qs = path ? `?path=${encodeURIComponent(path)}` : ''
+    return request(`/api/repos/${encodeURIComponent(repoId)}/prose-check${qs}`)
+  },
+
+  // Zero-login read-only share links
+  listShareLinks(repoId: string): Promise<import('../types').ShareLinkInfo[]> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/share-links`)
+  },
+
+  createShareLink(
+    repoId: string,
+    payload?: { label?: string; allow_comments?: boolean; expires_days?: number },
+  ): Promise<import('../types').ShareLinkInfo> {
+    return request(`/api/repos/${encodeURIComponent(repoId)}/share-links`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? { allow_comments: true, expires_days: 30 }),
+    })
+  },
+
+  revokeShareLink(
+    repoId: string,
+    linkId: string,
+  ): Promise<{ revoked: boolean; link_id: string }> {
+    return request(
+      `/api/repos/${encodeURIComponent(repoId)}/share-links/${encodeURIComponent(linkId)}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  getPublicShareInfo(
+    token: string,
+  ): Promise<import('../types').PublicShareInfoResponse> {
+    return request(`/api/share/${encodeURIComponent(token)}`)
+  },
+
+  postPublicShareComment(
+    token: string,
+    payload: { guest_name: string; body: string; page?: number | null; section?: string },
+  ): Promise<{ id: string; comment_id: string; title: string; body: string; author_name: string; created_at: string }> {
+    return request(`/api/share/${encodeURIComponent(token)}/comments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
 }
 
 export { ApiError }
