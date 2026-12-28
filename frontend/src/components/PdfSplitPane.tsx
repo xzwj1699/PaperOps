@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
@@ -464,7 +464,16 @@ export function PdfSplitPane({
   const scrollRafRef = useRef<number | null>(null)
   const renderScaleRef = useRef<number>(1)
   const pendingPinchScaleRef = useRef<number | null>(null)
+  const pinchAnchorRef = useRef<{
+    baseScale: number
+    baseScrollLeft: number
+    baseScrollTop: number
+    ptrX: number
+    ptrY: number
+  } | null>(null)
   const gestureBaseScaleRef = useRef<number | null>(null)
+  const highlightBoxesRef = useRef<HighlightBox[]>(highlightBoxes)
+  highlightBoxesRef.current = highlightBoxes
 
   const effectiveTotalPages = docPages ?? totalPages
 
@@ -478,7 +487,26 @@ export function PdfSplitPane({
 
   renderScaleRef.current = renderScale
 
-  useEffect(() => {
+  // Apply cursor-anchored scroll synchronously after React commits resized page geometry
+  // so multi-event trackpad pinches never drift, flash, or clamp against stale scrollHeight.
+  useLayoutEffect(() => {
+    const anchor = pinchAnchorRef.current
+    const scroller = scrollContainerRef.current
+    if (anchor && scroller && anchor.baseScale > 0) {
+      const ratio = renderScale / anchor.baseScale
+      if (Math.abs(ratio - 1) > 0.0001) {
+        programmaticScrollUntilRef.current = Date.now() + 120
+        scroller.scrollLeft = Math.max(
+          0,
+          (anchor.baseScrollLeft + anchor.ptrX) * ratio - anchor.ptrX,
+        )
+        scroller.scrollTop = Math.max(
+          0,
+          (anchor.baseScrollTop + anchor.ptrY) * ratio - anchor.ptrY,
+        )
+      }
+      pinchAnchorRef.current = null
+    }
     pendingPinchScaleRef.current = null
   }, [renderScale])
 
@@ -533,19 +561,25 @@ export function PdfSplitPane({
       const nextScale = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(nextRaw.toFixed(4))))
       if (prevScale <= 0 || Math.abs(nextScale - prevScale) < 0.0005) return
 
-      pendingPinchScaleRef.current = nextScale
       const rect = scroller.getBoundingClientRect()
       const ptrX = clientX - rect.left
       const ptrY = clientY - rect.top
-      const relX = scroller.scrollLeft + ptrX
-      const relY = scroller.scrollTop + ptrY
-      const ratio = nextScale / prevScale
 
+      if (!pinchAnchorRef.current) {
+        pinchAnchorRef.current = {
+          baseScale: renderScaleRef.current,
+          baseScrollLeft: scroller.scrollLeft,
+          baseScrollTop: scroller.scrollTop,
+          ptrX,
+          ptrY,
+        }
+      } else {
+        pinchAnchorRef.current.ptrX = ptrX
+        pinchAnchorRef.current.ptrY = ptrY
+      }
+
+      pendingPinchScaleRef.current = nextScale
       setZoom(nextScale)
-      window.requestAnimationFrame(() => {
-        scroller.scrollLeft = Math.max(0, relX * ratio - ptrX)
-        scroller.scrollTop = Math.max(0, relY * ratio - ptrY)
-      })
     }
 
     const handleWheel = (e: WheelEvent) => {
@@ -814,25 +848,25 @@ export function PdfSplitPane({
       const firstBox = boxes.find((b) => b.page === targetPage)
       if (firstBox) {
         const boxCenterInScroller =
-          pageEl.offsetTop + (firstBox.y + firstBox.height / 2) * renderScale
+          pageEl.offsetTop + (firstBox.y + firstBox.height / 2) * renderScaleRef.current
         const desiredTop = Math.max(0, boxCenterInScroller - scroller.clientHeight / 2)
         scroller.scrollTo({ top: desiredTop, behavior })
       } else {
         scroller.scrollTo({ top: Math.max(0, pageEl.offsetTop - 12), behavior })
       }
     },
-    [docPages, renderScale],
+    [docPages],
   )
 
   // Programmatic jump when parent changes pdfPage (button click, issue expand, PR select, etc.)
   useEffect(() => {
     if (!pdfDoc) return
     if (pdfPage !== lastScrollReportedPageRef.current) {
-      scrollToTargetPage(pdfPage, highlightBoxes, 'smooth')
+      scrollToTargetPage(pdfPage, highlightBoxesRef.current, 'smooth')
     }
-  }, [pdfPage, pdfDoc, highlightBoxes, scrollToTargetPage])
+  }, [pdfPage, pdfDoc, scrollToTargetPage])
 
-  // Also center highlight box when highlightBoxes updates (even on the same page!)
+  // Center highlight box ONLY when parent dispatches a new highlightBoxes jump (never during zoom/resize!)
   useEffect(() => {
     if (!pdfDoc || highlightBoxes.length === 0) return
     const targetPage = highlightBoxes[0].page
